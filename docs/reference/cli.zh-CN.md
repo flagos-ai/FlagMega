@@ -1,7 +1,5 @@
 # CLI 参考
 
-> English: [`cli.md`](cli.md)
-
 `flagmega` 是编译器的公共命令行接口（`python -m flagmega` 与之等价）。使用 `--json` 可输出单行机器可读的 JSON 外壳（envelope）。
 
 > 加载 checkpoint 会执行其中的 Python 构建代码。请仅加载受信任的 checkpoint。
@@ -367,7 +365,7 @@ flagmega query schedule --target nvidia-sm120 --format table
 flagmega query schedule --target nvidia-sm120 --op-kind matmul --format tree
 flagmega query schedule --target nvidia-sm120 --op-kind matmul --format mermaid
 flagmega query fusion --target amd-gfx1151 --json
-flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
+flagmega query where --role microkernel --platform nvidia/sm120 --category matmul --json
 flagmega query deps targets.nvidia.sm120 --json
 flagmega query symbols src/flagmega/compiler/targets/nvidia/sm120/target.py --json
 ```

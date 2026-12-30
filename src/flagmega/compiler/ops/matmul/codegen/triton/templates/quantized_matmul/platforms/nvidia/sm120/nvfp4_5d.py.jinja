@@ -1,0 +1,215 @@
+# flagmega-kernel: quantized_matmul/sm120_nvfp4_5d platform=nvidia arch=sm120
+{% for call in render_calls | default([]) if call.family == "nvfp4_qkv" and call.variant == "sm120_nvfp4_5d" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.nvfp4_qkv import (
+    nvfp4_qkv_5d as _nvfp4_qkv_5d,
+)
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _nvfp4_qkv_5d(
+        {{ call.a_ptr }},
+        {{ call.as_ptr }},
+        {{ call.ag_ptr }},
+        {{ call.b_ptr }},
+        {{ call.bs_ptr }},
+        {{ call.bg_ptr }},
+        {{ call.out0 }},
+        {{ call.out1 }},
+        {{ call.out2 }},
+        {{ call.m }},
+        {{ call.n0 }},
+        {{ call.n1 }},
+        {{ call.n2 }},
+        {{ call.k }},
+        {{ call.bm }},
+        {{ call.bn }},
+        {{ call.bk }},
+        {{ call.wm }},
+        {{ call.wn }},
+        {{ call.num_stages }},
+        {{ call.group_m }},
+        True,
+        {{ call.head_dim }},
+        None,
+        {{ call.bias_ptr }},
+        {{ call.rope_ptr }},
+        {{ call.r0 }},
+        {{ call.r1 }},
+        {{ call.r2 }},
+        {{ call.s_rows_a }},
+        {{ call.s_rows_b }},
+        False,
+        {{ call.evict | tojson }},
+        {{ call.fp8_0 }},
+        {{ call.fp8_1 }},
+        {{ call.fp8_2 }},
+        {{ call.m0 }},
+        {{ call.m1 }},
+        {{ call.m2 }},
+        {{ launch_pdl | default(false) }},
+        {{ call.tail16 }},
+    )
+
+{% endfor %}
+{% for call in render_calls | default([]) if call.family == "nvfp4_geglu" and call.variant == "sm120_nvfp4_5d" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.nvfp4_geglu import (
+    nvfp4_geglu_5d as _nvfp4_geglu_5d,
+)
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _nvfp4_geglu_5d(
+        {{ call.a_ptr }},
+        {{ call.as_ptr }},
+        {{ call.ag_ptr }},
+        {{ call.b_ptr }},
+        {{ call.bs_ptr }},
+        {{ call.gg_ptr }},
+        {{ call.ug_ptr }},
+        {{ call.out_ptr }},
+        {{ call.m }},
+        {{ call.n }},
+        {{ call.k }},
+        {{ call.bm }},
+        {{ call.bn }},
+        {{ call.bk }},
+        {{ call.wm }},
+        {{ call.wn }},
+        {{ call.num_stages }},
+        {{ call.group_m }},
+        True,
+        None,
+        {{ call.s_out_ptr }},
+        {{ call.s_rows_a }},
+        {{ call.s_rows_b }},
+        {{ call.s_out_rows }},
+        {{ call.global_scale }},
+        False,
+        {{ call.evict | tojson }},
+        True,
+        {{ launch_pdl | default(false) }},
+        {{ call.tail16 }},
+        False,
+        False,
+        {{ call.fast_gelu }},
+        1,
+        8,
+        {{ call.register_tail }},
+        1,
+        0,
+        True,
+    )
+
+{% endfor %}
+{% for call in render_calls | default([]) if call.family == "nvfp4_linear_epilogue" and call.variant == "sm120_nvfp4_5d" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.nvfp4_5d_matmul import (
+    nvfp4_matmul_5d as _nvfp4_matmul_5d,
+)
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _nvfp4_matmul_5d(
+        {{ call.a_ptr }},
+        {{ call.as_ptr }},
+        {{ call.ag_ptr }},
+        {{ call.b_ptr }},
+        {{ call.bs_ptr }},
+        {{ call.bg_ptr }},
+        {{ call.out_ptr }},
+        {{ call.m }},
+        {{ call.n }},
+        {{ call.k }},
+        {{ call.bm }},
+        {{ call.bn }},
+        {{ call.bk }},
+        {{ call.wm }},
+        {{ call.wn }},
+        {{ call.num_stages }},
+        {{ call.group_m }},
+        False,
+        True,
+        None,
+        {{ call.bias_ptr }},
+        {{ call.res_ptr }},
+        {{ call.apply_gelu }},
+        {{ call.s_out_ptr }},
+        {{ call.s_rows_a }},
+        {{ call.s_rows_b }},
+        {{ call.s_out_rows }},
+        {{ call.global_scale }},
+        False,
+        {{ call.evict | tojson }},
+        True,
+        None,
+        0,
+        {{ launch_pdl | default(false) }},
+        {{ call.tail16 }},
+        False,
+        {{ call.coalesced_residual }},
+        {{ call.register_epilogue }},
+        {{ call.packed_gelu }},
+    )
+
+{% endfor %}
+{% for call in render_calls | default([]) if call.family == "nvfp4_splitk_residual_norm" and call.variant == "sm120_nvfp4_5d" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.nvfp4_5d_matmul import (
+    nvfp4_matmul_5d_splitk as _nvfp4_matmul_5d_splitk,
+)
+from flagmega.compiler.ops.norm.codegen.triton.kernels.platforms.nvidia.sm120.row_norm_nvfp4 import (
+    splitk_reduce_residual_norm_nvfp4 as _splitk_reduce_residual_norm_nvfp4,
+)
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+{% if call.native_phase == "splitk" %}
+    _nvfp4_matmul_5d_splitk(
+        {{ call.a_ptr }},
+        {{ call.as_ptr }},
+        {{ call.b_ptr }},
+        {{ call.bs_ptr }},
+        {{ call.partial_ptr }},
+        {{ call.m }},
+        {{ call.n }},
+        {{ call.k }},
+        {{ call.bm }},
+        {{ call.bn }},
+        {{ call.bk }},
+        {{ call.wm }},
+        {{ call.wn }},
+        {{ call.num_stages }},
+        {{ call.split_k }},
+        {{ call.s_rows_a }},
+        None,
+        {{ call.s_rows_b }},
+        {{ call.tail16 }},
+        False,
+        {{ call.evict | tojson }},
+        {{ call.ag_ptr }},
+        {{ call.bg_ptr }},
+        {{ launch_pdl | default(false) }},
+        {{ call.register_tail_tiles }},
+        False,
+        {{ call.coalesced_store }},
+    )
+{% else %}
+    _splitk_reduce_residual_norm_nvfp4(
+        {{ call.partial_ptr }},
+        {{ call.ag_ptr }},
+        {{ call.bg_ptr }},
+        {{ call.res_ptr }},
+        {{ call.res_out_ptr }},
+        {{ call.nw_ptr }},
+        {{ call.q_ptr }},
+        {{ call.s_ptr }},
+        {{ call.m }},
+        {{ call.n }},
+        {{ call.split_k }},
+        {{ call.s_out_rows }},
+        None,
+        {{ call.epsilon }},
+        {{ call.weight_offset }},
+        {{ call.reduce_rows_per_task }},
+        None,
+        {{ call.warps }},
+        {{ launch_pdl | default(false) }},
+        "rms",
+    )
+{% endif %}
+
+{% endfor %}

@@ -6,8 +6,6 @@ hide:
 
 # FlagMega
 
-> English: [`README.md`](README.md)
-
 面向 FlagTree 的白盒分阶段模型编译器与运行时，具备带类型的 Python IR、Triton/TLE
 与 C++/FTT 双代码生成后端、12 个语义编译阶段，以及完善的数值与架构检查门禁。
 
@@ -26,9 +24,9 @@ hide:
 
     基于 Triton/TLE 或 C++/FTT，将 L4 target 与 codegen 后端对接到 L5 设备 HAL。
 
--   **[评审架构与代码](design/index.zh-CN.md)**
+-   **[评审特性与架构](design/index.zh-CN.md)**
 
-    梳理 L0–L6 分层边界，然后探索[代码图谱](atlas/index.md)与[评审雷达](atlas/radar.md)。
+    按 [8 个 Feature 域](features/index.zh-CN.md)端到端评审能力、核查 L0–L6 底座契约，并下钻探索[代码图谱](atlas/index.md)与[评审雷达](atlas/radar.md)。
 
 </div>
 

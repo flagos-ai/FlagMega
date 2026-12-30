@@ -1,0 +1,84 @@
+# flagmega-kernel: split_kv_fp8_gqa/sm120_split_kv_fp8 platform=nvidia arch=sm120
+{% for call in render_calls | default([]) if call.family == "split_kv_fp8_gqa" and call.variant == "sm120_split_kv_fp8" %}
+from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.split_kv_gqa import (
+    split_kv_gqa_combine as _split_kv_gqa_combine,
+    split_kv_gqa_partials_bf16 as _split_kv_gqa_partials_bf16,
+    split_kv_gqa_partials_fp8 as _split_kv_gqa_partials_fp8,
+)
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+{% if call.native_phase == "partials" %}
+{% if call.fp8_qkv %}
+    _split_kv_gqa_partials_fp8(
+        {{ call.q_ptr }},
+        {{ call.k_ptr }},
+        {{ call.v_ptr }},
+        {{ call.pk_ptr }},
+        {{ call.pv_ptr }},
+        {{ call.pa_ptr }},
+        {{ call.pm_ptr }},
+        {{ call.pl_ptr }},
+        tl.program_id(0),
+        {{ call.m_q }},
+        {{ call.d }},
+        {{ call.lc }},
+        {{ call.li }},
+        {{ call.bm }},
+        {{ call.bn }},
+        {{ call.wm }},
+        {{ call.wn }},
+        {{ call.splits }},
+        {{ call.col_v }},
+        {{ call.half_acc }},
+        True,
+        True,
+        {{ launch_pdl | default(false) }},
+        {{ call.scale }},
+    )
+{% else %}
+    _split_kv_gqa_partials_bf16(
+        {{ call.q_ptr }},
+        {{ call.k_ptr }},
+        {{ call.v_ptr }},
+        {{ call.pk_ptr }},
+        {{ call.pv_ptr }},
+        {{ call.pa_ptr }},
+        {{ call.pm_ptr }},
+        {{ call.pl_ptr }},
+        tl.program_id(0),
+        {{ call.m_q }},
+        {{ call.d }},
+        {{ call.lc }},
+        {{ call.li }},
+        {{ call.bm }},
+        {{ call.bn }},
+        {{ call.wm }},
+        {{ call.wn }},
+        {{ call.splits }},
+        False,
+        True,
+        True,
+        {{ launch_pdl | default(false) }},
+        {{ call.scale }},
+    )
+{% endif %}
+{% else %}
+    _split_kv_gqa_combine(
+        {{ call.pa_ptr }},
+        {{ call.pm_ptr }},
+        {{ call.pl_ptr }},
+        {{ call.out_ptr }},
+        {{ call.scales_ptr }},
+        tl.program_id(0),
+        {{ call.m_q }},
+        {{ call.d }},
+        {{ call.splits }},
+        {{ call.combine_warps }},
+        {{ call.split_parallel }},
+        {{ call.out_multiplier }},
+        {{ launch_pdl | default(false) }},
+        True,
+    )
+{% endif %}
+
+{% endfor %}

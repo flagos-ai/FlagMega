@@ -49,9 +49,38 @@ def _greedy_sample_call(raw) -> dict[str, object]:
                        or tuple(b["abi"]["scalar_storage_strides"]) != (partials, 1)
                        for b in (partial_max, partial_index))):
             raise CodegenError("Ordinary greedy sampling requires complete contiguous logits and workspaces.")
-        return dict(logits=_pointer(logits), result=_pointer(result), partial_max=_pointer(partial_max),
-                    partial_index=_pointer(partial_index), vocab_size=vocab, tile=tile, partials=partials,
-                    batch=batch, finalize_tile=_next_power_of_two(partials), two_pass_argmax=True)
+        return dict(
+            logits=_pointer(logits),
+            result=_pointer(result),
+            partial_max=_pointer(partial_max),
+            partial_index=_pointer(partial_index),
+            vocab_size=vocab,
+            tile=tile,
+            partials=partials,
+            batch=batch,
+            finalize_tile=_next_power_of_two(partials),
+            two_pass_argmax=True,
+            two_pass_args={
+                "partials": (
+                    _pointer(logits),
+                    _pointer(partial_max),
+                    _pointer(partial_index),
+                    batch,
+                    vocab,
+                    tile,
+                    partials,
+                ),
+                "finalize": (
+                    _pointer(partial_max),
+                    _pointer(partial_index),
+                    _pointer(result),
+                    batch,
+                    vocab,
+                    partials,
+                    _next_power_of_two(partials),
+                ),
+            },
+        )
     local_shape = _static_shape(logits_abi, "local_capacity_shape")
     coordinates = ("batch_local", "vocab_offsets")
     output_domain = _local_domain(result["abi"], "result_batch")

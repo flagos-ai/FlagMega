@@ -47,12 +47,44 @@ with tempfile.TemporaryDirectory(prefix="flagmega-k3-kernels-") as root:
 """
 
 
+def _include_dirs(include: Path) -> tuple[Path, ...]:
+    dirs = [include.resolve()]
+    # Auto-discover FlagMega ABI and per-op C++ header roots when `include` points into src/ftt/include or _ftt/include.
+    parts = dirs[0].parts
+    flagmega_root: Path | None = None
+    if len(parts) >= 3 and parts[-3:] == ("src", "ftt", "include"):
+        flagmega_root = dirs[0].parents[2] / "src" / "flagmega"
+    elif len(parts) >= 3 and parts[-3:] == ("flagmega", "_ftt", "include"):
+        flagmega_root = dirs[0].parents[1]
+    elif len(parts) >= 5 and parts[-5:] == ("core", "codegen", "cpp", "ftt", "include"):
+        flagmega_root = dirs[0].parents[5]
+    if flagmega_root is not None:
+        abi_inc = flagmega_root / "abi" / "native" / "include"
+        if abi_inc.is_dir():
+            dirs.append(abi_inc)
+        ops_root = flagmega_root / "compiler" / "ops"
+        if ops_root.is_dir():
+            for domain in sorted(ops_root.iterdir(), key=lambda p: p.name):
+                op_inc = domain / "codegen" / "cpp" / "include"
+                if op_inc.is_dir():
+                    dirs.append(op_inc)
+    return tuple(dirs)
+
+
 def measure_remote(args, include, revision):
     bundle = io.BytesIO()
     with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
         for source in (Path(__file__), HERE / "k3_kernels.cc"):
             archive.add(source, arcname=source.name)
-        archive.add(include, arcname="include")
+        seen: set[str] = set()
+        for root in _include_dirs(include):
+            for path in sorted(root.rglob("*")):
+                if not path.is_file():
+                    continue
+                arcname = f"include/{path.relative_to(root).as_posix()}"
+                if arcname not in seen:
+                    seen.add(arcname)
+                    archive.add(path, arcname=arcname, recursive=False)
     env = [f"{key}={os.environ[key]}" for key in K3_SETTINGS if key in os.environ]
     command = ["env", *env, "python3", "-c", REMOTE, "--revision", revision, "--runs", str(args.runs),
                "--cxx", args.cxx, f"--cxxflags={args.cxxflags}"]
@@ -85,9 +117,14 @@ def sysfs_values(root, pattern, field):
 
 def environment(args, include, revision, compiler):
     source = hashlib.sha256()
-    files = [HERE / "k3_kernels.cc", *sorted(include.rglob("*.h"))]
+    include_dirs = _include_dirs(include)
+    files = [HERE / "k3_kernels.cc", *(path for root in include_dirs for path in sorted(root.rglob("*.h")))]
     for path in files:
-        label = path.relative_to(include) if path.is_relative_to(include) else Path(path.name)
+        label = Path(path.name)
+        for root in include_dirs:
+            if path.is_relative_to(root):
+                label = path.relative_to(root)
+                break
         source.update(str(label).encode() + b"\0")
         source.update(path.read_bytes())
     result = {
@@ -151,8 +188,9 @@ def measure_local(args, include, revision):
     if args.native:
         flags.extend((f"-march={ISA}", "-DFTT_SPACEMIT_IME2", "-DFTT_SPACEMIT_SPERT"))
         libraries = ["-lspert", "-ldl"]
+    include_flags = [flag for root in _include_dirs(include) for flag in ("-I", str(root))]
     command = [args.cxx, *flags, *shlex.split(args.cxxflags),
-               "-I", str(include), str(HERE / "k3_kernels.cc"), "-o", str(binary), *libraries]
+               *include_flags, str(HERE / "k3_kernels.cc"), "-o", str(binary), *libraries]
     if args.wait_idle:
         wait_idle("compile")
     subprocess.run(command, check=True)
@@ -236,7 +274,7 @@ def main():
         parser.error("lm_head requires --native or --remote")
     args.cxx = args.cxx or ("g++" if args.remote else os.environ.get("CXX", "g++" if args.native else "clang++"))
     repo = HERE.parents[4] if len(HERE.parents) >= 5 else HERE
-    include = args.include or repo / "src/flagmega/codegen/cpp/ftt/include"
+    include = args.include or repo / "src/ftt/include"
     revision = args.revision or subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
     args.output.mkdir(parents=True, exist_ok=True)
     measure = measure_remote if args.remote else measure_local

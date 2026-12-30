@@ -70,6 +70,15 @@ def iter_op_cpp_template_roots() -> tuple[tuple[str, Path], ...]:
     )
 
 
+def iter_op_cpp_include_dirs() -> tuple[Path, ...]:
+    """Return every op category's C++ header-only ``include/`` root directory."""
+    return tuple(
+        root
+        for domain in _iter_op_domains()
+        if (root := domain / "codegen" / "cpp" / "include").is_dir()
+    )
+
+
 def _import_package_tree(root: Path, package_prefix: str, *, skip_dirs: frozenset[str]) -> tuple[ModuleType, ...]:
     modules: list[ModuleType] = []
     if not root.is_dir():
@@ -100,7 +109,7 @@ def ensure_triton_op_codegen_loaded() -> tuple[ModuleType, ...]:
             _import_package_tree(
                 triton_dir,
                 f"{__name__}.{domain.name}.codegen.triton",
-                skip_dirs=frozenset({"platforms", "templates", "tests"}),
+                skip_dirs=frozenset({"include", "kernels", "platforms", "templates", "tests"}),
             )
         )
     return tuple(loaded)
@@ -119,7 +128,7 @@ def ensure_cpp_op_codegen_loaded() -> tuple[ModuleType, ...]:
             _import_package_tree(
                 cpp_dir,
                 f"{__name__}.{domain.name}.codegen.cpp",
-                skip_dirs=frozenset({"platforms", "templates", "tests"}),
+                skip_dirs=frozenset({"include", "kernels", "platforms", "templates", "tests"}),
             )
         )
     return tuple(loaded)
@@ -155,6 +164,7 @@ __all__ = [
     "ensure_triton_op_codegen_loaded",
     "iter_evaluator_modules",
     "iter_op_codegen_catalog_paths",
+    "iter_op_cpp_include_dirs",
     "iter_op_cpp_template_roots",
     "iter_op_platform_catalog_paths",
     "iter_op_triton_template_roots",

@@ -1,10 +1,10 @@
 # flagmega-kernel: gated_delta_net/portable platform=generic
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% if render_calls | selectattr("family", "equalto", "gated_delta_net") | selectattr("variant", "equalto", "chunked_wy") | list %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.gdn_chunked_wy import gdn_chunked_wy_head as _gdn_chunked_wy_head
+from flagmega.compiler.ops.recurrent.codegen.triton.kernels.portable.gdn_chunked_wy import gdn_chunked_wy_head as _gdn_chunked_wy_head
 {% endif %}
 {% if render_calls | selectattr("family", "equalto", "gated_delta_net") | selectattr("transactional_verify", "defined") | selectattr("transactional_verify") | list %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.gdn_chunked_wy import gdn_transactional_verify_head as _gdn_transactional_verify_head
+from flagmega.compiler.ops.recurrent.codegen.triton.kernels.portable.gdn_chunked_wy import gdn_transactional_verify_head as _gdn_transactional_verify_head
 {% endif %}
 {% for call in render_calls | selectattr("family", "eq", "gated_delta_net") %}
 {% if call.variant == "chunked_wy" %}

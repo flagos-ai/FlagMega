@@ -1,7 +1,5 @@
 # ListenAI Nebula
 
-> 中文: [`listenai.zh-CN.md`](listenai.zh-CN.md)
-
 FlagMega's `listenai-nebula` target integrates the ListenAI backend supplied by the FlagTree
 Nebula repository. The adapter keeps vendor code in the FlagMega ListenAI directories and
 consumes FlagTree's Triton compiler and runtime interfaces.
@@ -15,9 +13,9 @@ consumes FlagTree's Triton compiler and runtime interfaces.
 | Runtime device contract | `src/flagmega/runtime/hal/listenai/` |
 | Typed source-root adapter and pool views | `src/flagmega/abi/platforms/listenai/` |
 | ListenAI Triton templates | `src/flagmega/compiler/ops/{attention,embedding,matmul,sampling}/codegen/triton/templates/*/platforms/listenai/nebula/` |
-| Target tests | `tests/targets/test_listenai_target.py` |
+| Target tests | `src/flagmega/compiler/core/targets/tests/test_listenai_target.py` |
 | Runtime tests | `src/flagmega/runtime/hal/listenai/tests/test_listenai_hal.py` |
-| Operator smoke harness and its vendor checks | `tests/listenai/simulator_smoke.py`, `tests/listenai/test_simulator_smoke.py` |
+| Operator smoke harness and its vendor checks | `tests/integration/listenai/simulator_smoke.py`, `tests/integration/listenai/test_simulator_smoke.py` |
 
 FlagTree sources remain in the FlagTree checkout. The FlagMega target uses the `listenai`
 Triton platform and the `listenai-nebula` target identity. The current catalog starts from
@@ -66,8 +64,8 @@ and target lowering.
 Two FP32 workloads exercise the simulator. Both compile an editable IR checkpoint, verify the
 emitted artifact, run it through the simulator, and compare the output with a PyTorch reference.
 
-The fixed test harness is `tests/listenai/simulator_smoke.py`.
-`tests/listenai/test_simulator_smoke.py` covers its reference generation and comparison so the
+The fixed test harness is `tests/integration/listenai/simulator_smoke.py`.
+`tests/integration/listenai/test_simulator_smoke.py` covers its reference generation and comparison so the
 harness itself is exercised without a simulator.
 The comparison checks the output shape before the values, so a transposed or otherwise
 reshaped output fails instead of passing through a reshape.
@@ -115,7 +113,7 @@ unset.
 
 ```sh
 WORK_DIR=$(mktemp -d)
-python tests/listenai/simulator_smoke.py prepare "$WORK_DIR" --workload add
+python tests/integration/listenai/simulator_smoke.py prepare "$WORK_DIR" --workload add
 flagmega verify "$WORK_DIR/smoke.py" --expect-stage imported --expect-dialect high_level
 flagmega compile --input "$WORK_DIR/smoke.py" --target listenai-nebula \
   --emit-executable --output "$WORK_DIR/artifact"
@@ -123,7 +121,7 @@ flagmega artifact verify "$WORK_DIR/artifact"
 flagmega artifact run "$WORK_DIR/artifact" \
   --input "$WORK_DIR/lhs.pt" --input "$WORK_DIR/rhs.pt" \
   --device cpu --output "$WORK_DIR/output.pt"
-python tests/listenai/simulator_smoke.py check "$WORK_DIR" --workload add
+python tests/integration/listenai/simulator_smoke.py check "$WORK_DIR" --workload add
 ```
 
 The final command prints `ListenAI simulator FP32 add matches the reference exactly` on
@@ -133,7 +131,7 @@ success. This comparison is bit-exact (`rtol=0`, `atol=0`).
 
 ```sh
 WORK_DIR=$(mktemp -d)
-python tests/listenai/simulator_smoke.py prepare "$WORK_DIR" --workload layer_norm
+python tests/integration/listenai/simulator_smoke.py prepare "$WORK_DIR" --workload layer_norm
 flagmega verify "$WORK_DIR/smoke.py" --expect-stage imported --expect-dialect nn
 flagmega compile --input "$WORK_DIR/smoke.py" --target listenai-nebula \
   --emit-executable --output "$WORK_DIR/artifact"
@@ -141,7 +139,7 @@ flagmega artifact verify "$WORK_DIR/artifact"
 flagmega artifact run "$WORK_DIR/artifact" \
   --input "$WORK_DIR/value.pt" --input "$WORK_DIR/scale.pt" --input "$WORK_DIR/bias.pt" \
   --device cpu --output "$WORK_DIR/output.pt"
-python tests/listenai/simulator_smoke.py check "$WORK_DIR" --workload layer_norm --tolerance 1e-5
+python tests/integration/listenai/simulator_smoke.py check "$WORK_DIR" --workload layer_norm --tolerance 1e-5
 ```
 
 The compiled artifact's `codegen.source_root_views` is non-empty:

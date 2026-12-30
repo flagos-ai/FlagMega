@@ -36,11 +36,11 @@ def compile_artifact(checkpoint, output):
             "--expect-stage", "bufferized_tir", "--expect-dialect", "bufferized_tir", "--json",
         ], check=True)
     subprocess.run(["flagmega", "artifact", "verify", str(output), "--json"], check=True)
-    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import cpp_include_dirs
     from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3.build import build_runner
 
     provenance = {}
-    build_runner(output / "k3_runner", FTT_INCLUDE_DIR, provenance)
+    build_runner(output / "k3_runner", cpp_include_dirs(), provenance)
     (output / "runner-build.json").write_text(json.dumps(provenance, indent=2) + "\n")
 
 

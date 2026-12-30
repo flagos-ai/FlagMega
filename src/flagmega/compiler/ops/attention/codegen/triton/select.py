@@ -143,32 +143,49 @@ def _propose_paged_attention(node, context):
 def _propose_sdpa(node, context):
     from flagmega.compiler.core.codegen.triton.families.selection.core import propose_ragged
     from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
-        bind_flash_attention_schedule,
         implementation_matches_hardware,
         is_portable_variant,
         select_scheduled_implementation,
     )
+    from flagmega.compiler.ops.attention.codegen.triton.schedule import (
+        bind_flash_attention_schedule,
+        resolve_sdpa_dispatch,
+    )
     from flagmega.contracts.schedule_solver import ScheduleProblem
 
     query = tensor_of(context.module.node_map[node.inputs[0]].type)
+    key = tensor_of(context.module.node_map[node.inputs[1]].type)
     tokens_dim, heads_dim, head_dim_val = query.shape[0], query.shape[1], query.shape[2]
     m_max = tokens_dim.fixed_value if tokens_dim.is_fixed else (tokens_dim.maximum or 1)
     head_dim = head_dim_val.fixed_value
+    has_prefix, has_prefix_bounds = len(node.inputs) >= 5, len(node.inputs) >= 6
+    static_seq = (
+        tokens_dim.is_fixed and key.shape[0].is_fixed
+        and (not has_prefix or tensor_of(context.module.node_map[node.inputs[3]].type).shape[0].is_fixed)
+    )
     candidates = context.implementations("sdpa", node=node)
     hardware = getattr(context.target, "hardware", None)
     impl, rule = select_scheduled_implementation(
         hardware,
         candidates,
-        ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=query.dtype),
+        ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=query.dtype, fusion_role="sdpa"),
         predicate=lambda c: (
             c.contract.get("kernel_scheme") == "flash_attention"
             and implementation_matches_hardware(c, hardware, dtype=query.dtype, head_dim=head_dim)
+            and (not has_prefix or head_dim <= int(c.contract.get("max_prefix_head_dim", 256)))
         ),
     )
     if impl is not None and rule is not None and not is_portable_variant(impl.variant):
         bound_impl, work, params = bind_flash_attention_schedule(
             impl, rule, tokens_dim, heads_dim.fixed_value, head_dim,
         )
+        dispatch = resolve_sdpa_dispatch(
+            bound_impl, params, dtype=query.dtype, head_dim=head_dim,
+            static_seq=static_seq, has_prefix=has_prefix, has_prefix_bounds=has_prefix_bounds,
+            causal=bool(node.attrs.get("causal", False)),
+            precision=str(node.attrs.get("precision", "default")),
+        )
+        params = {**params, "sdpa_dispatch": dispatch}
         return propose_ragged(node, context, "sdpa", work, implementations=(bound_impl,), semantic_parameters=params)
     fallback = tuple(impl for impl in candidates if is_portable_variant(impl.variant)) or candidates
     return propose_ragged(node, context, "sdpa", tokens_dim * heads_dim.fixed_value, implementations=fallback)
@@ -232,11 +249,11 @@ def _propose_flash_paged_attention(node, context, query, seq_axis, head_axis):
 
     from flagmega.compiler.core.codegen.triton.families.selection.core import propose_ragged
     from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
-        bind_flash_attention_schedule,
         implementation_matches_hardware,
         is_portable_variant,
         select_scheduled_implementation,
     )
+    from flagmega.compiler.ops.attention.codegen.triton.schedule import bind_flash_attention_schedule
     from flagmega.contracts.schedule_solver import ScheduleProblem
     from flagmega.ir import VectorType
 
@@ -440,17 +457,13 @@ def _validate_semantic_contract(
     raise CodegenError(f"Unknown attention semantic op {operation!r}.")
 
 
-def _attention_layout(
-    attrs: Mapping[str, object], operation: str
-) -> tuple[str, str, str]:
+def _attention_layout(attrs: Mapping[str, object], operation: str) -> tuple[str, str, str]:
     value = attrs.get("layout")
     if not isinstance(value, (tuple, list)):
         raise CodegenError(f"Semantic op {operation!r} requires an attention layout.")
     layout = tuple(str(axis) for axis in value)
     if len(layout) != 3 or set(layout) != {"seq", "head", "dim"}:
-        raise CodegenError(
-            f"Semantic op {operation!r} has invalid attention layout {layout!r}."
-        )
+        raise CodegenError(f"Semantic op {operation!r} has invalid attention layout {layout!r}.")
     return layout
 
 
@@ -480,6 +493,5 @@ from flagmega.compiler.ops.attention.codegen.triton.platforms import (  # noqa: 
     "dsa_indexer", "qkv_rope_with_cache", "ragged_paged_attention", "ragged_kv_update",
 )
 def _attention_prefill_task_work(impl, node, module):
-    return attention_prefill_work(
-        node, module, require_bf16_unpooled=bool(impl.contract.get("require_bf16_unpooled", False)),
-    )
+    req = bool(impl.contract.get("require_bf16_unpooled", False))
+    return attention_prefill_work(node, module, require_bf16_unpooled=req)

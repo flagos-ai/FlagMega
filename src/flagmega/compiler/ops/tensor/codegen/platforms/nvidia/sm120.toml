@@ -1,0 +1,49 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm120 implementations for tensor quantization operators.
+
+[[implementations]]
+family = "quantize_q8_1"
+variant = "sm120_dynamic"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["quantize_q8_1"]
+kernel_scheme = "q8_1_dynamic"
+
+[[implementations]]
+family = "quantize_q8_1"
+variant = "sm120_rms_norm_q8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["rms_norm_q8_1"]
+kernel_scheme = "rms_norm_q8"
+
+[[implementations]]
+family = "quantize_q8_1"
+variant = "sm120_add_rms_norm_q8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["add_rms_norm_q8_1"]
+kernel_scheme = "add_rms_norm_q8"
+
+[[implementations]]
+family = "quantize_q8_1"
+variant = "sm120_dual_rms_norm_q8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["dual_rms_norm_q8_1"]
+kernel_scheme = "dual_rms_norm_q8"
+
+[[implementations]]
+family = "quantize_nvfp4"
+variant = "sm120_dynamic"
+requires_feature = "fp4_mma"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["quantize_nvfp4"]
+kernel_scheme = "nvfp4_dynamic"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }

@@ -1,6 +1,6 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
-#include <ftt/kernels/matmul_partition.h>
-#include <ftt/kernels/staged_matmul.h>
+#include <ftt/ops/matmul/matmul_partition.h>
+#include <ftt/ops/matmul/staged_matmul.h>
 {% for call in render_calls if call.family == "dense_matmul" and call.variant == dense_matmul_variant %}
 {# Batch-one GEMV. The Triton form holds a [tile_n, block_k] FP32 accumulator
    and defers the K reduction to loop exit, because on this machine the

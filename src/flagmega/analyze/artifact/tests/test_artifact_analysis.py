@@ -184,7 +184,7 @@ def test_literal_assignment_never_executes_source(tmp_path):
 
 def test_collects_facts_from_a_real_executable_artifact(tmp_path):
     from flagmega.artifacts import write_artifact
-    from tests.codegen.triton.test_program_source_cache import compile_pair
+    from flagmega.compiler.core.codegen.triton.tests.test_program_source_cache import compile_pair
 
     module = compile_pair()
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
@@ -205,7 +205,7 @@ def test_collects_facts_from_a_single_kernel_artifact(tmp_path, monkeypatch, dec
     from flagmega.artifacts import write_artifact
     from flagmega.compiler.core.codegen.triton import backend as triton_backend, renderer
     from flagmega.compiler import CompileOptions, Compiler
-    from tests.codegen.triton.test_kernel_programs import graph
+    from flagmega.compiler.core.codegen.triton.tests.test_kernel_programs import graph
 
     module = Compiler(CompileOptions(target="nvidia-sm90")).compile(graph()).module
     if declare_program:
@@ -272,7 +272,7 @@ def test_collects_facts_from_a_single_kernel_artifact(tmp_path, monkeypatch, dec
 def test_cli_prints_the_analysis_envelope(tmp_path, capsys):
     from flagmega.artifacts import write_artifact
     from flagmega.cli import main
-    from tests.codegen.triton.test_program_source_cache import compile_pair
+    from flagmega.compiler.core.codegen.triton.tests.test_program_source_cache import compile_pair
 
     module = compile_pair()
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)

@@ -1,6 +1,6 @@
 # flagmega-kernel: quantized_matmul/nvidia_dp4a platform=nvidia
 {% for call in render_calls if call.family == "quantized_matmul" and call.variant == "nvidia_dp4a" %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_dp4a import (
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.common.iq4_xs.dp4a import (
     iq4_xs_dp4a_rows as _iq4_xs_dp4a_rows,
 )
 
@@ -27,7 +27,34 @@ def {{ call.symbol }}({{ call.signature }}):
 
 {% endfor %}
 {% for call in render_calls if call.family == "quantized_matmul" and call.variant == "nvidia_dp4a_q8" %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_q8 import (
+{% if call.static_rows is defined and call.static_rows is not none %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.common.iq4_xs.q8_multi import (
+    iq4_xs_dp4a_q8_rows_m as _iq4_xs_dp4a_q8_rows_m,
+)
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_task = tl.program_id(0)
+    if _fm_task < {{ call.tiles }}:
+        _fm_col = _fm_task * {{ call.tile }}
+        _iq4_xs_dp4a_q8_rows_m(
+            {{ call.packed_ptr }},
+            {{ call.scales_ptr }},
+            {{ call.weight_ptr }} + _fm_col * {{ call.weight_row_bytes }},
+            {{ call.output_ptr }} + _fm_col,
+            {{ call.k }},
+            {{ call.tile }},
+            {{ call.num_warps }},
+            {{ call.weight_alignment }},
+            {{ call.static_rows }},
+            {{ call.packed_row_stride }},
+            {{ call.scales_row_stride }},
+            {{ call.output_row_stride }},
+            {{ call.simt_k128_order }},
+        )
+
+{% else %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.common.iq4_xs.q8 import (
     iq4_xs_dp4a_q8_rows as _iq4_xs_dp4a_q8_rows,
 )
 
@@ -50,9 +77,38 @@ def {{ call.symbol }}({{ call.signature }}):
             {{ call.simt_k128_order }},
         )
 
+{% endif %}
 {% endfor %}
 {% for call in render_calls if call.family == "quantized_matmul" and call.variant == "nvidia_dp4a_q8_glu" %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_q8 import (
+{% if call.static_rows is defined and call.static_rows is not none %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.common.iq4_xs.q8_multi import (
+    iq4_xs_dp4a_q8_glu_rows_m as _iq4_xs_dp4a_q8_glu_rows_m,
+)
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_task = tl.program_id(0)
+    if _fm_task < {{ call.tiles }}:
+        _fm_col = _fm_task * {{ call.tile }}
+        _iq4_xs_dp4a_q8_glu_rows_m(
+            {{ call.packed_ptr }},
+            {{ call.scales_ptr }},
+            {{ call.gate_weight_ptr }} + _fm_col * {{ call.weight_row_bytes }},
+            {{ call.up_weight_ptr }} + _fm_col * {{ call.weight_row_bytes }},
+            {{ call.output_ptr }} + _fm_col,
+            {{ call.k }},
+            {{ call.tile }},
+            {{ call.num_warps }},
+            {{ call.weight_alignment }},
+            {{ call.static_rows }},
+            {{ call.packed_row_stride }},
+            {{ call.scales_row_stride }},
+            {{ call.output_row_stride }},
+            {{ call.simt_k128_order }},
+        )
+
+{% else %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.common.iq4_xs.q8 import (
     iq4_xs_dp4a_q8_glu_rows as _iq4_xs_dp4a_q8_glu_rows,
 )
 
@@ -76,9 +132,10 @@ def {{ call.symbol }}({{ call.signature }}):
             {{ call.simt_k128_order }},
         )
 
+{% endif %}
 {% endfor %}
 {% for call in render_calls if call.family == "quantize_q8_1" and call.variant == "sm120_dynamic" %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_q8 import (
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.common.iq4_xs.q8 import (
     quantize_q8_1_group_tile as _quantize_q8_1_group_tile,
 )
 
@@ -102,7 +159,7 @@ def {{ call.symbol }}({{ call.signature }}):
 
 {% endfor %}
 {% for call in render_calls if call.family == "quantize_q8_1" and call.variant == "sm120_rms_norm_q8" %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_q8 import (
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.common.iq4_xs.q8 import (
     rms_norm_q8_1_row as _rms_norm_q8_1_row,
 )
 
@@ -116,17 +173,16 @@ def {{ call.symbol }}({{ call.signature }}):
             {{ call.weight_ptr }},
             {{ call.packed_ptr }} + _fm_token * {{ call.packed_row_stride }},
             {{ call.scales_ptr }} + _fm_token * {{ call.scales_row_stride }},
-            {{ call.k }},
-            {{ call.epsilon }},
-            {{ call.weight_bias }},
-            {{ call.fp32_scale_mul }},
-            {{ call.num_warps }},
-            {{ call.exact_div }},
+            {{ call.k }}, {{ call.epsilon }}, {{ call.weight_bias }}, {{ call.fp32_scale_mul }},
+            {{ call.num_warps }}, {{ call.exact_div }},
+{% if call.has_norm_out %}
+            {{ call.norm_ptr }} + _fm_token * {{ call.norm_row_stride }}, True,
+{% endif %}
         )
 
 {% endfor %}
 {% for call in render_calls if call.family == "quantize_q8_1" and call.variant == "sm120_add_rms_norm_q8" %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_q8 import (
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.common.iq4_xs.q8 import (
     add_rms_norm_q8_1_row as _add_rms_norm_q8_1_row,
 )
 
@@ -142,10 +198,41 @@ def {{ call.symbol }}({{ call.signature }}):
             {{ call.packed_ptr }} + _fm_token * {{ call.packed_row_stride }},
             {{ call.scales_ptr }} + _fm_token * {{ call.scales_row_stride }},
             {{ call.res_ptr }} + _fm_token * {{ call.res_row_stride }},
-            {{ call.k }},
-            {{ call.epsilon }},
-            {{ call.weight_bias }},
-            {{ call.fp32_scale_mul }},
+            {{ call.k }}, {{ call.epsilon }}, {{ call.weight_bias }}, {{ call.fp32_scale_mul }},
+            {{ call.num_warps }}, {{ call.exact_div }},
+{% if call.has_norm_out %}
+            {{ call.norm_ptr }} + _fm_token * {{ call.norm_row_stride }}, True,
+{% endif %}
+        )
+
+{% endfor %}
+{% for call in render_calls if call.family == "quantize_q8_1" and call.variant == "sm120_dual_rms_norm_q8" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.common.iq4_xs.q8_multi import (
+    dual_rms_norm_q8_1_row as _dual_rms_norm_q8_1_row,
+)
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_base = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))
+    _fm_stride = tl.num_programs(0) * tl.num_programs(1) * tl.num_programs(2)
+    for _fm_task in tl.range(_fm_base, ({{ call.tokens }}) * 2, _fm_stride):
+        _fm_token = _fm_task // 2
+        _fm_half = _fm_task % 2
+        _dual_rms_norm_q8_1_row(
+            {{ call.src0_ptr }} + _fm_token * {{ call.src0_row_stride }},
+            {{ call.w0_ptr }},
+            {{ call.src1_ptr }} + _fm_token * {{ call.src1_row_stride }},
+            {{ call.w1_ptr }},
+            {{ call.packed_ptr }} + _fm_token * {{ call.packed_row_stride }},
+            {{ call.scales_ptr }} + _fm_token * {{ call.scales_row_stride }},
+            _fm_half,
+            {{ call.k_half }},
+            {{ call.eps0 }},
+            {{ call.wb0 }},
+            {{ call.fp32_mul0 }},
+            {{ call.eps1 }},
+            {{ call.wb1 }},
+            {{ call.fp32_mul1 }},
             {{ call.num_warps }},
             {{ call.exact_div }},
         )

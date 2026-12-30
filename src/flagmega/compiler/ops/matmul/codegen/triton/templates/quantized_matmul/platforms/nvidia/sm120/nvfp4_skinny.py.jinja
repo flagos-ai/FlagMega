@@ -1,0 +1,170 @@
+# flagmega-kernel: quantized_matmul/sm120_nvfp4_skinny platform=nvidia arch=sm120
+{% for call in render_calls | default([]) if call.family == "skinny_dense_deferred_nvfp4" and call.variant == "sm120_skinny_nvfp4" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.nvfp4_skinny_proj import (
+    skinny_dense_deferred_nvfp4 as _skinny_dense_deferred_nvfp4,
+)
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _skinny_dense_deferred_nvfp4(
+        {{ call.action_ptr }},
+        {{ call.w_ptr }},
+        {{ call.bias_ptr }},
+        {{ call.scale_ptr }},
+        {{ call.shift_ptr }},
+        {{ call.out_ptr }},
+        {{ call.q_ptr }},
+        {{ call.s_ptr }},
+        {{ call.psq_ptr }},
+        {{ call.m }},
+        {{ call.n }},
+        {{ call.k }},
+        {{ call.bn }},
+        {{ call.warps }},
+        {{ call.scale_offset }},
+        {{ launch_pdl | default(false) }},
+    )
+
+{% endfor %}
+{% for call in render_calls | default([]) if call.family == "skinny_qkv_deferred_rope" and call.variant == "sm120_skinny_nvfp4" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.nvfp4_skinny_proj import (
+    skinny_qkv_deferred_rope as _skinny_qkv_deferred_rope,
+)
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _skinny_qkv_deferred_rope(
+        {{ call.q_in_ptr }},
+        {{ call.s_in_ptr }},
+        {{ call.psq_ptr }},
+        {{ call.w_ptr }},
+        {{ call.ws_ptr }},
+        {{ call.wg_ptr }},
+        {{ call.rope_ptr }},
+        {{ call.q_out_ptr }},
+        {{ call.k_out_ptr }},
+        {{ call.v_out_ptr }},
+        {{ call.m }},
+        {{ call.k }},
+        {{ call.head_dim }},
+        {{ call.num_q_heads }},
+        {{ call.num_kv_heads }},
+        {{ call.bn }},
+        {{ call.bk }},
+        {{ call.num_stages }},
+        {{ call.warps }},
+        {{ call.scale_rows }},
+        1.0,
+        {{ call.epsilon }},
+        {{ launch_pdl | default(false) }},
+        None,
+        4,
+        64,
+        "step:1",
+        {{ call.fp8_out }},
+        {{ call.psq_groups }},
+    )
+
+{% endfor %}
+{% for call in render_calls | default([]) if call.family == "skinny_geglu_deferred_nvfp4" and call.variant == "sm120_skinny_nvfp4" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.nvfp4_skinny_proj import (
+    skinny_geglu_deferred_nvfp4 as _skinny_geglu_deferred_nvfp4,
+)
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _skinny_geglu_deferred_nvfp4(
+        {{ call.q_in_ptr }},
+        {{ call.s_in_ptr }},
+        {{ call.psq_ptr }},
+        {{ call.w_ptr }},
+        {{ call.ws_ptr }},
+        {{ call.wg_ptr }},
+        {{ call.q_out_ptr }},
+        {{ call.s_out_ptr }},
+        {{ call.m }},
+        {{ call.n }},
+        {{ call.k }},
+        {{ call.bn }},
+        {{ call.bk }},
+        {{ call.num_stages }},
+        {{ call.warps }},
+        {{ call.out_multiplier }},
+        {{ call.scale_rows }},
+        1.0,
+        {{ call.epsilon }},
+        {{ launch_pdl | default(false) }},
+        None,
+        2,
+        64,
+        "step:1",
+        True,
+        {{ call.psq_groups }},
+    )
+
+{% endfor %}
+{% for call in render_calls | default([]) if call.family == "skinny_linear_gated_residual_deferred" and call.variant == "sm120_skinny_nvfp4" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.nvfp4_skinny_proj import (
+    skinny_linear_gated_residual_deferred as _skinny_linear_gated_residual_deferred,
+)
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _skinny_linear_gated_residual_deferred(
+        {{ call.a_ptr }},
+        {{ call.as_ptr }},
+        {{ call.x_ptr }},
+        {{ call.gate_ptr }},
+        {{ call.w_ptr }},
+        {{ call.ws_ptr }},
+        {{ call.wg_ptr }},
+        {{ call.scale_ptr }},
+        {{ call.shift_ptr }},
+        {{ call.out_ptr }},
+        {{ call.q_ptr }},
+        {{ call.s_ptr }},
+        {{ call.psq_ptr }},
+        {{ call.m }},
+        {{ call.n }},
+        {{ call.k }},
+        {{ call.bn }},
+        {{ call.bk }},
+        {{ call.num_stages }},
+        {{ call.warps }},
+        {{ call.scale_rows }},
+        {{ call.static_multiplier }},
+        {{ call.scale_offset }},
+        {{ launch_pdl | default(false) }},
+        None,
+        {{ call.prefetch_steps }},
+        {{ call.prefetch_stride }},
+        {{ call.pdl_release | tojson }},
+    )
+
+{% endfor %}
+{% for call in render_calls | default([]) if call.family == "skinny_adarms_dense_euler" and call.variant == "sm120_skinny_nvfp4" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.nvfp4_skinny_proj import (
+    skinny_adarms_dense_euler as _skinny_adarms_dense_euler,
+)
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _skinny_adarms_dense_euler(
+        {{ call.x_ptr }},
+        {{ call.scale_ptr }},
+        {{ call.shift_ptr }},
+        {{ call.w_ptr }},
+        {{ call.bias_ptr }},
+        {{ call.action_ptr }},
+        {{ call.out_ptr }},
+        {{ call.m }},
+        {{ call.n }},
+        {{ call.k }},
+        {{ call.bn }},
+        {{ call.warps }},
+        {{ call.dt }},
+        {{ call.epsilon }},
+        {{ call.scale_offset }},
+        {{ launch_pdl | default(false) }},
+        None,
+        True,
+        {{ call.psq_ptr }},
+        {{ call.psq_groups }},
+    )
+
+{% endfor %}

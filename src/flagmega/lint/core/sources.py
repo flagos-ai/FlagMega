@@ -17,6 +17,7 @@ from pathlib import Path
 from flagmega.lint.core.cache import ParseCache
 
 SOURCE_DIRECTORY = Path("src/flagmega")
+FTT_DIRECTORY = Path("src/ftt")
 SPDX = "# SPDX-License-Identifier: Apache-2.0"
 
 

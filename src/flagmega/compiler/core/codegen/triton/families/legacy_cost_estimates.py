@@ -149,8 +149,7 @@ def _estimate_compute_cycles(
         throughput = tensor_macs * min(1, work.rows / 16)
     elif dp4a:
         throughput *= 4
-        if not params.get("prequantize_q8_1"):
-            quantize = grid * work.reduction * 3 / (sm_count * simt)
+        quantize = grid * work.reduction * 3 / (sm_count * simt)
     else:
         dequant = _dequant_overhead(implementation, params, context)
     compute = work.macs * (1 + dequant) / (active * throughput * wave_efficiency) * spill + quantize

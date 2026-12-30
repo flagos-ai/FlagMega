@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ast
+from importlib.resources import files
 
 from flagmega.abi.package.dim_format import emit_host_grid
 from flagmega.abi.package.runtime_binding import runtime_dimension_arguments
@@ -17,10 +18,18 @@ _RETIRED_SOURCE_IMPORT_PREFIXES = (
     "flagmega.compiler.codegen",
     "flagmega.codegen",
 )
+_SHARED_TRITON_KERNEL_PREFIX = "flagmega.compiler.core.codegen.triton.kernels._shared."
 
 
-def _verify_runtime_imports(tree: ast.Module) -> None:
-    """Reject generated Triton sources referencing retired pre-refactor codegen modules."""
+def _shared_kernel_module_exists(module_name: str) -> bool:
+    rel_parts = module_name.split(".")[1:]
+    base = files("flagmega").joinpath(*rel_parts[:-1])
+    leaf = rel_parts[-1]
+    return base.joinpath(f"{leaf}.py").is_file() or base.joinpath(leaf, "__init__.py").is_file()
+
+
+def _verify_runtime_imports(tree: ast.Module, *, in_bundle: bool = False) -> None:
+    """Reject generated Triton sources (and embedded kernel bundles) referencing retired/compiler modules."""
     for node in ast.walk(tree):
         modules: list[str] = []
         if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
@@ -28,12 +37,40 @@ def _verify_runtime_imports(tree: ast.Module) -> None:
         elif isinstance(node, ast.Import):
             modules.extend(alias.name for alias in node.names)
         for mod in modules:
-            if any(mod == prefix or mod.startswith(prefix + ".") for prefix in _RETIRED_SOURCE_IMPORT_PREFIXES):
+            retired_prefix = any(
+                mod == prefix or mod.startswith(prefix + ".") for prefix in _RETIRED_SOURCE_IMPORT_PREFIXES
+            )
+            retired_shared = mod.startswith(_SHARED_TRITON_KERNEL_PREFIX) and not _shared_kernel_module_exists(mod)
+            leaked_compiler = in_bundle and (mod == "flagmega.compiler" or mod.startswith("flagmega.compiler."))
+            if retired_prefix or retired_shared:
                 raise ArtifactError(
                     f"Generated Triton source imports retired module {mod!r}; "
                     "refresh or re-emit this artifact from its verified IR checkpoint "
-                    "(flagmega.artifacts.refresh_artifact_codegen or `flagmega resume`)."
+                    "(`flagmega artifact refresh-codegen`, flagmega.artifacts.refresh_artifact_codegen, "
+                    "or `flagmega resume`)."
                 )
+            if leaked_compiler:
+                raise ArtifactError(
+                    f"Generated Triton bundle imports disallowed compiler module {mod!r}; "
+                    "re-emit this artifact so all Triton kernel helpers are self-contained."
+                )
+    if not in_bundle:
+        bundled_node = _assignments(tree).get("_FLAGMEGA_BUNDLED_KERNELS")
+        if bundled_node is not None:
+            try:
+                bundled = ast.literal_eval(bundled_node)
+            except (TypeError, ValueError) as error:
+                raise ArtifactError("Invalid _FLAGMEGA_BUNDLED_KERNELS literal in generated source.") from error
+            if not isinstance(bundled, dict):
+                raise ArtifactError("Invalid _FLAGMEGA_BUNDLED_KERNELS mapping in generated source.")
+            for mod_name, mod_source in bundled.items():
+                if not isinstance(mod_name, str) or not isinstance(mod_source, str):
+                    raise ArtifactError("Invalid entry in _FLAGMEGA_BUNDLED_KERNELS.")
+                try:
+                    sub_tree = ast.parse(mod_source, filename=f"<bundled:{mod_name}>")
+                except SyntaxError as error:
+                    raise ArtifactError(f"Cannot parse bundled kernel source {mod_name!r}.") from error
+                _verify_runtime_imports(sub_tree, in_bundle=True)
 
 
 def _assignments(tree):

@@ -37,10 +37,44 @@ priority = 100
 requires = ["cooperative_grid"]
 parameters = { tile_channels = 128 }
 
-[[shared_templates]]
+[[template_recipes]]
+path = "kernels/recurrent/depthwise_state_convolution/portable.py.jinja"
+kind = "native_call"
+header = "depthwise_state_convolution/portable platform=generic"
+module = "flagmega.compiler.ops.recurrent.codegen.triton.kernels.portable.depthwise_conv"
+symbol = "depthwise_state_convolution_kernel"
+alias = "_depthwise_state_convolution_kernel"
+family = "depthwise_state_convolution"
+variant = "portable"
+use_kernel_decorator = true
+operands = ["source", "weight", "history", "result", "updated", "tokens"]
+kwargs = { CHANNELS = "channels", HISTORY_SIZE = "history_size", KERNEL = "kernel", DILATION = "dilation", HISTORY_STRIDE_0 = "history_stride_0", HISTORY_STRIDE_1 = "history_stride_1", UPDATED_STRIDE_0 = "updated_stride_0", UPDATED_STRIDE_1 = "updated_stride_1", SOURCE_STRIDE_0 = "source_stride_0", SOURCE_STRIDE_1 = "source_stride_1", WEIGHT_STRIDE_0 = "weight_stride_0", WEIGHT_STRIDE_LAST = "weight_stride_last", RESULT_STRIDE_0 = "result_stride_0", RESULT_STRIDE_1 = "result_stride_1", DTYPE = "dtype", ROUND_PRODUCTS = "round_products", ROUND_BEFORE_ACTIVATION = "round_before_activation", CURRENT_FIRST = "current_first", TRANSACTIONAL_VERIFY = "transactional_verify?False" }
+
+[[template_recipes]]
+path = "kernels/recurrent/dynamic_conv/portable.py.jinja"
+kind = "native_call"
+header = "dynamic_conv/portable platform=generic"
+module = "flagmega.compiler.ops.recurrent.codegen.triton.kernels.portable.depthwise_conv"
+symbol = "dynamic_conv_portable_kernel"
+alias = "_dynamic_conv_portable_kernel"
 family = "dynamic_conv"
 variant = "portable"
-template = "kernels/recurrent/depthwise_state_convolution/portable.py.jinja"
+use_kernel_decorator = true
+operands = ["value", "dynamic_weights", "base_kernel", "result", "tokens"]
+kwargs = { HIDDEN = "hidden", GROUP_SIZE = "group_size", GROUPS = "groups", KERNEL_SIZE = "kernel_size", SIDE = "side", BLOCK = "block", TILES_C = "tiles_c", DTYPE = "dtype" }
+
+[[template_recipes]]
+path = "kernels/recurrent/ragged_gdn_convolution/portable.py.jinja"
+kind = "native_call"
+header = "ragged_gdn_convolution/portable platform=generic"
+module = "flagmega.compiler.ops.recurrent.codegen.triton.kernels.portable.ragged_gdn_conv"
+symbol = "ragged_gdn_convolution_kernel"
+alias = "_ragged_gdn_convolution_kernel"
+family = "ragged_gdn_convolution"
+variant = "portable"
+use_kernel_decorator = true
+operands = ["state", "state_out", "slots", "offsets", "qkv", "conv_weight", "output"]
+kwargs = { CHANNELS = "channels", HISTORY = "history", LANES = "lanes", TILE = "tile", TILES = "tiles", DTYPE = "dtype", ROUND_PRODUCTS = "round_products", ROUND_BEFORE_ACTIVATION = "round_before_activation", CURRENT_FIRST = "current_first" }
 
 [[shared_templates]]
 family = "gated_delta_net"
@@ -74,3 +108,19 @@ variant = "sm120_fast"
 platform = "nvidia"
 architecture = "sm120"
 template = "kernels/recurrent/gdn_convolution/platforms/nvidia/sm120/conv_l2.py.jinja"
+
+[[shared_templates]]
+family = "gdn_fused_q8"
+variant = "sm120_2launch_q8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/recurrent/gdn_fused_q8/platforms/nvidia/sm120/two_launch_q8.py.jinja"
+
+[[template_recipes]]
+kind = "native_call"
+path = "kernels/recurrent/gdn_fused_q8/platforms/nvidia/sm120/two_launch_q8.py.jinja"
+family = "gdn_fused_q8"
+variant = "sm120_2launch_q8"
+module = "flagmega.compiler.ops.recurrent.codegen.triton.kernels.platforms.nvidia.sm120.fused_q8"
+phases = { prep = "gdn_prep_fused_q8_kernel", core = "gdn_core_fused_q8_kernel" }
+header = "gdn_fused_q8/sm120_2launch_q8 platform=nvidia architecture=sm120"

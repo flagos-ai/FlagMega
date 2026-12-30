@@ -21,5 +21,10 @@ contract = { tie_break = "lowest_index", single_owner = true }
 
 [[template_recipes]]
 path = "kernels/sampling/greedy_sample/platforms/nvidia/sm120/two_pass.py.jinja"
-template = "kernels/sampling/greedy_sample/distributed_argmax.py.jinja"
-params = { sampling_two_pass = true }
+kind = "native_call"
+header = "greedy_sample/sm120_two_pass platform=nvidia architecture=sm120"
+module = "flagmega.compiler.ops.sampling.codegen.triton.kernels.portable.reduce"
+family = "greedy_sample"
+variant = "sm120_two_pass"
+phase_prefix = "two_pass_args"
+phases = { partials = "two_pass_argmax_partials_kernel", finalize = "two_pass_argmax_finalize_kernel" }

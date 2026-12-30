@@ -3,7 +3,7 @@
 // flagmega-kernel: broadcast_to/portable platform=hexagon
 #include <ftt/arch/hexagon/runtime.h>
 #include <ftt/arch/hexagon/vector_ops.h>
-#include <ftt/kernels/dense_broadcast.h>
+#include <ftt/ops/tensor/dense_broadcast.h>
 {% if render_calls is defined %}
 {% for call in render_calls %}
 {% if call.family == "broadcast_to" and call.variant == "portable" %}
@@ -38,10 +38,10 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% endfor %}
 {% endif %}
 {% elif cpp_section == "paged_attention_partial_hexagon" %}
-#include <ftt/kernels/tiled_paged_attention.h>
+#include <ftt/ops/attention/tiled_paged_attention.h>
 #include <ftt/arch/hexagon/ukernels_attention.h>
 #include <ftt/arch/hexagon/ukernels_projection.h>
-#include <ftt/kernels/online_attention.h>
+#include <ftt/ops/attention/online_attention.h>
 {# One local head: its pointers and context range (both paths). #}
 {% macro head_setup(call) -%}
         const ftt::dim_t attention_head = {{ call.head | cppexpr }};

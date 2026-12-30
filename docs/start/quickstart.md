@@ -1,7 +1,5 @@
 # Quickstart: IR in five minutes
 
-> 中文版：[`quickstart.zh-CN.md`](quickstart.zh-CN.md)
-
 **Goal:** build a Python IR checkpoint, verify and inspect it, edit it into a second variant,
 and run a semantic `diff`. **No GPU, no model checkpoint, no weights.**
 

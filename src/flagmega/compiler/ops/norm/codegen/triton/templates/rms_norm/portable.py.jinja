@@ -142,65 +142,6 @@ def {{ call.symbol }}({{ call.signature }}):
             tl.store({{ call.result }} + ({{ call.result_offset }}), ln_out, mask=ln_mask & ({{ call.writer_active }}))
 
 
-{% elif call.family == "gated_residual_add" and call.variant == "portable" %}
-{{ entry.kernel_decorator(call) }}
-def {{ call.symbol }}({{ call.signature }}):
-    _fm_pid = tl.program_id(0)
-    _fm_row = _fm_pid // {{ call.tiles_per_row }}
-    _fm_tile = _fm_pid % {{ call.tiles_per_row }}
-    if _fm_row < {{ call.rows }}:
-        _fm_col = _fm_tile * {{ call.tile_n }} + tl.arange(0, {{ call.tile_n }})
-        _fm_mask = _fm_col < {{ call.width }}
-        _fm_off = _fm_row.to(tl.int64) * {{ call.width }} + _fm_col
-        _fm_res = tl.load({{ call.res }} + _fm_off, mask=_fm_mask, other=0.0)
-{% if call.outer_mode | default(false) %}
-        _fm_c = _fm_col // {{ call.hidden }}
-        _fm_h = _fm_col % {{ call.hidden }}
-        _fm_br = tl.load({{ call.branch }} + _fm_row.to(tl.int64) * {{ call.hidden }} + _fm_h, mask=_fm_mask, other=0.0)
-        _fm_gate = tl.load({{ call.gate }} + _fm_row.to(tl.int64) * {{ call.gate_stride | default(call.streams) }} + {{ call.gate_col_offset | default(0) }} + _fm_c, mask=_fm_mask, other=0.0)
-{% if call.gate_out_scale is defined %}
-        _fm_gate = (tl.sigmoid(_fm_gate.to(tl.float32) * {{ call.gate_in_scale }}) * {{ call.gate_out_scale }}).to({{ call.out_dtype }})
-{% endif %}
-{% else %}
-        _fm_br = tl.load({{ call.branch }} + _fm_off, mask=_fm_mask, other=0.0)
-        _fm_gate = tl.load({{ call.gate }} + _fm_col, mask=_fm_mask, other=0.0)
-{% endif %}
-        _fm_out = (_fm_res + (_fm_br * _fm_gate).to({{ call.out_dtype }})).to({{ call.out_dtype }})
-        tl.store({{ call.result }} + _fm_off, _fm_out, mask=_fm_mask)
-
-
-{% elif call.family == "gated_residual_norm" and call.variant == "portable" %}
-{{ entry.kernel_decorator(call) }}
-def {{ call.symbol }}({{ call.signature }}):
-    _fm_row = tl.program_id(0)
-    if _fm_row < {{ call.rows }}:
-        _fm_col = tl.arange(0, {{ call.tile }})
-        _fm_mask = _fm_col < {{ call.width }}
-        _fm_off = _fm_row.to(tl.int64) * {{ call.width }} + _fm_col
-        _fm_res = tl.load({{ call.res }} + _fm_off, mask=_fm_mask, other=0.0)
-        _fm_br = tl.load({{ call.branch }} + _fm_off, mask=_fm_mask, other=0.0)
-        _fm_gate = tl.load({{ call.gate }} + _fm_col, mask=_fm_mask, other=0.0)
-        _fm_new_res = (_fm_res + (_fm_br * _fm_gate).to({{ call.res_dtype }})).to({{ call.res_dtype }})
-        tl.store({{ call.out_res }} + _fm_off, _fm_new_res, mask=_fm_mask)
-        _fm_val = _fm_new_res.to(tl.float32)
-{% if call.use_mean %}
-        _fm_mean = tl.sum(tl.where(_fm_mask, _fm_val, 0.0), axis=0) / {{ call.width }}
-{% else %}
-        _fm_mean = 0.0
-{% endif %}
-        _fm_diff = tl.where(_fm_mask, _fm_val - _fm_mean, 0.0)
-        _fm_inv = tl.rsqrt(tl.sum(_fm_diff * _fm_diff, axis=0) / {{ call.width }} + {{ call.epsilon }})
-        _fm_scale = tl.load({{ call.scale }} + _fm_col, mask=_fm_mask, other=0.0).to(tl.float32)
-        _fm_bias = tl.load({{ call.bias }} + _fm_col, mask=_fm_mask, other=0.0).to(tl.float32)
-{% if call.round_before_scale %}
-        _fm_norm = ((_fm_val - _fm_mean) * _fm_inv).to({{ call.norm_dtype }}).to(tl.float32)
-        _fm_out = (_fm_norm * _fm_scale + _fm_bias).to({{ call.norm_dtype }})
-{% else %}
-        _fm_out = (((_fm_val - _fm_mean) * _fm_inv) * _fm_scale + _fm_bias).to({{ call.norm_dtype }})
-{% endif %}
-        tl.store({{ call.out_norm }} + _fm_off, _fm_out, mask=_fm_mask)
-
-
 {% endif %}
 {% endfor %}
 {% endif %}

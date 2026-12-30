@@ -1,7 +1,5 @@
 # Agent 接入指南
 
-> English: [`README.md`](README.md)
-
 FlagMega 从设计之初就面向 coding agent 直接驱动：CLI 就是 API，Python IR 就是编辑面，
 每个阶段边界都是可校验的 checkpoint 文件。
 

@@ -66,8 +66,10 @@ def rotary_positions_call(raw):
         "scale": repr(attrs["attention_scaling"]),
         "accurate": attrs.get("math_mode") == "accurate",
         "frequencies": tuple(repr(value) for value in attrs.get("inverse_frequencies", ())),
+        "frequencies_tuple": tuple(float(value) for value in attrs.get("inverse_frequencies", ())),
         "table": _pointer(table) if table else None,
-        "positions_in_table": _shape(table)[0] if table else None,
+        "has_table": bool(table),
+        "positions_in_table": _shape(table)[0] if table else 0,
     }
 
 
@@ -201,7 +203,7 @@ def sdpa_call(raw):
     output = _output(raw)
     attrs = raw["semantic_attrs"]
     params = raw.get("parameters", {})
-    _, q_heads, head_dim = _shape(query)
+    q_cap, q_heads, head_dim = _shape(query)
     kv_cap, kv_heads, _ = _shape(key)
     scale = attrs.get("scale")
     scale_value = float(scale) if scale is not None else (head_dim ** -0.5)
@@ -211,9 +213,23 @@ def sdpa_call(raw):
     chunked_tile = int(params.get("chunked_d_tile", 128))
     chunked_d = head_dim > max_head_tile
     num_warps = int(params.get("compute_num_warps", 4))
-    mma_warps_m = min(num_warps, max(1, tile_m // 16))
-    mma_warps_n = max(1, num_warps // mma_warps_m)
+    causal = bool(attrs.get("causal", False))
+    q_divisible = not query["abi"].get("active_shape_data") and q_cap % tile_m == 0
     kv_divisible = not key["abi"].get("active_shape_data") and kv_cap % tile_n == 0
+    sdpa_dispatch = str(params.get("sdpa_dispatch", "generic"))
+    use_fp8_d256_flash = sdpa_dispatch == "fp8_d256" and not chunked_d and not has_prefix and not causal
+    use_async_flash = sdpa_dispatch == "async" and not chunked_d and not has_prefix_bounds
+    use_split_flash = sdpa_dispatch == "split" and not chunked_d and not has_prefix
+    double_buffer = False
+    mma_warps_m = (
+        num_warps
+        if (use_async_flash or use_split_flash or use_fp8_d256_flash)
+        else min(num_warps, max(1, tile_m // 16))
+    )
+    mma_warps_n = (
+        1 if (use_async_flash or use_split_flash or use_fp8_d256_flash) else max(1, num_warps // mma_warps_m)
+    )
+    split_d_hi = max(16, _next_power_of_two(head_dim - 64)) if use_split_flash else 16
     return {
         "query": _pointer(query),
         "key": _pointer(key),
@@ -228,7 +244,13 @@ def sdpa_call(raw):
         "output": _pointer(output),
         "q_tokens": _axis(query, 0),
         "kv_tokens": _axis(key, 0),
+        "q_divisible": q_divisible,
         "kv_divisible": kv_divisible,
+        "use_async_flash": use_async_flash,
+        "use_fp8_d256_flash": use_fp8_d256_flash,
+        "use_split_flash": use_split_flash,
+        "split_d_hi": split_d_hi,
+        "double_buffer": double_buffer,
         "query_heads": q_heads,
         "kv_heads": kv_heads,
         "head_dim": head_dim,
@@ -243,7 +265,7 @@ def sdpa_call(raw):
         "mma_warps_n": mma_warps_n,
         "num_stages": params.get("flash_num_stages", 2),
         "scale": repr(scale_value),
-        "causal": bool(attrs.get("causal", False)),
+        "causal": causal,
         "dtype": _dtype(query),
     }
 

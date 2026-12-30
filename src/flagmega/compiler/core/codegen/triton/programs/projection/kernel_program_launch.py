@@ -148,6 +148,11 @@ def _build_program_launch(
         (cluster_size,) = cluster_sizes
         launch["compile_options"] = {**launch.get("compile_options", {}), "num_ctas": cluster_size}
     if any(
+        selected.get(call, {}).get("parameters", {}).get("enable_fp_fusion") is False
+        for call in request["calls"]
+    ):
+        launch["compile_options"] = {**launch.get("compile_options", {}), "enable_fp_fusion": False}
+    if any(
         getattr(node_map.get(call), "metadata", {}).get("lowered_from") == "nn.gated_delta_net"
         and (
             bool(task_owner)

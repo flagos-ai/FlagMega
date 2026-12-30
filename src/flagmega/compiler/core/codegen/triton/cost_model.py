@@ -184,10 +184,9 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
     tc = "mma" in implementation.variant or "mma" in implementation.id or "wmma" in requires
     pipelined = (any(params.get(key) for key in ("pre_load", "pipeline", "dp4a_pipeline"))
                  or str(params.get("iq4_schedule")).startswith("pipelined_"))
-    q6_prepared = params.get("prequantize_q8_1")
     warps = (geometry.num_warps if geometry is not None else None) or (
         params.get("consumer_warps", 0) + params.get("producer_warps", 0)
-        or (4 if q6_prepared else params.get("compute_num_warps"))
+        or params.get("compute_num_warps")
         or params.get("num_warps")
         or params.get("dp4a_warps")
         or 4
@@ -199,7 +198,7 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
     tile = params.get("dp4a_tile_n", params.get("tile_n", 1))
     floor = min(64, 24 + 4 * ceil(tile / warps) + 8 * pipelined) if dp4a else 32
     if params.get("q6_k_dp4a"):
-        floor = 64 if q6_prepared and warps <= 2 else 48
+        floor = 48
     if hooks is not None and hooks.register_floor is not None:
         custom_floor = hooks.register_floor(implementation=implementation, params=params)
         if custom_floor is not None:
@@ -241,7 +240,7 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
         implementation,
         requires,
         pipelined,
-        q6_prepared,
+        False,
         coverage,
         occupancy,
         wave_efficiency,
@@ -276,7 +275,7 @@ def score_implementation(context, implementation, *, candidate=None, geometry=No
         2
         if facts.get("phased_whole_head")
         else 1
-        if q6_prepared or params.get("single_owner") or implementation.variant in ("gqa_split_kv", "ordinary_split_kv")
+        if params.get("single_owner") or implementation.variant in ("gqa_split_kv", "ordinary_split_kv")
         else 0
     )
     return (max(mem, compute) + 0.15 * min(mem, compute)
@@ -303,7 +302,6 @@ def choose_best_implementation(model, family, available, context):
             return only_id
     scored = []
     preferences = []
-    has_prepared_q6 = any(candidate.parameters.get("prequantize_q8_1") for candidate in context.candidates)
     for candidate in context.candidates:
         if candidate.id not in active_available:
             continue
@@ -322,10 +320,6 @@ def choose_best_implementation(model, family, available, context):
             cost = min((cost, *options))
         if isfinite(cost):
             tier = _fidelity_tier(impl, candidate, context.candidates)
-            # Hoisting the Q6 activation is the reviewed schedule for
-            # encodings that provide it. Preserve the inline explicit path.
-            if has_prepared_q6 and not candidate.parameters.get("prequantize_q8_1"):
-                cost += 2 * _topology(context.target).ordinary_launch_cycles
             if hooks is not None and hooks.score_adjust is not None:
                 cost = hooks.score_adjust(
                     cost=cost,

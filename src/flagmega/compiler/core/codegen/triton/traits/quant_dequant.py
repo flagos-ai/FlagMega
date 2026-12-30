@@ -63,7 +63,7 @@ _IQ4_IMPORT = (
     "from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.ggml_dequant import iq4_value",
 )
 _NVFP4_IMPORT = (
-    "from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.routed_experts import decode_e2m1",
+    "from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.fp4_dequant import decode_e2m1",
 )
 
 _TRAITS = {

@@ -9,6 +9,13 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 
 from flagmega.compiler.ops.fused.fuse_gated_blocks import _quant_encoding_name
+from flagmega.compiler.ops.fused.fuse_q8_producers import (
+    decouple_unused_gdn_projection_input,
+    fuse_gdn_q8_regions,
+    fuse_gqa_q8_regions,
+    try_fuse_dual_rms_norm_q8,
+    unpack_plain_bf16_add,
+)
 from flagmega.compiler.ops.fused.fuse_structured_regions import _build_region_node, _is_single_owner_float
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.contracts.schedule_tuning import lookup_schedule_rule
@@ -16,30 +23,6 @@ from flagmega.ir.core.builder import make_node
 from flagmega.ir.core.model import DType, IRModule, Node, QuantizedTensorType, TensorType, logical_type
 from flagmega.ir.core.verify import verify_module
 from flagmega.ir.fusion.op_fusion import has_ops
-
-
-def _decouple_unused_gdn_projection_input(nodes: list[Node]) -> list[Node]:
-    """Rewire unused GDN projection_input when preprojected_gates=True so input_norm can fuse."""
-    nmap = {n.id: n for n in nodes}
-    out: list[Node] = []
-    for node in nodes:
-        if (
-            node.op == "nn.gated_delta_net"
-            and len(node.inputs) >= 4
-            and node.attrs.get("preprojected_gates") is True
-            and node.attrs.get("variant") != "kda"
-        ):
-            proj = nmap.get(node.inputs[3])
-            is_norm = proj is not None and (
-                proj.op == "nn.rms_norm"
-                or (proj.op == "builtin.fused_region"
-                    and (proj.attrs.get("schedule_hint") or {}).get("fusion_kind") == "rms_norm_cast")
-            )
-            if is_norm and nmap[proj.inputs[0]].type == proj.type:
-                out.append(replace(node, inputs=(*node.inputs[:3], proj.inputs[0], *node.inputs[4:])))
-                continue
-        out.append(node)
-    return out
 
 
 def _fresh_id(base: str, existing: set[str]) -> str:
@@ -77,53 +60,10 @@ def _extract_rms_norm_parts(node: Node, nmap: Mapping[str, Node]):
     return None
 
 
-def _unpack_plain_bf16_add(
-    node: Node | None, expected_type, protected: set[str], nmap: Mapping[str, Node], uses: Counter[str],
-) -> tuple[Node, Node, Node, tuple[str, ...]] | None:
-    """Match plain or vectorized BF16 residual add; return (a0, a1, add_body, extra_retired)."""
-    if node is None or node.id in protected or node.type != expected_type:
-        return None
-    if node.op == "math.add" and not has_ops(node.attrs) and len(node.inputs) == 2:
-        a0, a1 = nmap[node.inputs[0]], nmap[node.inputs[1]]
-        if a0.type == expected_type and a1.type == expected_type:
-            return a0, a1, replace(node, metadata={}), ()
-        return None
-    if node.op == "tensors.repack" and not has_ops(node.attrs) and len(node.inputs) == 1:
-        comp = nmap.get(node.inputs[0])
-        if (
-            comp is None or comp.op != "math.vectorized_binary" or comp.attrs.get("binary_op") != "add"
-            or has_ops(comp.attrs) or uses[comp.id] != 1 or comp.id in protected or len(comp.inputs) != 2
-        ):
-            return None
-        p0, p1 = nmap.get(comp.inputs[0]), nmap.get(comp.inputs[1])
-        if (
-            p0 is None or p1 is None or p0.op != "tensors.repack" or p1.op != "tensors.repack"
-            or uses[p0.id] != 1 or uses[p1.id] != 1 or p0.id in protected or p1.id in protected
-        ):
-            return None
-        a0, a1 = nmap[p0.inputs[0]], nmap[p1.inputs[0]]
-        if a0.type == expected_type and a1.type == expected_type:
-            add_body = Node(node.id, "math.add", (a0.id, a1.id), node.type)
-            return a0, a1, add_body, (comp.id, p0.id, p1.id)
-    return None
-
-
-def _hoist_nvfp4(
-    nodes: list[Node],
-    hardware,
-    protected: set[str],
-    existing_ids: set[str],
-    w4a4_variants: tuple[str, ...],
-    w4a16_variants: tuple[str, ...],
-) -> tuple[list[Node], bool]:
-    if not w4a4_variants or hardware is None or not hardware.supports("fp4_mma"):
-        return nodes, False
-    nmap = {n.id: n for n in nodes}
-    uses = Counter(inp for n in nodes for inp in n.inputs)
-    allowed = (*w4a4_variants, *w4a16_variants)
-    w4a4_set = frozenset(w4a4_variants)
+def _collect_nvfp4_groups(
+    nodes: list[Node], nmap: Mapping[str, Node], hardware, allowed: tuple[str, ...], w4a4_set: frozenset[str],
+) -> dict[tuple[str, bool], list[tuple[str, object]]]:
     q_groups: dict[tuple[str, bool], list[tuple[str, object]]] = {}
-
     for node in nodes:
         if (
             node.op != "math.matmul" or has_ops(node.attrs)
@@ -163,6 +103,24 @@ def _hoist_nvfp4(
             continue
         per_tensor = bool(rule.extra_param("quant_per_tensor_scale", False))
         q_groups.setdefault((lhs.id, per_tensor), []).append((node.id, rule))
+    return q_groups
+
+
+def _hoist_nvfp4(
+    nodes: list[Node],
+    hardware,
+    protected: set[str],
+    existing_ids: set[str],
+    w4a4_variants: tuple[str, ...],
+    w4a16_variants: tuple[str, ...],
+) -> tuple[list[Node], bool]:
+    if not w4a4_variants or hardware is None or not hardware.supports("fp4_mma"):
+        return nodes, False
+    nmap = {n.id: n for n in nodes}
+    uses = Counter(inp for n in nodes for inp in n.inputs)
+    q_groups = _collect_nvfp4_groups(
+        nodes, nmap, hardware, (*w4a4_variants, *w4a16_variants), frozenset(w4a4_variants),
+    )
 
     if not q_groups:
         return nodes, False
@@ -181,8 +139,7 @@ def _hoist_nvfp4(
             "fusion_kind": "quantize_nvfp4",
             "encoding": "nvfp4",
             "per_tensor_scale": per_tensor,
-            "rows_per_cta": int(rule.extra_param("quant_rows_per_cta", 8)),
-            "groups_per_tile": int(rule.extra_param("quant_groups_per_tile", 32)),
+            "groups_per_cta": int(rule.extra_param("quant_groups_per_tile", 64)),
             "quant_num_warps": int(rule.extra_param("quant_num_warps", 4)),
         }
         is_swiglu = (
@@ -314,26 +271,23 @@ def _collect_q8_1_users(
 
 
 def _try_fuse_rms_norm_q8(
-    lhs_id: str,
-    lhs: Node,
-    qid: str,
-    nodes: list[Node],
-    nmap: Mapping[str, Node],
-    pos: Mapping[str, int],
-    uses: Counter[str],
-    protected: set[str],
-    existing_ids: set[str],
-    retired: set[str],
-    supported_kinds: Collection[str],
+    lhs_id: str, lhs: Node, qid: str, nodes: list[Node], nmap: Mapping[str, Node],
+    pos: Mapping[str, int], uses: Counter[str], protected: set[str],
+    existing_ids: set[str], retired: set[str], supported_kinds: Collection[str],
+    *, emit_norm_out: bool = False,
 ) -> tuple[Node, tuple[Node, ...], tuple[str, ...]] | None:
     norm_parts = _extract_rms_norm_parts(lhs, nmap)
     if norm_parts is None:
         return None
     src, weight, norm_ops, norm_out, norm_hint = norm_parts
-    src_t = logical_type(src.type)
+    src_t, lhs_t = logical_type(src.type), logical_type(lhs.type)
     if (
         not isinstance(src_t, TensorType) or src_t.rank != 2
         or src_t.dtype != DType.BFLOAT16 or not src_t.shape[1].is_fixed
+    ):
+        return None
+    if emit_norm_out and (
+        not isinstance(lhs_t, TensorType) or lhs_t.dtype != DType.BFLOAT16 or norm_out.type != lhs.type
     ):
         return None
     k = src_t.shape[1].fixed_value
@@ -342,7 +296,7 @@ def _try_fuse_rms_norm_q8(
         return None
     q_body = make_node(f"{qid}_q", "tensors.quantize", (norm_out,), attrs={"encoding": "q8_1"})
     add_parts = (
-        _unpack_plain_bf16_add(src, src.type, protected, nmap, uses)
+        unpack_plain_bf16_add(src, src.type, protected, nmap, uses)
         if (
             "add_rms_norm_q8_1" in supported_kinds
             and src.id not in retired
@@ -353,8 +307,9 @@ def _try_fuse_rms_norm_q8(
     if add_parts is not None:
         a0, a1, add_body, extra_dead = add_parts
         fused_id = _fresh_id(f"{qid}_fused", existing_ids)
+        out_ids = (q_body.id, add_body.id, norm_out.id) if emit_norm_out else (q_body.id, add_body.id)
         fused = _build_region_node(
-            fused_id, (a0, a1, weight), (add_body, *norm_ops, q_body), (q_body.id, add_body.id),
+            fused_id, (a0, a1, weight), (add_body, *norm_ops, q_body), out_ids,
             pattern="norm_quant",
             schedule_hint={
                 "fusion_kind": "add_rms_norm_q8_1", "encoding": "q8_1",
@@ -364,7 +319,27 @@ def _try_fuse_rms_norm_q8(
         )
         get_q = Node(qid, "builtin.get_item", (fused.id,), q_body.type, attrs={"index": 0})
         get_res = Node(src.id, "builtin.get_item", (fused.id,), src.type, attrs={"index": 1})
+        if emit_norm_out:
+            get_norm = Node(
+                lhs_id, "builtin.get_item", (fused.id,), lhs.type,
+                attrs={"index": 2}, metadata=lhs.metadata,
+            )
+            return get_q, (fused, get_q, get_res, get_norm), (src.id, *extra_dead)
         return get_q, (fused, get_q, get_res), (lhs_id, src.id, *extra_dead)
+    if emit_norm_out:
+        fused_id = _fresh_id(f"{qid}_fused", existing_ids)
+        fused = _build_region_node(
+            fused_id, (src, weight), (*norm_ops, q_body), (q_body.id, norm_out.id),
+            pattern="norm_quant",
+            schedule_hint={
+                "fusion_kind": "rms_norm_q8_1", "encoding": "q8_1",
+                **norm_hint, "compute_num_warps": warps,
+            },
+            metadata=lhs.metadata,
+        )
+        get_q = Node(qid, "builtin.get_item", (fused.id,), q_body.type, attrs={"index": 0})
+        get_norm = Node(lhs_id, "builtin.get_item", (fused.id,), lhs.type, attrs={"index": 1}, metadata=lhs.metadata)
+        return get_q, (fused, get_q, get_norm), ()
     fused = _build_region_node(
         qid, (src, weight), (*norm_ops, q_body), (q_body.id,),
         pattern="norm_quant",
@@ -378,17 +353,13 @@ def _try_fuse_rms_norm_q8(
 
 
 def _hoist_q8_1(
-    nodes: list[Node],
-    hardware,
-    protected: set[str],
-    existing_ids: set[str],
-    supported_kinds: Collection[str],
-    q8_variants: tuple[str, ...],
-    dp4a_variants: tuple[str, ...],
+    nodes: list[Node], hardware, protected: set[str], hard_protected: set[str],
+    existing_ids: set[str], supported_kinds: Collection[str],
+    q8_variants: tuple[str, ...], dp4a_variants: tuple[str, ...],
 ) -> tuple[list[Node], bool]:
     if not q8_variants or hardware is None or not hardware.supports("dp4a"):
         return nodes, False
-    nodes = _decouple_unused_gdn_projection_input(nodes)
+    nodes = decouple_unused_gdn_projection_input(nodes)
     nmap = {n.id: n for n in nodes}
     pos = {n.id: idx for idx, n in enumerate(nodes)}
     uses = Counter(inp for n in nodes for inp in n.inputs)
@@ -407,11 +378,21 @@ def _hoist_q8_1(
         q_warps = int(rule.extra_param("quant_num_warps", 4)) if rule is not None else 4
         exact_div = bool(rule.extra_param("exact_div", False)) if rule is not None else False
         qid = _fresh_id(f"{lhs_id}_q8_1", existing_ids)
+        can_fuse = lhs_id not in protected and uses[lhs_id] == len(consumers)
+        can_fuse_norm = lhs_id not in hard_protected and lhs_id not in retired
+        emit_norm_out = not can_fuse
         fused_norm = (
             _try_fuse_rms_norm_q8(
                 lhs_id, lhs, qid, nodes, nmap, pos, uses, protected, existing_ids, retired, supported_kinds,
+                emit_norm_out=emit_norm_out,
             )
-            if "rms_norm_q8_1" in supported_kinds and lhs_id not in protected and uses[lhs_id] == len(consumers)
+            if can_fuse_norm and "rms_norm_q8_1" in supported_kinds
+            else None
+        ) or (
+            try_fuse_dual_rms_norm_q8(
+                lhs_id, lhs, qid, nmap, uses, protected, retired, supported_kinds, _extract_rms_norm_parts,
+            )
+            if can_fuse
             else None
         )
         if fused_norm is not None:
@@ -452,26 +433,31 @@ def _hoist_q8_1(
                 out.append(replace(node, inputs=(q_node.id, *node.inputs[1:]), attrs=attrs))
         else:
             out.append(node)
+    if "gqa_decode_fused_q8" in supported_kinds:
+        out, _ = fuse_gqa_q8_regions(out, protected)
+    if "gdn_fused_q8" in supported_kinds:
+        out, _ = fuse_gdn_q8_regions(out, protected, existing_ids, _fresh_id)
     return out, True
 
 
 def form_quantized_activation_regions(
-    module: IRModule,
-    hardware,
-    *,
-    supported_kinds: Collection[str],
-    w4a4_variants: tuple[str, ...] = (),
-    w4a16_variants: tuple[str, ...] = (),
-    q8_variants: tuple[str, ...] = (),
-    dp4a_variants: tuple[str, ...] = (),
+    module: IRModule, hardware, *, supported_kinds: Collection[str],
+    w4a4_variants: tuple[str, ...] = (), w4a16_variants: tuple[str, ...] = (),
+    q8_variants: tuple[str, ...] = (), dp4a_variants: tuple[str, ...] = (),
     policy_evaluator: Callable[[str, tuple[Node, ...]], bool] | None = None,
 ) -> IRModule:
     """Hoist dynamic NVFP4/Q8_1 activation quantization and fuse producers in high-level IR."""
     del policy_evaluator
     if module.dialect in ("tir", "semantic_tir", "bufferized_tir") or hardware is None:
         return module
-    protected = {v for fn in module.functions for v in (*fn.parameters, *fn.outputs)}
-    protected.update(p.owner for p in module.selection_points if p.kind == "tir")
+    from flagmega.compiler.ops.fused.fuse_nvfp4_5d import fuse_nvfp4_5d_regions
+    from flagmega.compiler.ops.fused.fuse_skinny_nvfp4 import fuse_skinny_nvfp4_regions
+
+    module = fuse_skinny_nvfp4_regions(module, hardware, supported_kinds)
+    module = fuse_nvfp4_5d_regions(module, hardware, supported_kinds)
+    hard_protected = {v for fn in module.functions for v in fn.parameters}
+    hard_protected.update(p.owner for p in module.selection_points if p.kind == "tir")
+    protected = set(hard_protected) | {v for fn in module.functions for v in fn.outputs}
     existing_ids = {n.id for n in module.nodes}
     nodes = list(module.nodes)
     changed = False
@@ -480,7 +466,9 @@ def form_quantized_activation_regions(
         nodes, c1 = _hoist_nvfp4(nodes, hardware, protected, existing_ids, w4a4_variants, w4a16_variants)
         changed |= c1
     if "quantize_q8_1" in supported_kinds and q8_variants:
-        nodes, c2 = _hoist_q8_1(nodes, hardware, protected, existing_ids, supported_kinds, q8_variants, dp4a_variants)
+        nodes, c2 = _hoist_q8_1(
+            nodes, hardware, protected, hard_protected, existing_ids, supported_kinds, q8_variants, dp4a_variants,
+        )
         changed |= c2
     if not changed:
         return module

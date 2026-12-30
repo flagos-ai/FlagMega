@@ -23,7 +23,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% endfor %}
 {% endif %}
 {% elif cpp_section == "tensor_transform" %}
-#include <ftt/kernels/tensor_ops_kernels.h>
+#include <ftt/ops/tensor/tensor_ops_kernels.h>
 {% for call in render_calls if call.family == transform_family %}
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% set worker = transform_worker | default(false) %}

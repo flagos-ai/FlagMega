@@ -1,7 +1,5 @@
 # Distributed execution
 
-> 中文版：[`distributed.zh-CN.md`](distributed.zh-CN.md)
-
 Distribution in FlagMega is a **compiler decision**, not just a runtime wrapper. The pipeline
 proposes a distribution (SBP + placement), commits it, and lowers the result to a per-chip
 buffer plan. The artifact records the distribution; the runtime executes it.

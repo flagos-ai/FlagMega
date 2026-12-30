@@ -1,7 +1,7 @@
 # flagmega-kernel: update_paged_attention_kv_cache/sm120_prefill platform=nvidia architecture=sm120
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% if render_calls | selectattr("transactional_verify", "defined") | selectattr("transactional_verify") | list %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.verify_state import _kv_row, _snapshot_index_tail
+from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.verify_state import _kv_row, _snapshot_index_tail
 {% endif %}
 {% for call in render_calls if call.family in ("update_paged_attention_kv_cache", "update_paged_attention_kv_cache_pair") and call.variant == "sm120_prefill" %}
 {{ entry.kernel_decorator(call) }}

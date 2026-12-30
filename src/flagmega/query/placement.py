@@ -19,10 +19,13 @@ from flagmega.lint.rules.arch.layers import (
 
 _GATES = ("flagmega lint --json", "python scripts/generate_op_stubs.py --check")
 _TRITON = "compiler/core/codegen/triton"
-_PLATFORM = {"dialect-op", "target", "target-pass", "renderer", "microkernel", "candidate", "catalog",
+_PLATFORM = {"dialect-op", "target", "target-pass", "renderer", "microkernel", "jit-kernel", "candidate", "catalog",
              "template", "cuda-asset", "runtime-kernel", "hal"}
-_CATEGORY = {"op", "evaluator", "pass", "renderer", "microkernel", "candidate", "catalog", "template"}
-_DTYPE = {"dialect-op", "renderer", "microkernel", "candidate", "catalog", "template", "runtime-kernel"}
+_CATEGORY = {
+    "op", "evaluator", "pass", "renderer", "microkernel", "jit-kernel", "cpp-kernel",
+    "candidate", "catalog", "template",
+}
+_DTYPE = {"dialect-op", "renderer", "microkernel", "jit-kernel", "candidate", "catalog", "template", "runtime-kernel"}
 _PROBES = (
     "io", "errors", "ir", "contracts", "compiler.core.rewrite.pattern_match", "abi",
     "compiler.core.evaluator", "compiler.core.rewrite", "compiler.core.rewrite.egraph",
@@ -41,30 +44,44 @@ class _Placement:
 
 
 _ROLES = {
-    "op": _Placement("ir/ops/nn/{category}", "<name>.py", "tests/ir/ops"),
-    "dialect-op": _Placement("compiler/core/dialects/{dialect}/ops", "<name>.py", "tests/ir/ops"),
-    "evaluator": _Placement("compiler/ops/{category}", "evaluate.py", "tests/evaluator"),
-    "rule": _Placement("compiler/ops/fused", "<verb>_<name>.py", "tests/rules/neutral"),
-    "pass": _Placement("compiler/core/passes/{category}", "<verb>_<name>.py", "tests/passes"),
-    "target": _Placement("compiler/targets/{platform}", "target.py", "tests/targets"),
-    "target-pass": _Placement("compiler/targets/{platform}/passes", "<verb>_<name>.py", "tests/targets"),
+    "op": _Placement("ir/ops/nn/{category}", "<name>.py", "src/flagmega/ir/ops/tests"),
+    "dialect-op": _Placement("compiler/core/dialects/{dialect}/ops", "<name>.py", "src/flagmega/ir/ops/tests"),
+    "evaluator": _Placement("compiler/ops/{category}", "evaluate.py", "src/flagmega/compiler/core/evaluator/tests"),
+    "rule": _Placement("compiler/ops/fused", "<verb>_<name>.py", "src/flagmega/compiler/core/rewrite/algebraic/tests"),
+    "pass": _Placement("compiler/core/passes/{category}", "<verb>_<name>.py", "src/flagmega/compiler/core/passes"),
+    "target": _Placement("compiler/targets/{platform}", "target.py", "src/flagmega/compiler/core/targets/tests"),
+    "target-pass": _Placement(
+        "compiler/targets/{platform}/passes", "<verb>_<name>.py", "src/flagmega/compiler/core/targets/tests",
+    ),
     "renderer": _Placement("compiler/ops/{category}/codegen/triton/bindings{variant}", "<name>.py",
-                           "tests/codegen/triton"),
+                           "src/flagmega/compiler/core/codegen/triton/tests"),
     "microkernel": _Placement("compiler/ops/{category}/codegen/triton/templates/{family}{platforms}",
-                              "<variant>.py.jinja", "tests/codegen/triton"),
+                              "<variant>.py.jinja", "src/flagmega/compiler/core/codegen/triton/tests"),
+    "jit-kernel": _Placement("compiler/ops/{category}/codegen/triton/kernels/{jit_target}",
+                             "<name>.py", "src/flagmega/compiler/core/codegen/triton/tests"),
+    "cpp-kernel": _Placement("compiler/ops/{category}/codegen/cpp/include/ftt/ops/{category}",
+                             "<name>.h", "src/flagmega/compiler/core/codegen/cpp/tests"),
     "candidate": _Placement("compiler/ops/{category}/codegen/triton{variant}", "select.py",
-                            "tests/codegen/triton"),
-    "catalog": _Placement("compiler/ops/{category}/codegen/platforms/{vendor}", "{arch}.toml", "tests/codegen/triton"),
+                            "src/flagmega/compiler/core/codegen/triton/tests"),
+    "catalog": _Placement(
+        "compiler/ops/{category}/codegen/platforms/{vendor}", "{arch}.toml",
+        "src/flagmega/compiler/core/codegen/triton/tests",
+    ),
     "template": _Placement("compiler/ops/{category}/codegen/triton/templates/{family}{platforms}",
-                           "<variant>.py.jinja", "tests/codegen/triton"),
-    "cuda-asset": _Placement(f"{_TRITON}/assets/cuda/{{platform}}", "<name>.cu (or .cuh)", "tests/codegen/triton"),
+                           "<variant>.py.jinja", "src/flagmega/compiler/core/codegen/triton/tests"),
+    "cuda-asset": _Placement(
+        f"{_TRITON}/assets/cuda/{{platform}}", "<name>.cu (or .cuh)",
+        "src/flagmega/compiler/core/codegen/triton/tests",
+    ),
     "runtime-kernel": _Placement("runtime/backends/triton/kernels/{runtime_platform}{format_dir}",
                                  "<name>.py", "src/flagmega/runtime"),
     "hal": _Placement("runtime/hal/{vendor}", "hal.py", "src/flagmega/runtime/hal"),
-    "importer": _Placement("compiler/models/<model>", "importer.py", "tests/importer"),
+    "importer": _Placement("compiler/models/<model>", "importer.py", "src/flagmega/compiler/core/importer/tests"),
     "test": _Placement("src/flagmega/<subsystem>/<module>/tests", "test_<name>.py", "src/flagmega"),
 }
-_PLATFORM_CATALOG = _Placement("compiler/targets/{vendor}", "{arch}.toml", "tests/codegen/triton")
+_PLATFORM_CATALOG = _Placement(
+    "compiler/targets/{vendor}", "{arch}.toml", "src/flagmega/compiler/core/codegen/triton/tests",
+)
 
 
 def _platform(value: str | None) -> tuple[str, str]:
@@ -101,8 +118,9 @@ def _placement_values(role: str, platform: str | None, category: str | None, dty
     variant = platforms or (format_dir if role == "renderer" else "")
     return {
         "vendor": vendor, "arch": arch, "platform": f"{vendor}/{arch}", "platforms": platforms,
+        "jit_target": f"platforms/{platform}" if platform else "portable",
         "variant": variant, "runtime_platform": platform or "portable",
-        "format_dir": format_dir, "category": category or ("quantized" if dtype else "<category>"),
+        "format_dir": format_dir, "category": category or ("matmul" if dtype else "<category>"),
         "dialect": dialect, "family": "<family>",
     }
 
@@ -128,8 +146,6 @@ def query_where(role: str, platform: str | None = None, category: str | None = N
     _validate_option("platform", platform, None, _PLATFORM, role)
     _validate_option("category", category, OP_CATEGORY_SET, _CATEGORY, role)
     _validate_option("dtype", dtype, QUANTIZATION_FORMATS, _DTYPE, role)
-    if dtype and category not in {None, "quantized"}:
-        raise ValueError("A dtype requires the quantized category.")
     if role == "dialect-op" and platform and dtype:
         raise ValueError("Choose either a hardware platform or a quantized dialect format for a dialect op.")
     placement = _ROLES[role]

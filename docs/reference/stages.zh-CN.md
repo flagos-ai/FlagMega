@@ -1,7 +1,5 @@
 # 编译阶段
 
-> English: [`stages.md`](stages.md)
-
 编译从 `imported` checkpoint 开始。每个 IR 阶段都会生成一个可检查、可验证、可编辑并可恢复继续的 Python checkpoint。运行 `python -m flagmega query stage --json` 可查看阶段图与源码位置。
 
 | 阶段 | 输出方言 | 完成的工作 |

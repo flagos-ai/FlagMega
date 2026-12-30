@@ -1,0 +1,37 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative convolution Triton implementation catalog.
+
+[[implementations]]
+family = "conv2d"
+variant = "portable"
+parameters = { conv_bm = 32, conv_bn = 64, conv_bk = 32, conv_bk_fallback = 16 }
+contract = { fusion_kinds = ["conv_epilogue"] }
+facts = { required_codegen_backend = "triton" }
+
+[[template_recipes]]
+path = "kernels/conv/conv2d/portable.py.jinja"
+kind = "native_call"
+header = "conv2d/portable platform=generic"
+module = "flagmega.compiler.ops.conv.codegen.triton.kernels.portable.conv2d"
+symbol = "conv2d_portable_kernel"
+alias = "_conv2d_portable_kernel"
+family = "conv2d"
+variant = "portable"
+use_kernel_decorator = true
+operands = ["value", "weight", "bias", "result"]
+optional_operands = { residual = "result" }
+kwargs = { IN_H = "in_h", IN_W = "in_w", OUT_H = "out_h", OUT_W = "out_w", C_IN = "c_in", C_OUT = "c_out", KH = "kh", KW = "kw", PAD_H = "pad_h", PAD_W = "pad_w", STRIDE_H = "stride_h", STRIDE_W = "stride_w", BM = "bm", BN = "bn", HAS_RESIDUAL = "has_residual", OUT_DTYPE = "out_dtype" }
+
+[[template_recipes]]
+path = "kernels/conv/conv2d/platforms/nvidia/sm120/implicit_gemm.py.jinja"
+kind = "native_call"
+header = "conv2d/sm120_implicit_gemm platform=nvidia arch=sm120"
+module = "flagmega.compiler.ops.conv.codegen.triton.kernels.platforms.nvidia.sm120.conv2d_implicit_gemm"
+symbol = "conv2d_sm120_implicit_gemm_kernel"
+alias = "_conv2d_sm120_implicit_gemm_kernel"
+family = "conv2d"
+variant = "sm120_implicit_gemm"
+operands = ["value", "weight", "bias", "result"]
+optional_operands = { residual = "result" }
+kwargs = { IN_H = "in_h", IN_W = "in_w", OUT_H = "out_h", OUT_W = "out_w", C_IN = "c_in", C_OUT = "c_out", KH = "kh", KW = "kw", PAD_H = "pad_h", PAD_W = "pad_w", STRIDE_H = "stride_h", STRIDE_W = "stride_w", BM = "bm", BN = "bn", BK = "bk", NUM_STAGES = "num_stages", GROUP_M = "group_m", WM = "wm", WN = "wn", HAS_RESIDUAL = "has_residual", OUT_DTYPE = "out_dtype" }

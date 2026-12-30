@@ -1,5 +1,5 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
-#include <ftt/kernels/elementwise_transform.h>
+#include <ftt/ops/elementwise/elementwise_transform.h>
 {% if elementwise_ukernel_header | default(none) %}
 #include <{{ elementwise_ukernel_header }}>
 {% endif %}

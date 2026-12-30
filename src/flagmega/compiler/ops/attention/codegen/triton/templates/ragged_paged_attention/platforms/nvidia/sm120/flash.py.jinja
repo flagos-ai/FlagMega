@@ -1,13 +1,13 @@
 # flagmega-kernel: ragged_paged_attention/sm120_flash platform=nvidia arch=sm120
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% if render_calls | default([]) | selectattr("variant", "equalto", "sm120_gqa_decode") | list %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.attention.gqa_decode_int8 import (
+from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.gqa_decode_int8 import (
     gqa_decode_reduce as _gqa_decode_reduce,
     gqa_decode_split_k as _gqa_decode_split_k,
 )
 {% endif %}
 {% if render_calls | default([]) | selectattr("family", "equalto", "paged_sparse_index_select") | selectattr("variant", "equalto", "sm120_parallel") | list %}
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.attention.sparse_indexer import (
+from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.sparse_indexer import (
     sm120_sparse_index_score as _sm120_sparse_index_score,
     sm120_sparse_index_topk as _sm120_sparse_index_topk,
 )
@@ -74,6 +74,7 @@ def {{ call.symbol }}({{ call.signature }}):
         HAS_INDICES={{ "True" if call.indices else "False" }},
         IS_RAGGED={{ "True" if call.is_ragged_state else "False" }},
         NUM_STAGES={{ call.num_stages }},
+        DOT_DTYPE={{ "tl.float16" if call.out_dtype == "tl.float16" else "tl.bfloat16" }},
     )
 {% elif call.native_phase == "reduce" %}
     _gqa_decode_reduce(
@@ -156,8 +157,9 @@ def {{ call.symbol }}({{ call.signature }}):
         max_prefix = base_pos + q_last + 1
 {% endif %}
 
+        {% set flash_dot_dtype = "tl.float16" if call.query_dtype == "tl.float16" else "tl.bfloat16" %}
         _fm_q_ptr = {{ call.query }} + ({{ call.flash_query_offset }})
-        q = tl.load(_fm_q_ptr, row_seq_mask[:, None] & (dim[None, :] < {{ call.width }}), other=0).to(tl.bfloat16)
+        q = tl.load(_fm_q_ptr, row_seq_mask[:, None] & (dim[None, :] < {{ call.width }}), other=0).to({{ flash_dot_dtype }})
 
         m = tl.full(({{ call.tile_m }},), -float("inf"), tl.float32)
         l = tl.zeros(({{ call.tile_m }},), tl.float32)
@@ -188,13 +190,13 @@ def {{ call.symbol }}({{ call.signature }}):
 {% if call.width == call.tile_d and call.width % 64 == 0 %}
             grp = tl.arange(0, {{ call.width // 64 }})
             k_sc = tl.load(k_sc_base[:, None] + row_in_page[:, None] * {{ call.width // 64 }} + grp[None, :], k_valid[:, None], other=0.0).to(tl.float32)
-            k = (k_raw.to(tl.int8, bitcast=True).to(tl.float32).reshape({{ call.tile_n }}, {{ call.width // 64 }}, 64) * k_sc[:, :, None]).reshape({{ call.tile_n }}, {{ call.tile_d }}).to(tl.bfloat16)
+            k = (k_raw.to(tl.int8, bitcast=True).to(tl.float32).reshape({{ call.tile_n }}, {{ call.width // 64 }}, 64) * k_sc[:, :, None]).reshape({{ call.tile_n }}, {{ call.tile_d }}).to({{ flash_dot_dtype }})
 {% else %}
             scale_idx = row_in_page[:, None] * {{ call.width // 64 }} + dim[None, :] // 64
-            k = (k_raw.to(tl.int8, bitcast=True).to(tl.float32) * tl.load(k_sc_base[:, None] + scale_idx, kv_mask, other=0.0)).to(tl.bfloat16)
+            k = (k_raw.to(tl.int8, bitcast=True).to(tl.float32) * tl.load(k_sc_base[:, None] + scale_idx, kv_mask, other=0.0)).to({{ flash_dot_dtype }})
 {% endif %}
 {% else %}
-            k = tl.load({{ call.cache }} + k_addr, kv_mask, other=0).to(tl.bfloat16)
+            k = tl.load({{ call.cache }} + k_addr, kv_mask, other=0).to({{ flash_dot_dtype }})
 {% endif %}
 
             scores = tl.dot(q, tl.trans(k)) * scale_log2
@@ -210,14 +212,14 @@ def {{ call.symbol }}({{ call.signature }}):
             v_sc_base = ({{ call.cache }} + plane + {{ (call.storage_rows + call.block) * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
 {% if call.width == call.tile_d and call.width % 64 == 0 %}
             v_sc = tl.load(v_sc_base[:, None] + row_in_page[:, None] * {{ call.width // 64 }} + grp[None, :], k_valid[:, None], other=0.0).to(tl.float32)
-            v = (v_raw.to(tl.int8, bitcast=True).to(tl.float32).reshape({{ call.tile_n }}, {{ call.width // 64 }}, 64) * v_sc[:, :, None]).reshape({{ call.tile_n }}, {{ call.tile_d }}).to(tl.bfloat16)
+            v = (v_raw.to(tl.int8, bitcast=True).to(tl.float32).reshape({{ call.tile_n }}, {{ call.width // 64 }}, 64) * v_sc[:, :, None]).reshape({{ call.tile_n }}, {{ call.tile_d }}).to({{ flash_dot_dtype }})
 {% else %}
-            v = (v_raw.to(tl.int8, bitcast=True).to(tl.float32) * tl.load(v_sc_base[:, None] + scale_idx, kv_mask, other=0.0)).to(tl.bfloat16)
+            v = (v_raw.to(tl.int8, bitcast=True).to(tl.float32) * tl.load(v_sc_base[:, None] + scale_idx, kv_mask, other=0.0)).to({{ flash_dot_dtype }})
 {% endif %}
 {% else %}
-            v = tl.load({{ call.cache }} + k_addr + {{ call.storage_rows * call.heads * call.width }}, kv_mask, other=0).to(tl.bfloat16)
+            v = tl.load({{ call.cache }} + k_addr + {{ call.storage_rows * call.heads * call.width }}, kv_mask, other=0).to({{ flash_dot_dtype }})
 {% endif %}
-            acc = tl.dot(p.to(tl.bfloat16), v, acc * alpha[:, None])
+            acc = tl.dot(p.to({{ flash_dot_dtype }}), v, acc * alpha[:, None])
             m = new_m
 
         inv_l = tl.where(l > 0.0, 1.0 / l, 0.0)
