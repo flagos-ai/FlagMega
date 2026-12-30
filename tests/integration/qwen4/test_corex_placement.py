@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check ordinary CoreX source emission from a trusted full-model import."""
 
-from tests.codegen.triton._program_sources import read_program_sources
+from flagmega.compiler.core.codegen.triton.tests._program_sources import read_program_sources
 import ast
 import json
 import os

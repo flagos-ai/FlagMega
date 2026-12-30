@@ -1,7 +1,5 @@
 # 安装
 
-> English: [`installation.md`](installation.md)
-
 **完成本页后你将获得：** 可用的 `flagmega` 命令、匹配硬件的 FlagTree 后端，以及对应
 checkpoint 格式所需的扩展依赖。**预计耗时：** 10–20 分钟（另加 FlagTree 编译时间）。
 

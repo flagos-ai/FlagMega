@@ -6,8 +6,45 @@ from __future__ import annotations
 
 from flagmega.compiler.core.codegen.cpp.bindings import register_cpp_int8_weight_kernel
 from flagmega.compiler.core.codegen.cpp.template_data.sections import register_cpp_template_sections
-from flagmega.compiler.core.codegen.cpp.template_index import register_cpp_template_variants
+from flagmega.compiler.core.codegen.cpp.template_index import (
+    register_cpp_header_call,
+    register_cpp_template_variants,
+)
 from flagmega.errors import CodegenError
+
+register_cpp_header_call(
+    "matmul/quantized_matmul",
+    "cpu_native",
+    headers=("ftt/quantized_ops.h", "ftt/ops/matmul/quantized_matmul_native.h"),
+    body_lines=(
+        "    if (ftt::arch::block_id() != 0) return;",
+        "{{ entry.thread_identity() }}",
+        "    ftt::ops::quantized_matmul_rows<{{ entry.native_encoding(call.encoding) }},",
+        '        {{ "true" if call.uses_prequantized_block_dot else "false" }}>(',
+        "        {{ call.tokens }}, {{ call.width }}, {{ call.k }},",
+        "        [&](ftt::dim_t token) { (void)token; return {{ call.source | cppexpr }}; },",
+        "        [&](ftt::dim_t token, ftt::dim_t column) {",
+        "            (void)token; (void)column; return {{ call.weight | cppexpr }};",
+        "        },",
+        "        [&](ftt::dim_t token, ftt::dim_t column) {",
+        "            (void)token; (void)column; return {{ call.output | cppexpr }};",
+        "        },",
+        "{% if call.uses_prequantized_block_dot %}",
+        "        [&](const auto *input_row, const unsigned char *weight_row, ftt::dim_t k_len) {",
+        '            return {{ entry.native_dot('
+        'call.encoding, call.quantized_dot_op, "input_row", "weight_row", "k_len") }};',
+        "        },",
+        "{% else %}",
+        "        [](const auto *, const unsigned char *, ftt::dim_t) { return 0.0f; },",
+        "{% endif %}",
+        "        [&](ftt::dim_t width, auto &&body) {",
+        "            (void)width;",
+        '{{ entry.strided_loop("column", call.width) }} {',
+        "                body(column);",
+        "            }",
+        "        });",
+    ),
+)
 
 register_cpp_template_variants(
     "matmul/dense_matmul",
@@ -87,4 +124,34 @@ register_cpp_int8_weight_kernel(
     ("packed_fused_gemv",),
     (("weight_int8_scale_byte_offset", ("weight", "q_weight_qkv_fused")),),
     validator=_validate_qkv_int8_call,
+)
+
+register_cpp_template_sections(
+    "kernels/quantized/block_fp8/platforms/hexagon/simt",
+    """
+        block_fp8_amd_simt kernels/quantized/block_fp8/platforms/amd/simt
+    """,
+)
+register_cpp_template_sections(
+    "kernels/quantized/block_fp8/simt",
+    """
+        block_fp8_amd_project_quantized_rows kernels/quantized/block_fp8/platforms/amd/_project_quantized_rows
+        block_fp8_cpu_worker_simt kernels/quantized/block_fp8/platforms/cpu_worker/simt
+    """,
+)
+register_cpp_template_sections(
+    "kernels/quantized/matmul_glu/platforms/hexagon/simt",
+    """
+        qkv_rope_with_cache_hexagon_update_cache kernels/attention/qkv_rope_with_cache/platforms/hexagon/_update_cache
+        rotary_embedding shared/attention/rotary_embedding
+        rotary_embedding_hexagon shared/attention/platforms/hexagon/rotary_embedding
+    """,
+)
+register_cpp_template_sections(
+    "kernels/quantized/matmul_glu/simt",
+    """
+        block_fp8_amd_q4_wmma kernels/quantized/block_fp8/platforms/amd/q4_wmma
+        block_fp8_amd_quantized_activation kernels/quantized/block_fp8/platforms/amd/_quantized_activation
+        matmul_glu_cpu_worker_simt kernels/quantized/matmul_glu/platforms/cpu_worker/simt
+    """,
 )

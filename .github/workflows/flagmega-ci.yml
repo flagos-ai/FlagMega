@@ -56,7 +56,13 @@ jobs:
         env:
           FLAGMEGA_DEBT_BASE_REF: ${{ github.event.pull_request.base.sha }}
       - run: python scripts/generate_op_stubs.py --check
+      - run: python scripts/generate_quant_specs.py --check
       - run: python scripts/check_docs_links.py
+      - name: Build and run freestanding FTT C++ tests
+        run: |
+          cmake -S src/ftt -B /tmp/ftt-tests -DFTT_SANITIZE=ON
+          cmake --build /tmp/ftt-tests -j
+          ctest --test-dir /tmp/ftt-tests --output-on-failure
 
   nvidia:
     name: nvidia (cpu)

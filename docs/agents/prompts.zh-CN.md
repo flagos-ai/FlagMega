@@ -1,7 +1,5 @@
 # 提示词库
 
-> English: [`prompts.md`](prompts.md)
-
 以下提示词面向具备 Shell 执行权限的 coding agent。它们假定 agent 位于 FlagMega 源码仓库中、
 已经阅读过 [`AGENTS.md`](https://github.com/flagos-ai/FlagMega/blob/main/AGENTS.md)，并且
 能够运行 `flagmega` CLI。
@@ -94,7 +92,7 @@ Steps:
 2. Model the target on <closest existing target>; implement the machine/capability and
    the policies the target owns.
 3. Register it and add the codegen platform/architecture.
-4. Add tests under tests/targets/: registration, a CPU-constructible compile, target
+4. Add tests under src/flagmega/compiler/core/targets/tests/: registration, a CPU-constructible compile, target
    verification, and one negative case.
 5. Run the CPU suite and the applicable GPU suite; report the exact commands.
 

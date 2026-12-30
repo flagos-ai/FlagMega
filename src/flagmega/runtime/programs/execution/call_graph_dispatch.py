@@ -81,6 +81,18 @@ class CallGraphDispatch:
                     self._prepare_external(external_arguments)
         self._launch_external(tuple(external_arguments), stream=stream)
 
+    def run_range(self, start: int, stop: int, *external_arguments, stream=None) -> None:
+        """Launch a half-open slice of prepared serial programs on ``stream``."""
+        self._require_prepared()
+        if (type(start) is not int or type(stop) is not int
+                or start < 0 or stop < start or stop > len(self._prepared)):
+            raise RuntimeContractError(
+                f"Invalid program range [{start}, {stop}) for {len(self._prepared)} prepared programs."
+            )
+        if start == stop:
+            return
+        self._enqueue_external(tuple(external_arguments), stream=stream, kernel_indices=range(start, stop))
+
     def _prepare_bound(self, values_by_buffer: Mapping[str, object]) -> None:
         self._prepare_external(self._external_values(values_by_buffer))
 

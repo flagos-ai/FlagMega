@@ -21,10 +21,10 @@ MAX_FLAT_FILES = "taxonomy/max-flat-files"
 FILE_EXTENSION_AND_PARTIALS = "taxonomy/file-extension-and-partials"
 
 _PLACEMENT_EXEMPTIONS = tuple(Path(path) for path in (
-    "optimize/assets", "compiler/core/codegen/cpp/ftt", "compiler/ops/matmul/codegen/triton/templates/sm90_pdl_gemv",
+    "optimize/assets", "compiler/ops/matmul/codegen/triton/templates/sm90_pdl_gemv",
 ))
 _NATIVE_ROOTS = tuple(Path(path) for path in (
-    "compiler/core/codegen/triton/assets", "compiler/core/codegen/cpp/ftt", "optimize/assets",
+    "abi/native/include", "compiler/core/codegen/triton/assets", "optimize/assets",
     "runtime/hal/hexagon/common", "runtime/native",
 ))
 _PRIVATE_MODULES = frozenset({"__init__.py", "__main__.py", "_version.py"})
@@ -60,9 +60,17 @@ def check_max_flat_files(paths: tuple[Path, ...]) -> Iterator[Finding]:
             yield _path_finding(MAX_FLAT_FILES, parent, f"Directory contains {count} direct Python modules (limit 20)")
 
 
+def _is_native_asset(path: Path) -> bool:
+    if any(path.is_relative_to(root) for root in _NATIVE_ROOTS):
+        return True
+    return len(path.parts) >= 6 and path.parts[:2] == ("compiler", "ops") and path.parts[3:6] == (
+        "codegen", "cpp", "include",
+    )
+
+
 def _check_extensions(paths: tuple[Path, ...]) -> Iterator[Finding]:
     for path in paths:
-        if path.suffix in NATIVE_SUFFIXES and not any(path.is_relative_to(root) for root in _NATIVE_ROOTS):
+        if path.suffix in NATIVE_SUFFIXES and not _is_native_asset(path):
             message = f"Extension {path.suffix} requires a native asset root"
             yield _path_finding(FILE_EXTENSION_AND_PARTIALS, path, message)
         elif path.suffix == ".md" and path.name != "README.md":

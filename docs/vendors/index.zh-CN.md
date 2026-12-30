@@ -1,9 +1,7 @@
 # 接入硬件后端
 
-> English: [`index.md`](index.md)
-
 建议先从单一架构的 target 和一个可执行模型起步。[实时目标与扩展矩阵](matrix.md)列出了当前
-代码仓库中的全部内置 target、注册入口、源码位置、placement 规则与扩展配方；[特性与后端支持矩阵](../reference/features.zh-CN.md)则逐项对比了各特性的硬件能力依赖与全后端支持现状。
+代码仓库中的全部内置 target、注册入口、源码位置、placement 规则与扩展配方；[特性与后端支持矩阵](../features/index.zh-CN.md)则逐项对比了各特性的硬件能力依赖与全后端支持现状。
 
 ## 共享的编译器与运行时边界
 
@@ -28,7 +26,7 @@ L5 层的 `BaseCallGraphRuntime` 则统一提供内存池管理、参数校验�
 
 如果目标设备已有 FlagTree Triton 后端支持，请选择此路线。将 target 策略放在
 `compiler/targets/<vendor>/<arch>/`，将平台目录放在 `compiler/core/codegen/triton/families/platforms/<vendor>/`，
-并在该目录中注册支持的实现。按[算子分类](../design/03-targets-and-codegen.zh-CN.md#kernel-家族)组织
+并在该目录中注册支持的实现。按[算子分类](../design/03-targets-and-codegen.zh-CN.md#kernel-families)组织
 kernel 与渲染器，并在下降（lowering）之前明确描述内存、工作空间、同步与 launch 需求。
 
 在 `runtime/hal/<vendor>/` 中实现或复用厂商 `DeviceHal`。其资源与编译契约涵盖协作启动
@@ -36,7 +34,7 @@ kernel 与渲染器，并在下降（lowering）之前明确描述内存、工�
 Python 源码以及可独立编译的程序源码。
 
 ```sh
-flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
+flagmega query where --role microkernel --platform nvidia/sm120 --category matmul --json
 flagmega query where --role template --platform nvidia/sm120 --category attention --json
 flagmega query recipe add-microkernel --json
 ```
@@ -44,7 +42,7 @@ flagmega query recipe add-microkernel --json
 ### C++ 与 FTT
 
 如果使用厂商 C++ 设备编译器或自定义 C++ 运行时，请选择此路线。它可以复用相同的 target 与
-共享 ABI。需要在 `compiler/core/codegen/cpp/ftt/include/ftt/arch/<vendor>/` 下提供架构头文件，并在
+共享 ABI。需要在 `src/ftt/include/ftt/arch/<vendor>/` 下提供架构头文件，并在
 `compiler/ops/<category>/codegen/cpp/templates/kernels/<family>/` 下提供 kernel 模板。共享 FTT 接口在
 调用方持有的内存之上提供静态形状的向量与张量运算。
 
@@ -103,7 +101,7 @@ flagmega query where --role hal --platform nvidia/sm120 --json
 flagmega query ext DeviceHal --json
 flagmega lint --json
 python scripts/generate_op_stubs.py --check
-python -m pytest tests/targets tests/architecture/test_devices.py -q
+python -m pytest src/flagmega/compiler/core/targets/tests tests/architecture/test_devices.py -q
 flagmega artifact verify "$ARTIFACT" --json
 flagmega opt gate --work-dir "$RUN" --stage s2 --json
 ```

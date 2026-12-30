@@ -154,17 +154,22 @@ def _physical_quantized_output_type(node_type, parameters):
     from flagmega.ir import DimConst, DType, QuantizedTensorType, TensorType, TupleType
     from flagmega.ir.types.distributed_inference import broadcast_type
 
-    family = parameters.get("family")
-
     def _wrap(tensor, placement):
         return broadcast_type(tensor, placement) if placement is not None else tensor
 
     def _pack_nvfp4(qt: QuantizedTensorType) -> TupleType:
         tokens, k_dim = qt.shape
         k = k_dim.fixed_value
+        scale_rows = int(parameters.get("nvfp4_scale_rows", 0))
+        if scale_rows > 0 and tokens.is_fixed:
+            padded_rows = DimConst(((tokens.fixed_value + scale_rows - 1) // scale_rows) * scale_rows)
+            padded_groups = DimConst((((k // 16) + 3) // 4) * 4)
+            scale_shape = (padded_rows, padded_groups)
+        else:
+            scale_shape = (tokens, DimConst(k // 16))
         fields = [
             _wrap(TensorType(DType.UINT8, (tokens, DimConst(k // 2))), qt.placement),
-            _wrap(TensorType(DType.UINT8, (tokens, DimConst(k // 16))), qt.placement),
+            _wrap(TensorType(DType.UINT8, scale_shape), qt.placement),
         ]
         if parameters.get("per_tensor_scale"):
             fields.append(_wrap(TensorType(DType.FLOAT32, (DimConst(1),)), qt.placement))
@@ -178,16 +183,18 @@ def _physical_quantized_output_type(node_type, parameters):
             _wrap(TensorType(DType.FLOAT32, (tokens, DimConst(k // 32))), qt.placement),
         ))
 
-    if family == "quantize_nvfp4" and isinstance(node_type, QuantizedTensorType):
-        return _pack_nvfp4(node_type)
-    if family == "quantize_q8_1":
-        if isinstance(node_type, QuantizedTensorType):
-            return _pack_q8_1(node_type)
-        if (
-            isinstance(node_type, TupleType) and node_type.fields
-            and isinstance(node_type.fields[0], QuantizedTensorType)
-        ):
-            return TupleType((_pack_q8_1(node_type.fields[0]), *node_type.fields[1:]))
+    def _lower_field(field):
+        if isinstance(field, QuantizedTensorType):
+            if field.encoding.name == "nvfp4":
+                return _pack_nvfp4(field)
+            if field.encoding.name == "q8_1":
+                return _pack_q8_1(field)
+        return field
+
+    if isinstance(node_type, QuantizedTensorType):
+        return _lower_field(node_type)
+    if isinstance(node_type, TupleType) and any(isinstance(f, QuantizedTensorType) for f in node_type.fields):
+        return TupleType(tuple(_lower_field(f) for f in node_type.fields))
     return node_type
 
 

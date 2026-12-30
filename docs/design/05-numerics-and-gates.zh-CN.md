@@ -1,7 +1,5 @@
 # 数值契约、Lint 门禁与 Agent 查询
 
-> English: [`05-numerics-and-gates.md`](05-numerics-and-gates.md)
-
 **阅读目标与耗时。** 在 12 分钟内，你将能够区分数值证据、结构证据与性能证据，并将 Agent 精准引导至拟议改动对应的源码与检查项。
 
 **前置条件。** 请先阅读 [artifact 评审](04-abi-artifacts-and-runtime.zh-CN.md)。如需运行 `opt gate`，请准备一次现有[优化运行](../agents/skill.zh-CN.md)的工作目录。

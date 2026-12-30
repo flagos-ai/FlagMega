@@ -157,7 +157,11 @@ def check_purity(sources: Mapping[str, PythonSource], source_root: Path) -> Iter
     ops_root = source_root / "ir/ops"
     if ops_root.is_dir():
         for directory in sorted(ops_root.iterdir()):
-            if directory.is_dir() and directory.name not in _CORE_DIALECTS and any(directory.rglob("*.py")):
+            if (
+                directory.is_dir()
+                and directory.name not in _CORE_DIALECTS | {"tests"}
+                and any(directory.rglob("*.py"))
+            ):
                 path = (SOURCE_DIRECTORY / directory.relative_to(source_root)).as_posix()
                 yield Finding(CORE_PURITY, path, 1, "Custom operator dialects belong under dialects/")
     scoped = (

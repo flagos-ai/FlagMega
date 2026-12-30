@@ -12,7 +12,7 @@ from pathlib import Path
 
 from flagmega.lint.core.ast_utils import FUNCTION_NODES, environment_mutations, name_of
 from flagmega.lint.core.context import LintContext
-from flagmega.lint.core.sources import SOURCE_DIRECTORY, Finding, PythonSource
+from flagmega.lint.core.sources import FTT_DIRECTORY, Finding, PythonSource
 from flagmega.lint.core.vocab import FTT_ARCH, matches_module
 from flagmega.lint.rules.arch.layers import classify_module
 
@@ -207,11 +207,21 @@ def check_no_direct_driver_in_memory(sources: Iterable[PythonSource]) -> Iterato
                     )
 
 
+_FTT_KERNELS = Path("include/ftt/kernels")
+
+
 def check_ftt_boundary(paths: Iterable[Path]) -> Iterator[Finding]:
     for path in paths:
-        if (path.is_relative_to(FTT_ARCH) and len(path.parts) > len(FTT_ARCH.parts) + 1
+        if path.is_relative_to(_FTT_KERNELS) and path.suffix in {".h", ".hpp"}:
+            yield Finding(
+                FTT_BOUNDARY,
+                (FTT_DIRECTORY / path).as_posix(),
+                1,
+                "Op kernels belong under compiler/ops/<domain>/codegen/cpp/include/, not src/ftt/include/ftt/kernels/",
+            )
+        elif (path.is_relative_to(FTT_ARCH) and len(path.parts) > len(FTT_ARCH.parts) + 1
                 and not any(fnmatchcase(path.name, pattern) for pattern in _FTT_HEADERS)):
-            yield Finding(FTT_BOUNDARY, (SOURCE_DIRECTORY / path).as_posix(), 1, "Expected an ISA-binding header")
+            yield Finding(FTT_BOUNDARY, (FTT_DIRECTORY / path).as_posix(), 1, "Expected an ISA-binding header")
 
 
 def run_plugin_isolation(ctx: LintContext) -> Iterator[Finding]:
@@ -227,7 +237,7 @@ def run_no_direct_driver_in_memory(ctx: LintContext) -> Iterator[Finding]:
 
 
 def run_ftt_boundary(ctx: LintContext) -> Iterator[Finding]:
-    yield from check_ftt_boundary(ctx.paths)
+    yield from check_ftt_boundary(ctx.ftt_paths)
 
 
 __all__ = [

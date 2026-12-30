@@ -5,7 +5,7 @@
 import pytest
 
 
-from tests.codegen.cpp.test_spacemit_native_team import k3_native_flags  # noqa: F401
+from flagmega.compiler.core.codegen.cpp.tests.test_spacemit_native_team import k3_native_flags  # noqa: F401
 
 
 def test_k3_mlp_hc_prepare_eight_matches_four(tmp_path, monkeypatch, k3_native_flags):
@@ -14,7 +14,7 @@ def test_k3_mlp_hc_prepare_eight_matches_four(tmp_path, monkeypatch, k3_native_f
 
     import numpy as np
 
-    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import cpp_include_flags
 
     compiler = shutil.which("c++")
     if compiler is None:
@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
 }
 """)
     subprocess.run([compiler, "-std=c++20", "-O2", "-ffp-contract=off", "-pthread", "-DFTT_ARCH_SPACEMIT_K3",
-                    *flags, "-I", str(FTT_INCLUDE_DIR), str(source), "-o", str(binary), *libraries], check=True)
+                    *flags, *cpp_include_flags(), str(source), "-o", str(binary), *libraries], check=True)
     outputs = []
     for prep8, threads in [("0", "16"), ("1", "16"), ("1", "1")]:
         monkeypatch.setenv("FLAGMEGA_K3_MLP_HC_PREP8", prep8)
@@ -127,7 +127,7 @@ def test_k3_bf16_outer_panels_decode_and_prefill(tmp_path, monkeypatch, k3_nativ
     import shutil
     import subprocess
 
-    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import cpp_include_flags
 
     compiler = shutil.which("c++")
     if compiler is None:
@@ -335,7 +335,7 @@ int main() {
 }
 """)
     subprocess.run([compiler, "-std=c++20", "-O2", "-ffp-contract=off", "-pthread", "-DFTT_ARCH_SPACEMIT_K3",
-                    *flags, *sanitizer, f"-DTEST_ASAN={int(asan)}", "-I", str(FTT_INCLUDE_DIR),
+                    *flags, *sanitizer, f"-DTEST_ASAN={int(asan)}", *cpp_include_flags(),
                     str(source), "-o", str(binary), *libraries], check=True)
     monkeypatch.delenv("FLAGMEGA_K3_BF16_OUTER_KCHUNK", raising=False)
     monkeypatch.delenv("FLAGMEGA_K3_BF16_IME2_FP16", raising=False)
@@ -352,7 +352,7 @@ def test_k3_q8_quantizer_and_tail_columns(tmp_path, k3_native_flags):
     import shutil
     import subprocess
 
-    from flagmega.compiler.core.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.compiler.core.codegen.cpp.build import cpp_include_flags
 
     compiler = shutil.which("c++")
     if compiler is None:
@@ -426,6 +426,6 @@ int main() {
 """)
     flags, libraries = k3_native_flags
     subprocess.run([compiler, "-std=c++20", "-O2", "-ffp-contract=off", "-pthread", "-DFTT_ARCH_SPACEMIT_K3",
-                    "-DFTT_SPACEMIT_SUPER_WORKERS", *flags, "-I", str(FTT_INCLUDE_DIR), str(source), "-o", str(binary),
+                    "-DFTT_SPACEMIT_SUPER_WORKERS", *flags, *cpp_include_flags(), str(source), "-o", str(binary),
                     *libraries], check=True)
     subprocess.run([str(binary)], check=True, timeout=20)

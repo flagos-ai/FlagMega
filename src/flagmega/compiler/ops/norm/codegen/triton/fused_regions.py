@@ -5,17 +5,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from math import prod
 
 from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
-from flagmega.compiler.core.codegen.triton.families.selection.fixed_tensor_tiles import (
-    fixed_row_tile,
-    uses_fixed_tensor_tiles,
-)
 from flagmega.compiler.ops.fused.codegen.triton.select import register_fused_region_provider
-from flagmega.compiler.ops.norm.codegen.triton.select import _single_owner_multi_cta
+from flagmega.compiler.ops.norm.codegen.triton.select import _rms_norm_row_partition
 from flagmega.ir import Node
-from flagmega.ir.types.distributed_inference import tensor_of
 
 
 @register_fused_region_provider("rms_norm_silu", "rms_norm_cast", "l2_norm_scale_mul")
@@ -23,14 +17,7 @@ def propose_rms_norm_fused_region(node: Node, context, _hint: Mapping[str, objec
     from flagmega.compiler.core.codegen.triton.families.selection.core import _default_proposal
 
     contract = vectorization_contract(node)
-    row_tile = None
-    out_tensor = tensor_of(node.type)
-    if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):
-        outer_rows = prod(dim.fixed_value for dim in out_tensor.shape[:-1])
-        if uses_fixed_tensor_tiles(node, context) or (
-            outer_rows >= 8 and _single_owner_multi_cta(node, context)
-        ):
-            row_tile = fixed_row_tile(outer_rows, context)
+    row_tile, row_task_mapping = _rms_norm_row_partition(node, context)
     candidates = tuple(
         context.configure_implementation(
             impl,
@@ -39,6 +26,7 @@ def propose_rms_norm_fused_region(node: Node, context, _hint: Mapping[str, objec
                     contract, lowering="local_reduction", block_size=int(impl.parameters["block_size"]),
                 ),
                 **({"fixed_row_tile": row_tile} if row_tile is not None else {}),
+                **({"task_mapping": row_task_mapping} if row_task_mapping is not None else {}),
             },
             facts={"local_shard_reduction": True},
         )

@@ -41,7 +41,7 @@ def test_selector_emits_confidence_for_the_selected_token():
 
 def _check_selector():
     import torch
-    from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.sm120.dflash2.selector import candidate_selector_walk
+    from flagmega.compiler.ops.sampling.codegen.triton.kernels.platforms.nvidia.sm120.selector import candidate_selector_walk
 
     anchor = torch.tensor([0], dtype=torch.int32)
     ids = torch.arange(16, dtype=torch.int32).repeat(7, 1)

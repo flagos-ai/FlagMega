@@ -482,6 +482,7 @@ class _nn:
         *prefix_kv: Node,
         scale: Any = ...,
         causal: Any = ...,
+        precision: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -600,6 +601,8 @@ class _tensors:
         scale_block: Any = ...,
         dequant_dtype: Any = ...,
         global_scale: Any = ...,
+        swizzled_scales: Any = ...,
+        scale_block_rows: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

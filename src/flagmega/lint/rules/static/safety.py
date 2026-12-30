@@ -13,11 +13,23 @@ from pathlib import Path
 
 from flagmega.lint.core.ast_utils import dotted_member, import_aliases
 from flagmega.lint.core.context import LintContext
-from flagmega.lint.core.sources import SOURCE_DIRECTORY, Finding, PythonSource, cached_findings
+from flagmega.lint.core.sources import FTT_DIRECTORY, SOURCE_DIRECTORY, Finding, PythonSource, cached_findings
 
 SAFETY = "static/safety"
-_NATIVE_HEADERS = SOURCE_DIRECTORY / "compiler/core/codegen/cpp/ftt/include"
+_NATIVE_HEADERS = FTT_DIRECTORY / "include"
+_ABI_NATIVE_HEADERS = SOURCE_DIRECTORY / "abi/native/include"
+_OP_CPP_ROOT = SOURCE_DIRECTORY / "compiler/ops"
 _HEADER_GUARD = re.compile(r"^\s*#\s*(?:pragma\s+once\b|ifndef\s+[A-Za-z_]\w*)", re.MULTILINE)
+
+
+def _iter_native_headers(repo_root: Path) -> Iterator[Path]:
+    for header_root in (repo_root / _NATIVE_HEADERS, repo_root / _ABI_NATIVE_HEADERS):
+        if header_root.is_dir():
+            yield from sorted(header_root.rglob("*.h"))
+    ops_root = repo_root / _OP_CPP_ROOT
+    if ops_root.is_dir():
+        for include_dir in sorted(ops_root.glob("*/codegen/cpp/include")):
+            yield from sorted(include_dir.rglob("*.h"))
 
 
 class _EnvironmentReads(ast.NodeVisitor):
@@ -83,7 +95,7 @@ def check_safety(
         or source.path.parts[:2] == ("compiler", "targets")
     )
     yield from cached_findings(repo_root, "static-safety", scoped, _check_python, Path(__file__))
-    for header in sorted((repo_root / _NATIVE_HEADERS).rglob("*.h")):
+    for header in _iter_native_headers(repo_root):
         if not _HEADER_GUARD.search(header.read_text(encoding="utf-8")):
             yield Finding(SAFETY, header.relative_to(repo_root).as_posix(), 1, "C++ header has no include guard")
     formatter = shutil.which("clang-format")

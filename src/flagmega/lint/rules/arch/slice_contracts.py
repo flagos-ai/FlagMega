@@ -23,6 +23,7 @@ class SubsystemBoundaryContract:
     forbidden_tokens: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     forbidden_file_patterns: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     retired_compat_barrels: tuple[str, ...] = ()
+    retired_flat_test_dirs: tuple[str, ...] = ()
     colocated_tests: bool = False
 
 
@@ -280,6 +281,7 @@ SUBSYSTEM_CONTRACTS: tuple[SubsystemBoundaryContract, ...] = (
             "compiler/core/codegen/cpp/template_index.py": frozenset({"ops"}),
             "compiler/core/codegen/cpp/template_data/sections.py": frozenset({"ops"}),
             "compiler/core/codegen/cpp/bindings.py": frozenset({"ops"}),
+            "compiler/core/codegen/cpp/build_support/toolchain.py": frozenset({"ops"}),
         },
         forbidden_tokens={
             "compiler/core/passes/distributed/policy.py": (
@@ -306,10 +308,39 @@ SUBSYSTEM_CONTRACTS: tuple[SubsystemBoundaryContract, ...] = (
                 "routed_bank_down", "routed_bank_gate_up", "gdn_recurrent", "staged_routing",
             ),
             "compiler/core/codegen/triton/families/selection/core.py": ("gdn_convolution", "gdn_recurrent"),
+            "compiler/core/codegen/triton/families/selection/dispatch.py": (
+                "Q6_K", "q6_k", "prequantize_q8_1", "dp4a_q8", "paired_swiglu",
+                "flash_tile_m", "conv_bm", "mma_tile_m", "gemv_tile_n",
+                "math.matmul", "nn.matmul_glu", "nn.quantized_matmul",
+            ),
             "compiler/core/codegen/triton/families/selection/loader.py": ("rotary_embedding", "qkv_parallel_linear"),
             "compiler/ops/fused/codegen/triton/select.py": (
                 "routed_nvfp4_mlp", "paired_glu", "quantize_nvfp4", "quantize_q8_1", "conv_epilogue",
             ),
+        },
+        forbidden_file_patterns={
+            "compiler/core/codegen/triton/kernels/_shared": (
+                "*gdn*.py", "*moe*.py", "*sdpa*.py", "*gqa*.py", "*dflash*.py",
+                "*hc8*.py", "*q6_k*.py", "*routed*.py", "*norm_q8*.py", "*verify_*.py",
+                "*iq4_xs*.py", "*iq4_exact*.py", "*iq4_packed*.py", "*q5_*.py",
+                "static_projection.py.jinja",
+            ),
+            "compiler/core/codegen/triton/kernels/_shared/ggml": ("*.py.jinja",),
+            "compiler/ops/conv/codegen/triton/templates": ("*.py.jinja",),
+            "compiler/ops/fused/codegen/triton/templates": ("*.py.jinja",),
+            "compiler/ops/norm/codegen/triton/templates/norm_quantize_nvfp4": ("*.py.jinja",),
+            "compiler/ops/attention/codegen/triton/templates/rotary_positions": ("*.py.jinja",),
+            "compiler/ops/attention/codegen/triton/templates/rotary_embedding/platforms/nvidia": (
+                "bounded_trig.py.jinja",
+            ),
+            "compiler/ops/attention/codegen/triton/templates/update_paged_attention_kv_cache/platforms/nvidia": (
+                "pack_int8.py.jinja",
+            ),
+            "compiler/ops/attention/codegen/triton/templates/sdpa": ("portable.py.jinja",),
+            "compiler/ops/recurrent/codegen/triton/templates/depthwise_state_convolution": ("*.py.jinja",),
+            "compiler/ops/recurrent/codegen/triton/templates/ragged_gdn_convolution": ("*.py.jinja",),
+            "compiler/ops/sampling/codegen/triton/templates/greedy_sample": ("_reduce.py.jinja",),
+            "compiler/ops/matmul/codegen/triton/templates/dense_matmul": ("warp_gemv.py.jinja",),
         },
         retired_compat_barrels=(
             "compiler/core/codegen/triton/kernel_call_renderers.py",
@@ -329,7 +360,33 @@ SUBSYSTEM_CONTRACTS: tuple[SubsystemBoundaryContract, ...] = (
             "compiler/fusion/__init__.py",
             "compiler/targets/core/__init__.py",
         ),
-        colocated_tests=False,
+        retired_flat_test_dirs=(
+            "codegen",
+            "passes",
+            "importer",
+            "targets",
+            "rules",
+            "evaluator",
+            "pattern_match",
+            "diagnostics",
+        ),
+        colocated_tests=True,
+    ),
+    SubsystemBoundaryContract(
+        subsystem="abi",
+        colocated_tests=True,
+    ),
+    SubsystemBoundaryContract(
+        subsystem="hosting",
+        colocated_tests=True,
+    ),
+    SubsystemBoundaryContract(
+        subsystem="query",
+        colocated_tests=True,
+    ),
+    SubsystemBoundaryContract(
+        subsystem="ir",
+        colocated_tests=True,
     ),
 )
 

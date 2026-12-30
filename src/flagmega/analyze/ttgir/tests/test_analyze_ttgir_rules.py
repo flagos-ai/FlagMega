@@ -261,7 +261,7 @@ def test_a_rule_filtered_pack_keeps_its_subject_and_prefix():
 
 def _executable_artifact(tmp_path: Path, warps: int = 8) -> Path:
     from flagmega.artifacts import write_artifact
-    from tests.codegen.triton.test_program_source_cache import compile_pair
+    from flagmega.compiler.core.codegen.triton.tests.test_program_source_cache import compile_pair
 
     module = compile_pair()
     if warps != 8:

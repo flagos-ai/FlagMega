@@ -1,7 +1,5 @@
 # 服务部署（Serving）
 
-> English: [`serving.md`](serving.md)
-
 FlagMega 可直接服务经过校验的全词表 decoder artifact：既提供支持自动硬件匹配下载（Hugging Face、
 ModelScope 或本地目录）的 HTTP 服务器（`flagmega serve`），也提供独立交互式对话 CLI
 （`python -m flagmega.serving.chat_cli`）与 Python `ContinuousBatchEngine`。多桶
@@ -115,7 +113,7 @@ flagmega artifact publish /path/to/serve-bundle \
 BF16 时仍使用 W4A16 权重；可选 MMA 库仅限示例本地使用）。完整参数与后端能力矩阵见
 [`artifact export-serve`](../reference/cli.zh-CN.md#artifact-export-serve)、
 [`artifact publish`](../reference/cli.zh-CN.md#artifact-publish) 与
-[特性支持矩阵](../reference/features.zh-CN.md)。
+[特性支持矩阵](../features/index.zh-CN.md)。
 
 ## 连续批处理（Continuous Batching）
 
@@ -176,5 +174,5 @@ python -m flagmega.serving.chat_cli \
 
 - [性能基准测试](benchmarking.zh-CN.md) —— 采用对齐对照方法评测 decode 吞吐。
 - [Artifact 产物](artifacts.zh-CN.md) —— 校验与编程式加载 artifact。
-- [特性支持矩阵](../reference/features.zh-CN.md) —— 已支持的 target、后端与服务能力。
+- [特性支持矩阵](../features/index.zh-CN.md) —— 已支持的 target、后端与服务能力。
 - [示例 03](https://github.com/flagos-ai/FlagMega/blob/main/examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/README.md) —— 带 MTP 的量化模型服务部署实例。

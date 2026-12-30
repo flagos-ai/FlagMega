@@ -1,7 +1,7 @@
 {% import "entrypoints/_common.cpp.jinja" as entry with context %}
 {% if cpp_section == "dsa_paged_attention_amd_decode" %}
 // flagmega-kernel: dsa_paged_attention/decode platform=amd
-#include <ftt/kernels/sparse_attention.h>
+#include <ftt/ops/attention/sparse_attention.h>
 {% for call in render_calls if call.family == "dsa_paged_attention" and call.variant == "decode" %}
 {% set split_axis = call.cpp_split_axis %}
 {% set split = mesh_hierarchy[split_axis] %}

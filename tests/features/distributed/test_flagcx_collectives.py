@@ -16,7 +16,7 @@ pytestmark = pytest.mark.requires_flagcx
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_PROBE_MODULE = 'tests.codegen.triton.distribution.test_context_handle_abi'
+_PROBE_MODULE = 'flagmega.compiler.core.codegen.triton.tests.distribution.test_context_handle_abi'
 
 
 def _compile_context(package_path, memory, communication, mode_token):
@@ -57,7 +57,7 @@ def _package(tmp_path):
     from flagmega.compiler.core.codegen.triton import render_triton_package
     from flagmega.ir import verify_buffer_plan
 
-    from tests.codegen.triton.kernels.distributed_boxing.test_cross_chip_runtime import cross_chip_module
+    from flagmega.compiler.core.codegen.triton.tests.kernels.distributed_boxing.test_cross_chip_runtime import cross_chip_module
 
     module = cross_chip_module("split_c")
     package = render_triton_package(module, tmp_path)
@@ -163,7 +163,7 @@ def test_host_descriptor_cannot_shadow_a_runtime_handle(tmp_path):
     from flagmega.abi.package.package_plan import plain_package_value
     from flagmega.errors import CodegenError
 
-    from tests.codegen.triton.kernels.distributed_boxing.test_cross_chip_runtime import cross_chip_module
+    from flagmega.compiler.core.codegen.triton.tests.kernels.distributed_boxing.test_cross_chip_runtime import cross_chip_module
     from flagmega.runtime.core.tests.descriptors.helpers import single_spec
 
     module = cross_chip_module("split_c")

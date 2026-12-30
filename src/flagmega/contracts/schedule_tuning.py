@@ -33,6 +33,7 @@ EXTRA_PARAM_SCHEMA: Mapping[str, tuple[type, ...]] = {
     "quant_per_tensor_scale": (bool,),
     "n_tiles_per_cta": (int,),
     "num_splits": (int,),
+    "group_m": (int,),
 }
 
 

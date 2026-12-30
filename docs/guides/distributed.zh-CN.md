@@ -1,7 +1,5 @@
 # 分布式执行
 
-> English: [`distributed.md`](distributed.md)
-
 在 FlagMega 中，分布式切分是一项**编译器决策**，而不仅仅是运行时封装。编译流水线会提出分布候选（SBP + placement）、提交决策，并将结果 lower 为按芯片划分的 buffer 规划。artifact 会记录该分布方案，运行时则据此执行。
 
 本文介绍已验证的 NVIDIA 分布式路径。
@@ -27,6 +25,7 @@
 
 rdata 镜像具备多芯片感知能力：v4 索引对有界分块计算哈希，标识按域隔离的有序分块表及其几何结构，并要求每张表完整覆盖所属芯片区段，无间隙也无重叠。审计会校验所有分块；运行时映射会校验其实际读取的区段。
 
+<a id="explicit-placement"></a>
 ## 显式指定 Placement
 
 ```sh

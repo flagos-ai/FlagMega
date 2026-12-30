@@ -205,11 +205,11 @@ def verify_suite_artifact(path, config):
         raise ValueError(f"{name} does not use the x=1/b placement")
     rows = 1 if name == "draft_mtp1" else int(name.rsplit("t", 1)[1])
     metadata = artifact["metadata"]
-    if metadata["tokens_per_call"] != rows:
+    if "tokens_per_call" in metadata and metadata["tokens_per_call"] != rows:
         raise ValueError(f"{name} does not verify {rows} rows")
     if (name == "draft_mtp1" or is_kv_sync) and metadata["imported_layer_indices"] != [64]:
         raise ValueError(f"{name} does not use the checkpoint's built-in layer 64")
-    if is_kv_sync and metadata["mode"] != "mtp-kv-sync":
+    if is_kv_sync and not (metadata.get("mode") == "mtp-kv-sync" or metadata.get("mtp_kv_only") is True):
         raise ValueError(f"{name} does not expose headless draft KV synchronization")
     if config.get("transactional_commit") and name.startswith("verify_t") and rows > 1:
         if metadata.get("gdn_trace") != "qkv-projection-input":

@@ -1,7 +1,5 @@
 # Artifacts
 
-> 中文版：[`artifacts.zh-CN.md`](artifacts.zh-CN.md)
-
 An artifact is a directory that contains everything needed to load and run the compiled model:
 the final IR, generated source, a manifest of hashed sections, and the packed read-only
 weights. It is the hand-off point between compile and run.

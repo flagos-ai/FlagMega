@@ -53,16 +53,63 @@ class TemplateRecipe:
 
 
 def native_call_recipe(
-    family: str, variant: str, module: str, function: str, operands: tuple[str, ...] = (),
-    *, prefix: str = "", alias: str = "", header: str = "", blank_after_call: bool = True,
+    family: str,
+    variant: str,
+    module: str,
+    function: str = "",
+    operands: tuple[str, ...] = (),
+    *,
+    prefix: str = "",
+    alias: str = "",
+    header: str = "",
+    blank_after_call: bool = True,
+    phases: Mapping[str, str] | None = None,
+    phase_prefix: str = "phase_arguments",
+    use_kernel_decorator: bool = False,
+    needs_mesh: bool = False,
+    guard: str = "",
+    optional_operands: Mapping[str, str] | None = None,
+    kwargs: Mapping[str, str] | None = None,
+    kwargs_field: str = "",
 ) -> TemplateRecipe:
     """Emit the call ABI for a kernel whose body is already a Triton JIT function."""
+    if not phases and not function:
+        raise CodegenError(f"native_call recipe for {family}/{variant} requires either 'symbol' or 'phases'.")
+    if kwargs:
+        for key in kwargs:
+            if not isinstance(key, str) or not key.isidentifier():
+                raise CodegenError(f"native_call recipe kwarg key {key!r} must be a valid Python identifier.")
+    full_module = (
+        module
+        if module.startswith("flagmega.")
+        else f"flagmega.compiler.core.codegen.triton.kernels._shared.jit.{module}"
+    )
+    phase_entries = tuple(
+        (phase, fn, fn if fn.startswith("_") else f"_{phase}_{fn}")
+        for phase, fn in (phases or {}).items()
+    )
     return TemplateRecipe(
         "families/templates/native_call.py.jinja",
-        {"native_family": family, "native_variant": variant,
-         "native_module": f"flagmega.compiler.core.codegen.triton.kernels._shared.jit.{module}",
-         "native_name": function, "native_alias": alias or function, "native_operands": operands,
-         "native_prefix": prefix, "native_header": header, "native_spacing": blank_after_call},
+        {
+            "native_family": family,
+            "native_variant": variant,
+            "native_module": full_module,
+            "native_name": function,
+            "native_alias": alias or function,
+            "native_operands": operands,
+            "native_prefix": prefix,
+            "native_header": header,
+            "native_spacing": blank_after_call,
+            "native_phases": phase_entries,
+            "native_phase_names": tuple(phases.keys()) if phases else (),
+            "native_phase_prefix": phase_prefix,
+            "native_use_kernel_decorator": use_kernel_decorator,
+            "native_needs_mesh": needs_mesh,
+            "native_guard": guard,
+            "native_optional_operands": tuple((optional_operands or {}).items()),
+            "native_kwargs": tuple((kwargs or {}).items()),
+            "native_kwargs_field": kwargs_field,
+        },
     )
 
 

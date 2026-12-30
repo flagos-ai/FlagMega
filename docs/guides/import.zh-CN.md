@@ -1,7 +1,5 @@
 # 模型导入（Import）
 
-> English: [`import.md`](import.md)
-
 导入阶段将 checkpoint 转换为带类型的 Python IR。它是整个编译流程中唯一读取模型权重的阶段，也是唯一选择源运行时数值配置（numerical profile）的环节。
 
 ## 支持的 Checkpoint 格式

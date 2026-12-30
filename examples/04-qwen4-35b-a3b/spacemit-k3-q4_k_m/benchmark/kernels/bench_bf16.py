@@ -214,11 +214,29 @@ def main():
         parser.error("--runs must be at least 3")
     if platform.machine() != "riscv64":
         parser.error("run this benchmark on the K3 board")
-    include = (args.include or HERE.parents[4] / "src/flagmega/codegen/cpp/ftt/include").resolve()
+    include = (args.include or HERE.parents[4] / "src/ftt/include").resolve()
+    include_dirs = [include]
+    flagmega_root: Path | None = None
+    if len(include.parts) >= 3 and include.parts[-3:] == ("src", "ftt", "include"):
+        flagmega_root = include.parents[2] / "src" / "flagmega"
+    elif len(include.parts) >= 3 and include.parts[-3:] == ("flagmega", "_ftt", "include"):
+        flagmega_root = include.parents[1]
+    if flagmega_root is not None:
+        abi_inc = flagmega_root / "abi" / "native" / "include"
+        if abi_inc.is_dir():
+            include_dirs.append(abi_inc)
+        ops_root = flagmega_root / "compiler" / "ops"
+        if ops_root.is_dir():
+            include_dirs.extend(
+                d / "codegen" / "cpp" / "include"
+                for d in sorted(ops_root.iterdir(), key=lambda p: p.name)
+                if (d / "codegen" / "cpp" / "include").is_dir()
+            )
+    include_flags = [flag for root in include_dirs for flag in ("-I", str(root))]
     args.output.mkdir(parents=True, exist_ok=True)
     binary = (args.output / "bench_bf16").resolve()
     extra = ["-DFLAGMEGA_BENCH_BASELINE"] if args.baseline else []
-    command = [args.cxx, *FLAGS, *extra, "-I", str(include), str(SOURCE), "-o", str(binary), "-lspert", "-ldl"]
+    command = [args.cxx, *FLAGS, *extra, *include_flags, str(SOURCE), "-o", str(binary), "-lspert", "-ldl"]
     print(subprocess.list2cmdline(command), flush=True)
     subprocess.run(command, check=True)
     metadata = environment(args, command, include)

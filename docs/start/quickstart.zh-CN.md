@@ -1,7 +1,5 @@
 # 快速开始：五分钟体验 IR
 
-> English: [`quickstart.md`](quickstart.md)
-
 **目标：** 通过 Python 构建一个 IR checkpoint，完成验证、检查、编辑为另一变体并执行语义
 `diff`。**无需 GPU、无需模型 checkpoint、无需权重。**
 

@@ -9,6 +9,11 @@ from itertools import product
 
 from flagmega.compiler.core.codegen.triton.cost_hooks import FamilyCostHooks, register_family_cost_hooks
 from flagmega.compiler.core.codegen.triton.families.legacy_workload import CostContext, matmul_family_workload
+from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
+    register_schedule_fusion_role,
+    register_schedule_op_kind,
+    register_schedule_param_aliases,
+)
 from flagmega.compiler.core.codegen.triton.families.selection.loader import (
     register_catalog_adapter,
     register_catalog_grid_expander,
@@ -16,6 +21,16 @@ from flagmega.compiler.core.codegen.triton.families.selection.loader import (
 )
 from flagmega.compiler.core.codegen.triton.implementation import TritonImplementation
 
+register_schedule_op_kind(
+    ("math.matmul", "math.packed_dense_matmul", "nn.matmul_glu", "nn.quantized_matmul"),
+    "matmul",
+)
+register_schedule_fusion_role("paired_swiglu", "gate_up_glu")
+register_schedule_param_aliases(
+    tile_n=("dp4a_tile_n", "mma_tile_n", "gemv_tile_n"),
+    tile_k=("mma_tile_k", "gemv_tile_k"),
+    num_warps=("dp4a_warps", "dp4a_num_warps"),
+)
 register_host_descriptor_arguments("dense_matmul", ("rhs",))
 register_host_descriptor_arguments("dense_matmul_glu", ("gate_weight", "up_weight"))
 

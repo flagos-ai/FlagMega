@@ -1,7 +1,5 @@
 # Agent guide
 
-> 中文版：[`README.zh-CN.md`](README.zh-CN.md)
-
 FlagMega is designed to be driven directly by a coding agent: the CLI is the API, the
 Python IR is the edit surface, and every stage boundary is a verifiable checkpoint file.
 

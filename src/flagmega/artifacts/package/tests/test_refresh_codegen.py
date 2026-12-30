@@ -116,8 +116,14 @@ def test_refresh_preserves_the_readonly_payload_verification_gate(tmp_path):
         "from flagmega.compiler.codegen.triton.kernels._shared.jit import legacy_helper\n",
         "from flagmega.compiler.codegen import triton as _legacy_triton\n",
         "from flagmega.codegen import triton as _legacy_triton\n",
+        "from flagmega.compiler.core.codegen.triton.kernels._shared.jit.nvidia.common.iq4_xs_q8 import _retired\n",
     ],
-    ids=["descendant_import", "exact_compiler_codegen", "exact_legacy_codegen"],
+    ids=[
+        "descendant_import",
+        "exact_compiler_codegen",
+        "exact_legacy_codegen",
+        "retired_shared_jit_kernel",
+    ],
 )
 def test_verify_triton_source_rejects_retired_pre_refactor_imports_and_refresh_repairs(tmp_path, legacy_import):
     root = artifact(tmp_path)
@@ -142,6 +148,28 @@ def test_verify_triton_source_rejects_retired_pre_refactor_imports_and_refresh_r
 
     # Re-emitting from the verified IR checkpoint restores a loadable artifact.
     artifact_module.refresh_artifact_codegen(root)
+    load_artifact(root)
+
+
+def test_verify_triton_source_accepts_surviving_shared_jit_imports(tmp_path):
+    root = artifact(tmp_path)
+    manifest_path = root / "artifact.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    record = manifest["codegen"]["program_sources"][0]
+    source_path = root / record["source"]
+    surviving = (
+        "from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.fp4_dequant import decode_e2m1\n"
+    )
+    patched_bytes = (surviving + source_path.read_text(encoding="utf-8")).encode("utf-8")
+    source_path.write_bytes(patched_bytes)
+    digest = hashlib.sha256(patched_bytes).hexdigest()
+    record["source_sha256"] = digest
+    section_name = f"codegen.program.{record['symbol']}"
+    for section in manifest.get("sections", []):
+        if section.get("name") == section_name:
+            section["nbytes"] = len(patched_bytes)
+            section["sha256"] = digest
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     load_artifact(root)
 
 

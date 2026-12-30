@@ -1,7 +1,5 @@
 # Troubleshooting
 
-> 中文版：[`troubleshooting.zh-CN.md`](troubleshooting.zh-CN.md)
-
 Work from the outside in: install → import → compile → codegen → artifact → runtime. Each
 layer has distinct errors, and the CLI's exit code tells you which layer failed.
 

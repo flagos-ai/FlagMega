@@ -11,7 +11,7 @@ from graphlib import TopologicalSorter
 from itertools import pairwise
 from pathlib import Path
 
-from flagmega.lint.core.sources import SOURCE_DIRECTORY
+from flagmega.lint.core.sources import FTT_DIRECTORY, SOURCE_DIRECTORY
 from flagmega.lint.core.vocab import ALLOWED_VENDORS, NATIVE_SUFFIXES, matches_module
 from flagmega.query.graph import CodebaseGraph, ModuleInfo, module_bindings
 from flagmega.query.schedule import hardware_profile_for as _hardware_profile_for
@@ -124,11 +124,13 @@ def _target_assets(graph: CodebaseGraph, root: Path, vendor: str, arch: str) -> 
                         if _platform_file(Path(module.path), vendor, arch)]
     codegen = root / SOURCE_DIRECTORY / "compiler/core/codegen"
     ops_dir = root / SOURCE_DIRECTORY / "compiler/ops"
+    ftt_arch_vendor = root / FTT_DIRECTORY / "include/ftt/arch" / vendor
     platform_files = [
         path for path in sorted(codegen.rglob("*")) if path.is_file()
-        and (_platform_file(path.relative_to(codegen), vendor, arch)
-             or path.parent == codegen / "cpp/ftt/include/ftt/arch" / vendor)
+        and _platform_file(path.relative_to(codegen), vendor, arch)
     ]
+    if ftt_arch_vendor.is_dir():
+        platform_files.extend(path for path in sorted(ftt_arch_vendor.iterdir()) if path.is_file())
     if ops_dir.is_dir():
         platform_files.extend(
             path for path in sorted(ops_dir.rglob("*")) if path.is_file()
@@ -182,11 +184,16 @@ def query_target(graph: CodebaseGraph, repo_root: Path | str, name: str | None =
     other_arches = tuple(sorted(ALLOWED_VENDORS.get(vendor, frozenset()) - {arch, "common"}))
     hal = [m for m in graph.modules.values() if matches_module(m.module, f"flagmega.runtime.hal.{vendor}")]
     arch_terms = "|".join(map(re.escape, (name, name.replace("-", "_"), arch)))
+    target_test_prefixes = (
+        "src/flagmega/compiler/core/targets/tests/",
+        f"src/flagmega/compiler/targets/{vendor}/tests/",
+    )
     tests = related_tests(root, re.compile(
-        rf"(?<![a-zA-Z0-9])(?:{arch_terms})(?![a-zA-Z0-9])|tests/targets/test_{re.escape(vendor)}_target\.py",
+        rf"(?<![a-zA-Z0-9])(?:{arch_terms})(?![a-zA-Z0-9])"
+        rf"|compiler/core/targets/tests/test_{re.escape(vendor)}_target\.py",
         re.IGNORECASE,
     ))
-    tests.sort(key=lambda item: not item["path"].startswith("tests/targets/"))
+    tests.sort(key=lambda item: not item["path"].startswith(target_test_prefixes))
     hw = _hardware_profile_for(root, vendor, arch)
     return {
         **target,

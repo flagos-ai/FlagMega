@@ -44,10 +44,14 @@ def _patch_host_k3_builder(monkeypatch):
     def _local_build(source, output, include_dir, provenance):
         output = Path(output)
         output.parent.mkdir(parents=True, exist_ok=True)
+        include_dirs = (
+            (include_dir,) if isinstance(include_dir, (str, Path)) else tuple(include_dir)
+        )
+        include_flags = [flag for directory in include_dirs for flag in ("-I", str(directory))]
         argv = [
             compiler, "-std=c++20", "-O2", "-ffp-contract=off", "-pthread",
             "-DFTT_ARCH_SPACEMIT_K3", "-shared", "-fPIC",
-            "-I", str(include_dir), str(source), "-o", str(output),
+            *include_flags, str(source), "-o", str(output),
         ]
         subprocess.run(argv, check=True)
         provenance.update({"argv": argv, "host": "local-test-host"})

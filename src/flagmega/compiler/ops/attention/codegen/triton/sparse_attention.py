@@ -61,6 +61,7 @@ class SparseIndexCandidateProvider:
                         **params,
                         "tile_p": int(rule.candidate.tile_n),
                         "compute_num_warps": int(rule.candidate.num_warps),
+                        "score_ctas": max(1, int(hardware.compute.count)),
                     }
                     return _proposal((context.configure_implementation(impl, semantic_parameters=sched_params),))
             portable = tuple(
@@ -137,12 +138,13 @@ def paged_sparse_index_select_call(raw):
     }
     if raw.get("variant") == "sm120_parallel":
         warps = int(raw.get("parameters", {}).get("compute_num_warps", 4))
+        score_ctas = int(raw.get("parameters", {}).get("score_ctas", 36))
         max_groups = config.max_sequence_length // ratio
         call.update(
             max_groups=max_groups,
             rank_keys_ptr=_pointer(_buffer(raw, "workspaces", "sparse_rank_keys")),
             native_phases=(
-                ("score", (36, m_cap, 1), warps, None),
+                ("score", (score_ctas, m_cap, 1), warps, None),
                 ("topk", (m_cap, 1, 1), 4, None),
             ),
         )

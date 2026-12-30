@@ -1,7 +1,5 @@
 # Qualcomm Hexagon NPU
 
-> 中文版：[`hexagon.zh-CN.md`](hexagon.zh-CN.md)
-
 FlagMega compiles GGUF decoder models to C++ for the Hexagon NPU (the cDSP): HVX vector code, HMX matrix code and
 DMA. The result is one library that llama.cpp runs through the
 [`ggml-flagos`](https://github.com/flagos-ai/ggml-flagos) backend. This page explains how the pieces fit and how to
@@ -34,7 +32,7 @@ KV cache, so switching between prefill and decode copies nothing.
 
 Both kinds of program come from the same importer and compiler pipeline. Prefill uses another numerical profile and
 selects the HMX forms of the kernels. FlagMega's compiler decides the graph, the memory plan, kernel selection and
-kernel fusion. The inner loops are handwritten headers in `compiler/core/codegen/cpp/ftt/include/ftt/arch/hexagon/`.
+kernel fusion. The inner loops are handwritten headers in `src/ftt/include/ftt/arch/hexagon/`.
 
 ## Where the code is
 
@@ -48,7 +46,7 @@ Paths are relative to `src/flagmega/` unless they start with `examples/` or `tes
 | `compiler/core/codegen/cpp/build.py` | Compiler flags per architecture; links many programs into one library |
 | `compiler/core/codegen/cpp/platforms/hexagon/chunks.py`, `chunk_projection.py`, `dispatch_source.py`, `launch.py` | Native chunked rdata layout table, chunk-lifetime projection, FastRPC dispatch source, and launch capabilities |
 | `compiler/ops/<category>/codegen/cpp/templates/kernels/**/platforms/hexagon/` | Kernel templates |
-| `compiler/core/codegen/cpp/ftt/include/ftt/arch/hexagon/` | HVX, HMX and DMA kernels |
+| `src/ftt/include/ftt/arch/hexagon/` | HVX, HMX and DMA kernels |
 | `compiler/models/ggml_decoder.py`, `compiler/models/qwen4/partition.py` | Model graphs |
 | `compiler/core/importer/gguf_in_place.py` | Reads GGUF tensors without changing their bytes |
 | `compiler/core/importer/numerics/dense_decode.py` | Numerical profiles `hexagon-decode`, `hexagon-prefill*` |
@@ -75,8 +73,8 @@ Paths are relative to `src/flagmega/` unless they start with `examples/` or `tes
 5. **Provider.** Accept the new target name in `ggml-flagos`
    (`ggml-flagos/providers/hexagon/core/flagos-hexagon.cpp`). It refuses names it does not know.
 6. **Transport.** Build the FastRPC runner with the chip's `-mvNN` flag. Windows also requires a signed catalog.
-7. **Tests.** Add the target to the parametrized cases in `tests/targets/test_hexagon_target.py`,
-   `tests/codegen/cpp/test_hexagon_program_library.py` and `tests/hosting/test_hexagon_build.py`.
+7. **Tests.** Add the target to the parametrized cases in `src/flagmega/compiler/core/targets/tests/test_hexagon_target.py`,
+   `src/flagmega/compiler/core/codegen/cpp/tests/test_hexagon_program_library.py` and `src/flagmega/hosting/tests/test_hexagon_build.py`.
 
 Measure before choosing defaults. The fastest kernel on one generation can lose on another: v73 keeps its own prefill
 attention (`attention_prefill_hmx_v73.h`) for that reason.
@@ -126,7 +124,7 @@ configuration only. Copy the structure of `compiler/models/qwen4/partition.py` f
 2. Build the graph from existing operations. A new operation needs an IR definition and a kernel template for the
    generic platform before it gets a Hexagon one.
 3. Add a small synthetic GGUF to the tests and compile it for every Hexagon target, as
-   `tests/hosting/test_hexagon_build.py` does.
+   `src/flagmega/hosting/tests/test_hexagon_build.py` does.
 
 ## Kernel rules
 
@@ -164,8 +162,8 @@ The target chooses the defaults. These variables override them for experiments:
 ## Test a change
 
 ```sh
-python -m pytest tests/targets/test_hexagon_target.py tests/codegen/cpp/test_hexagon_program_library.py \
-    tests/hosting tests/importer/test_gguf_in_place.py tests/importer/test_qwen4_partition.py \
+python -m pytest src/flagmega/compiler/core/targets/tests/test_hexagon_target.py src/flagmega/compiler/core/codegen/cpp/tests/test_hexagon_program_library.py \
+    src/flagmega/hosting/tests src/flagmega/compiler/core/importer/tests/test_gguf_in_place.py src/flagmega/compiler/core/importer/tests/test_qwen4_partition.py \
     src/flagmega/runtime/hal/hexagon/tests/test_hexagon_runtime.py src/flagmega/runtime/core/tests/test_native_rt.py
 ```
 

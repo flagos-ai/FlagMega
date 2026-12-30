@@ -48,6 +48,8 @@ def _launch_prepared(
         grids = tuple(resolve(runtime_dims) if resolve else None for resolve in self._runtime_grids)
     if self._program_dag is not None:
         options = {"grids": grids} if grids is not None else {}
+        if kernel_indices is not None:
+            options["kernel_indices"] = kernel_indices
         self._program_dag.launch(external_arguments, dynamic_descriptors, stream=stream, **options)
         return
     stager = getattr(self, "_cold_stager", None)

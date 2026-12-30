@@ -3,10 +3,12 @@
 """Feature regression: INT8 quantized KV cache rendering across Triton targets."""
 
 import ast
+import importlib
+import inspect
 
 import pytest
 
-from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
 
 def _int8_kv_context(platform: str) -> dict[str, object]:
@@ -53,21 +55,23 @@ def _int8_kv_context(platform: str) -> dict[str, object]:
 
 
 def test_nvidia_renders_ptx_int8_kv_packer():
-    source = TritonTemplateRegistry().render(
-        "kernels/attention/update_paged_attention_kv_cache/decode.py.jinja",
-        _int8_kv_context("nvidia"),
-    )
+    spec = KernelTemplateSpec("update_paged_attention_kv_cache", "decode", "nvidia", "sm120")
+    source = TritonTemplateRegistry().render_kernel(spec, _int8_kv_context("nvidia")).source
     ast.parse(source)
-    assert "tl.inline_asm_elementwise" in source
-    assert "cvt.rni.sat.s8.f32" in source
+    expected_mod = "flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.pack_int8"
+    assert f"from {expected_mod} import pack_int8_kv as _flagmega_pack_int8_kv" in source
+    helper_source = inspect.getsource(importlib.import_module(expected_mod))
+    assert "tl.inline_asm_elementwise" in helper_source
+    assert "cvt.rni.sat.s8.f32" in helper_source
 
 
 @pytest.mark.parametrize("platform", ["amd", "ascend", "enflame", "iluvatar"])
 def test_non_nvidia_targets_render_portable_int8_kv_fallback(platform):
-    source = TritonTemplateRegistry().render(
-        "kernels/attention/update_paged_attention_kv_cache/decode.py.jinja",
-        _int8_kv_context(platform),
-    )
+    spec = KernelTemplateSpec("update_paged_attention_kv_cache", "decode", platform, "generic")
+    source = TritonTemplateRegistry().render_kernel(spec, _int8_kv_context(platform)).source
     ast.parse(source)
-    assert "tl.inline_asm_elementwise" not in source
-    assert "round_up = (fraction > 0.5)" in source
+    expected_mod = "flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_int8"
+    assert f"from {expected_mod} import pack_int8_kv as _flagmega_pack_int8_kv" in source
+    helper_source = inspect.getsource(importlib.import_module(expected_mod))
+    assert "tl.inline_asm_elementwise" not in helper_source
+    assert "round_up = (fraction > 0.5)" in helper_source

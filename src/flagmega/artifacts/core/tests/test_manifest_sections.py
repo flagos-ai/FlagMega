@@ -222,7 +222,7 @@ def test_triton_artifact_imports_require_canonical_jit_helpers(tmp_path, capsys,
     manifest = _manifest(root)
     codegen = manifest["codegen"]
     helpers = (
-        ("ggml_quantization", "portable.ggml_dequant", "q8_1_quantize"),
+        ("ggml_quantization", "portable.ggml_dequant_gpu", "q8_1_quantize"),
     )
     prefix = (
         "flagmega.compiler.core.codegen.triton."

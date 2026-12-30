@@ -76,9 +76,8 @@ def _load_commit_step(root: Path, config: CompiledDrafterConfig, dev: torch.devi
     if commit_stream is not None:
         cs_rt._fixed_graph_stream = commit_stream
     cs_outs = tuple(
-        torch.empty(
-            (config.block_size, config.num_key_value_heads, config.head_dim), dtype=torch.bfloat16, device=dev,
-        ) for _ in range(2 * config.num_hidden_layers)
+        torch.empty((config.block_size, config.num_key_value_heads, config.head_dim), dtype=torch.bfloat16, device=dev)
+        for _ in range(2 * config.num_hidden_layers)
     )
     hal = device_hal_for_device(torch, dev)
     cs_handle = hal.stream_handle(commit_stream) if commit_stream is not None else None
@@ -153,8 +152,7 @@ class CompiledDFlash2DrafterRuntime:
         self._selector_succ = (
             None if selector_succ is None else selector_succ.to(device="cpu", dtype=torch.bfloat16).contiguous()
         )
-        self._lock = RLock()
-        self._done = self._hal.create_event()
+        self._lock, self._done = RLock(), self._hal.create_event()
         self._commit_stream = commit_stream if commit_stream is not None else self._hal.create_stream(self.device)
         cfg = self.config
         self._k_ring = torch.zeros(
@@ -177,8 +175,7 @@ class CompiledDFlash2DrafterRuntime:
         )
         self._commit_pos = (
             torch.zeros((cfg.block_size,), dtype=torch.int32, device=self.device)
-            if commit_step_fn is not None
-            else None
+            if commit_step_fn is not None else None
         )
         self._end: int | None = None
         self.min_pos = 0
@@ -342,17 +339,17 @@ class CompiledDFlash2DrafterRuntime:
     def commit_taps(self, taps: torch.Tensor, position: int) -> None:
         """Project ``[T, tap_width]`` target taps and write them into the sliding ring."""
         if taps.ndim != 2 or taps.shape[1] != self.config.tap_width:
-            raise ValueError(
-                f"Expected taps of shape [T, {self.config.tap_width}], got {tuple(taps.shape)}."
-            )
+            raise ValueError(f"Expected taps of shape [T, {self.config.tap_width}], got {tuple(taps.shape)}.")
         count = int(taps.shape[0])
         if count == 0:
             return
         window = self.config.sliding_window
         if count > window:
-            taps = taps[-window:]
-            position += count - window
-            count = window
+            taps, position, count = taps[-window:], position + count - window, window
+        if count > 512 and (self._commit_step_fn is None or count > self.config.block_size):
+            for offset in range(0, count, 512):
+                self.commit_taps(taps[offset:min(offset + 512, count)], position + offset)
+            return
         if (
             self._commit_step_fn is not None and count <= self.config.block_size
             and (self._commit_stream is None or self._hal.current_stream(self.device) == self._commit_stream)
@@ -418,10 +415,7 @@ class CompiledDFlash2DrafterRuntime:
         )
 
     def _project_and_select(
-        self,
-        anchor: int,
-        hidden: torch.Tensor,
-        sel_hidden: torch.Tensor | None,
+        self, anchor: int, hidden: torch.Tensor, sel_hidden: torch.Tensor | None,
     ) -> tuple[list[int], list[float]]:
         hidden_bf16 = hidden.to(device=self.device, dtype=torch.bfloat16)
         if self._shortlist_head is not None and self._shortlist_ids is not None:

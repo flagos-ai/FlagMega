@@ -13,7 +13,7 @@ register_cpp_template_variants(
     options=(
         ("convolution_family", '"gdn_convolution"'),
         ("convolution_vector_template", '"kernels/recurrent/gdn_convolution/platforms/hexagon/portable.cpp.jinja"'),
-        ("convolution_vector_headers", '("ftt/kernels/recurrent_rows.h", "ftt/arch/hexagon/host_api.h")'),
+        ("convolution_vector_headers", '("ftt/ops/recurrent/recurrent_rows.h", "ftt/arch/hexagon/host_api.h")'),
     ),
 )
 for _platform, _options in (("", ()), ("/platforms/cpu_worker", (("worker", "true"),))):

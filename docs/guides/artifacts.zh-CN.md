@@ -1,7 +1,5 @@
 # Artifact 产物
 
-> English: [`artifacts.md`](artifacts.md)
-
 Artifact 是一个包含加载并运行已编译模型所需全部内容的目录：最终 IR、生成的源码、带哈希校验的分区 manifest，以及打包后的只读权重。它是编译阶段与运行阶段之间的交接点。
 
 ## 目录结构

@@ -1,7 +1,5 @@
 # 故障排查
 
-> English: [`troubleshooting.md`](troubleshooting.md)
-
 排查问题建议由外向内逐层定位：安装 → 导入 → 编译 → 代码生成 → artifact → 运行时。每一层
 都有各自明确的报错信息，CLI 的退出码也能直接告诉你失败发生在哪一层。
 

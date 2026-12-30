@@ -175,7 +175,6 @@ def _plan_native_quantized_gemv(self, request):
     semantic_attrs = request.semantic_attrs
     result_type = request.result_type
     input_types = request.input_types
-    requested_warps = request.requested_warps
     q8_vectorized = request.q8_vectorized
     params = request.params
     kind = "gemv"
@@ -218,7 +217,6 @@ def _plan_native_quantized_gemv(self, request):
             return None
     elif encoding not in ("Q6_K", "Q5_K", "IQ4_XS", "Q4_K", "Q4_0X8"):
         return None
-    prepared = params.get("prequantize_q8_1")
     amd_dp4a = params.get("amd_q4_k_dp4a") or params.get("amd_q6_k_dp4a")
     geometry = native_gemv_task_geometry(
         encoding,
@@ -232,9 +230,7 @@ def _plan_native_quantized_gemv(self, request):
         iq4_warps=params.get("dp4a_warps") if params.get("iq4_xs_dp4a") else None,
         iq4_gated=self.family == "gated_block_fp8",
         iq4_scheduled=bool(params.get("iq4_schedule")),
-        prepared_warps=(requested_warps or 4) if prepared else None,
+        prepared_warps=None,
         amd_tile=params.get("dp4a_tile_n") if amd_dp4a else None,
     )
-    if prepared:
-        kind = "prepared_gemv"
     return geometry, kind

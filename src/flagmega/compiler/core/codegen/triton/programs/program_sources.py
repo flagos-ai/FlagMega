@@ -8,6 +8,7 @@ import hashlib
 from pathlib import Path
 
 from flagmega.abi.programs.contracts import PROGRAM_SOURCE_LAYOUT
+from flagmega.compiler.core.codegen.triton.programs.kernel_bundler import bundle_triton_kernel_imports
 from flagmega.errors import CodegenError
 
 
@@ -33,6 +34,7 @@ def render_program_source_files(descriptor, renderer_version, render, destinatio
             text = render(context, renderer_version)
         else:
             text = render(descriptor, renderer_version)
+        text = bundle_triton_kernel_imports(text)
         # Repeated calls may also name a program alias. Its definition belongs
         # to the alias table, rather than being exported a second time.
         exports = tuple(dict.fromkeys((symbol, *(invocation["symbol"] for invocation in invocations

@@ -1,7 +1,5 @@
 # 分阶段管线、重写与选择
 
-> English: [`02-pipeline-and-selection.md`](02-pipeline-and-selection.md)
-
 **阅读目标与耗时。** 在 14 分钟内，你将能够定位任意 stage 契约、区分图重写与决策提交，并在恢复编译前完成对已编辑 checkpoint 的评审。
 
 **前置条件。** 请先阅读[核心 IR 与 Dialect](01-ir-and-dialects.zh-CN.md)。如需实操以下命令，请先参考[编辑与恢复指南](../guides/edit-and-resume.zh-CN.md)准备好可信 checkpoint 与工作目录。

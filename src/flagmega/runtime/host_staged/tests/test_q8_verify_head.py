@@ -44,7 +44,7 @@ def test_sm120_dp4a3_verify_head_lossless_argmax_and_logits():
 
     from types import SimpleNamespace
 
-    from flagmega.compiler.ops.quantized.evaluate import evaluate_pack_int8_weight
+    from flagmega.compiler.ops.tensor.evaluate import evaluate_pack_int8_weight
     from flagmega.runtime.host_staged.verify_head import bind_sm120_dp4a3_verify_head
 
     torch.manual_seed(202)

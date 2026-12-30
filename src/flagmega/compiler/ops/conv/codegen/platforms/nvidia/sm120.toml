@@ -1,0 +1,64 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm120 implementations and schedule rules for convolution operators.
+
+[[implementations]]
+family = "conv2d"
+variant = "sm120_implicit_gemm"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "implicit_gemm"
+contract = { supported_dtypes = ["bfloat16"], tile_k_ladder = [32, 16] }
+
+[[schedule_rules]]
+op_kind = "conv2d"
+variant = "sm120_implicit_gemm"
+dtype = "bfloat16"
+n_range = [1, 16]
+tile_m = 64
+tile_n = 16
+tile_k = 16
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+rationale = "SM120 BF16 implicit-GEMM Conv2d narrow-channel output head (N<=16, 64x16x16, 2 stages, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "conv2d"
+variant = "sm120_implicit_gemm"
+dtype = "bfloat16"
+n_range = [17, 384]
+tile_m = 64
+tile_n = 32
+tile_k = 32
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+rationale = "SM120 BF16 implicit-GEMM Conv2d medium-channel schedule (17<=N<=384, 64x32x32, 2 stages, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "conv2d"
+variant = "sm120_implicit_gemm"
+dtype = "bfloat16"
+n_range = [385, 1023]
+tile_m = 64
+tile_n = 64
+tile_k = 32
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+rationale = "SM120 BF16 implicit-GEMM Conv2d wide-channel schedule (385<=N<=1023, 64x64x32, 2 stages, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "conv2d"
+variant = "sm120_implicit_gemm"
+dtype = "bfloat16"
+n_range = [1024, 1048576]
+tile_m = 64
+tile_n = 128
+tile_k = 32
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+rationale = "SM120 BF16 implicit-GEMM Conv2d ultra-wide schedule (N>=1024, 64x128x32, 2 stages, 0 spill)"

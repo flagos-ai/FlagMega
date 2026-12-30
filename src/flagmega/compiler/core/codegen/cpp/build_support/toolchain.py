@@ -12,8 +12,32 @@ from pathlib import Path
 from flagmega.compiler.core.codegen.backend_options import validate_cpp_max_registers as validate_cpp_max_registers
 from flagmega.errors import CodegenError
 
-FTT_INCLUDE_DIR = Path(__file__).parents[1] / "ftt" / "include"
+
+def _resolve_ftt_root() -> Path:
+    """Resolve the FTT C++ library root for both checkout and installed-wheel layouts."""
+    flagmega_root = Path(__file__).resolve().parents[5]
+    bundled = flagmega_root / "_ftt"
+    if (bundled / "include" / "ftt" / "ftt.h").is_file():
+        return bundled
+    return flagmega_root.parent / "ftt"
+
+
+FTT_ROOT = _resolve_ftt_root()
+FTT_INCLUDE_DIR = FTT_ROOT / "include"
+FLAGMEGA_ABI_INCLUDE_DIR = Path(__file__).resolve().parents[5] / "abi" / "native" / "include"
 ESP32P4_TARGET = "espressif-esp32p4"
+
+
+def cpp_include_dirs() -> tuple[Path, ...]:
+    """Return core FTT, FlagMega native ABI, and per-op C++ header include roots in deterministic order."""
+    from flagmega.compiler.ops import iter_op_cpp_include_dirs
+
+    return (FTT_INCLUDE_DIR, FLAGMEGA_ABI_INCLUDE_DIR, *iter_op_cpp_include_dirs())
+
+
+def cpp_include_flags() -> tuple[str, ...]:
+    """Return ``-I<dir>`` flags for core FTT and every op C++ header include root."""
+    return tuple(f"-I{directory}" for directory in cpp_include_dirs())
 
 
 @dataclass(frozen=True)
@@ -47,7 +71,7 @@ class CppToolchain:
             *self.host_flags,
             "-shared",
             f"-D{self.arch_define}",
-            f"-I{FTT_INCLUDE_DIR}",
+            *cpp_include_flags(),
             str(source),
             "-o",
             str(output),

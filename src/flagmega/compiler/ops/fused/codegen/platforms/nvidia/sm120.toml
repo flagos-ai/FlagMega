@@ -32,3 +32,11 @@ pattern = "matmul_epilogue"
 action = "prefer"
 ops_range = [3, 6]
 rationale = "SM120 tiled matmul+epilogue/split kernels (q6_k_split, q6_k_swiglu, paired_glu) stream per tile, not full-row SRAM"
+
+[[fusion_rules]]
+pattern = "attention_epilogue"
+action = "prefer"
+ops_range = [6, 32]
+max_region_ops = 32
+max_live_intermediates = 12
+rationale = "Fused decode GQA regions absorb Q/K/V reshapes, QK-norm casts, RoPE, KV updates, paged attention, and output gating into one launch"

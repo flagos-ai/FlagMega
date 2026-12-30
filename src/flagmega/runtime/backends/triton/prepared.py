@@ -197,7 +197,7 @@ class PreparedKernel:
 
             device = driver.active.get_current_device()
             stream = driver.active.get_current_stream(device)
-        elif hasattr(stream, "npu_stream"):
+        elif hasattr(stream, "npu_stream") or hasattr(stream, "cuda_stream"):
             stream = stream_handle(stream)
         if self._global_scratch is not None:
             stream_identity = _stream_identity(stream)

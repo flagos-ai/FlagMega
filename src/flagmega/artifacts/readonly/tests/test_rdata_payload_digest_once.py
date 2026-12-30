@@ -24,7 +24,7 @@ from flagmega.errors import ArtifactError
 from flagmega.compiler.core.options import CompileOptions
 from flagmega.runtime import load as load_runtime
 
-from tests.passes.functions.constant_parameters.helpers import module as weight_module
+from flagmega.compiler.core.passes.functions.tests.constant_parameters.helpers import module as weight_module
 
 
 class _Checkpoint:

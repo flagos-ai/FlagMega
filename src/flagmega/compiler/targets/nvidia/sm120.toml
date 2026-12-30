@@ -45,7 +45,7 @@ supports_async_dma = true
 launch_overhead_us = 1.1
 
 [fusion]
-enabled_patterns = ["matmul_epilogue", "conv_epilogue", "norm_quant", "norm_epilogue", "norm_rope", "elementwise_chain", "routed_moe_mlp", "residual_stream_mix"]
+enabled_patterns = ["matmul_epilogue", "conv_epilogue", "norm_quant", "norm_epilogue", "norm_rope", "elementwise_chain", "routed_moe_mlp", "residual_stream_mix", "attention_epilogue"]
 minimum_savings_bytes = 1
 minimum_benefit_us = 0.5
 max_region_ops = 20
