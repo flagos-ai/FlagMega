@@ -72,6 +72,17 @@ variant = "nvfp4_gemv"
 template = "families/templates/moe.py.jinja"
 
 [[template_recipes]]
+path = "kernels/moe/grouped_matmul/platforms/nvidia/sm90/sm90_iq4_xs_gemv.py.jinja"
+kind = "native_call"
+header = "grouped_matmul/sm90_iq4_xs_gemv platform=nvidia architecture=sm90"
+module = "flagmega.compiler.ops.moe.codegen.triton.kernels.platforms.nvidia.sm90.grouped_iq4_xs"
+symbol = "grouped_iq4_xs_gemv"
+family = "grouped_matmul"
+variant = "sm90_iq4_xs_gemv"
+operands = ["source_ptr", "weights_ptr", "indices_ptr", "output_ptr"]
+kwargs = { EXPERTS = "experts", WIDTH = "width", K = "k", TILE_N = "tile", SOURCE_ROUTE_STRIDE = "source_route_stride", SOURCE_FEATURE_STRIDE = "source_feature_stride", INDICES_STRIDE = "indices_stride", OUTPUT_ROUTE_STRIDE = "output_route_stride", OUTPUT_FEATURE_STRIDE = "output_feature_stride" }
+
+[[template_recipes]]
 path = "kernels/moe/grouped_matmul/nvfp4_mma.py.jinja"
 kind = "native_call"
 header = "grouped_matmul/nvfp4_mma platform=generic"

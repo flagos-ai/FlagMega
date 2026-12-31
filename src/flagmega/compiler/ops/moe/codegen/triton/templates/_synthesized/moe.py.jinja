@@ -1,7 +1,7 @@
 {% for call in render_calls | selectattr("quant_helper", "defined") | unique(attribute="quant_helper") %}
 {{ call.quant_helper }}
 {% endfor %}
-{% for call in render_calls if call.family in ("moe_route", "bank_resolve", "bank_stage_async", "grouped_matmul", "moe_combine") %}
+{% for call in render_calls if call.family in ("moe_route", "bank_resolve", "bank_stage_async", "moe_combine") or (call.family == "grouped_matmul" and call.variant in ("portable", "nvfp4_gemv")) %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
 {% if call.family == "moe_route" %}
