@@ -2,46 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 [[implementations]]
-id = "tir.dense_matmul.sm90_cooperative_tma_gemv"
-family = "dense_matmul"
-variant = "tensor_descriptor_smem_pipeline_gemv"
-priority = 185
-requires = ["tma", "warp_specialize"]
-parameters = { block_k = 128, tile_n = 64, num_stages = 2, producer_warps = 1, producer_registers = 32 }
-contract = { input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, transpose_b = true, requires_full_reduction_tiles = true, requires_contiguous_local_tiles = true, permits_partial_output_tile = true, minimum_local_output_extent = 256 }
-facts = { host_tensor_descriptor = true, transfer_pipeline = true, canonical_global_arguments = ["rhs"], required_codegen_backend = "triton" }
-shared_workspaces = [{ name = "weight_stage", dtype = "bfloat16", shape = [2, 64, 128], alignment_bytes = 1024, matrix_compatible = true }]
-transfer_pipeline = { channels = [{ name = "weight", source_argument_indices = [1], shared_workspace_indices = [0], source_alignment_bytes = 16 }], capacity = 2 }
-
-[[implementations]]
-id = "tir.dense_matmul.sm90_cooperative_mma_gemv"
-family = "dense_matmul"
-variant = "mma"
-priority = 99
-requires = ["wmma"]
-parameters = { block_k = 128, tile_m = 16, tile_n = 32, compute_num_warps = 8 }
-contract = { supports_local_row_tile = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, transpose_b = true, required_reduction_order = "relaxed", min_k = 1024, maximum_local_output_extent = 255 }
-facts = { required_codegen_backend = "triton" }
-
-[[schedule_rules]]
-op_kind = "matmul"
-variant = "mma"
-dtype = "bfloat16"
-m_range = [1, 1]
-n_range = [32, 1048576]
-tile_m = 16
-tile_n = 32
-tile_k = 128
-num_warps = 8
-rationale = "Use Hopper tensor cores for single-row BF16 projections with a full K dimension."
-
-[[implementations]]
 id = "tir.dense_matmul.sm90_cooperative_gemv"
 family = "dense_matmul"
 variant = "gemv"
 priority = 85
 # Reuse each activation load across output channels and keep the K128 fold.
-parameters = { block_k = 128, tile_n = 8, reduction_pipeline_stages = 2 }
+parameters = { block_k = 128, tile_n = 8 }
 contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, transpose_b = true }
 facts = { required_codegen_backend = "triton" }
 
@@ -139,15 +105,3 @@ requires = ["ptx"]
 parameters = { tile_n = 8, block_k = 256, compute_num_warps = 8 }
 contract = { fusion_kinds = ["paired_dense_glu"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
 facts = { required_codegen_backend = "triton", isolated_launch = true }
-
-[[schedule_rules]]
-op_kind = "matmul"
-variant = "tensor_descriptor_smem_pipeline_gemv"
-dtype = "bfloat16"
-m_range = [1, 1]
-n_range = [256, 1048576]
-tile_m = 1
-tile_n = 64
-tile_k = 128
-num_warps = 8
-rationale = "Stage wide cooperative projections with a Hopper tensor map."

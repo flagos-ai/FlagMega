@@ -33,7 +33,7 @@
             )
             {{ writer }}.commit(dense_pipeline_sequence)
     {{ writer }}.close(
-        {{ (call.local_n_capacity + call.tile_n - 1) // call.tile_n }}
+        ({{ call.local_n_capacity }} // {{ call.tile_n }})
         * ({{ call.local_k_capacity }} // {{ call.block_k }})
     )
 {% endmacro %}
