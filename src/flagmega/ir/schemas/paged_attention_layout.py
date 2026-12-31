@@ -73,8 +73,8 @@ def unpack_split_k_qkv_weight(
     return q_weight, kv_weight[:kv_size], kv_weight[kv_size:]
 
 
-def ordinary_paged_attention_supported(node, module):
-    """Whether the source attention can lower to ordinary split-KV."""
+def ordinary_paged_attention_supported(node, module, *, allow_singleton_ragged=False):
+    """Whether the source attention has an ordinary one-owner schedule."""
     if not ordinary_paged_attention_domain(node, module):
         return False
     query, state = (logical_type(module.node_map[value].type) for value in node.inputs[:2])
@@ -96,7 +96,7 @@ def ordinary_paged_attention_supported(node, module):
         cache = paged_attention_state_config_from_type(state)
     except IRSchemaError:
         return False
-    if cache.is_ragged:
+    if cache.is_ragged and not (allow_singleton_ragged and cache.is_singleton_ragged):
         return False
     lanes = query.dtype.lane_count if isinstance(query.dtype, VectorType) else 1
     return heads.fixed_value % cache.num_kv_heads == 0 and dim.fixed_value * lanes == cache.head_dim

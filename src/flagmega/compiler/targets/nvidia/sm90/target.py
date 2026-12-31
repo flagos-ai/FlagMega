@@ -94,3 +94,9 @@ class NvidiaSm90Target(ConfiguredTarget):
 
     def with_topology(self, topology: DeviceTopologyProfile | str) -> NvidiaSm90Target:
         return _reconfigure_topology_target(self, topology)
+
+    @property
+    def execution_domain_policy(self):
+        from flagmega.compiler.targets.nvidia.sm90.decode_policy import Sm90ExecutionDomainPolicy
+
+        return Sm90ExecutionDomainPolicy(self)

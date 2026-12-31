@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from flagmega.abi.package.package_plan import selected_task_recipe
 from flagmega.abi.package.package_plan import task_recipe as task_recipe
+from flagmega.abi.package.provider import layout_flag
 from flagmega.abi.programs.composition import independent_vector_core_tasks as ascend_sibling_tasks
 from flagmega.abi.programs.contracts import is_bounded_pdl_bucket
 from flagmega.errors import IRVerificationError
@@ -148,7 +149,10 @@ def plan_execution_programs(module, target, kernels):
     )
     programs = []
     functions, active = {}, set()
-    structured = ordinary or bool(isolated)
+    structured = ordinary or bool(isolated) or (
+        module.metadata.get("single_gpu_ordinary_decode") is True
+        and layout_flag(module.metadata, "bounded_programmatic_launch")
+    )
     stream_ctx = _build_stream_call_context(module, by_id, stream_entries) if has_concurrent_streams else None
 
     emit_group = _group_program_emitter(placement, isolated, target, module, programs, ProgramInvocation)
