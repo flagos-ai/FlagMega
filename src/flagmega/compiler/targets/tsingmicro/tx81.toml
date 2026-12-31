@@ -1,0 +1,52 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+target_name = "tsingmicro-tx81"
+vendor = "tsingmicro"
+arch = "tx81"
+execution_model = "simt"
+default_backend = "triton"
+supported_backends = ["triton"]
+reference_device = "TsingMicro TX81"
+sources = ["src/flagmega/compiler/targets/tsingmicro/capability.py"]
+features = []
+quant_encodings = []
+
+[compute]
+name = "tile"
+count = 16
+warp_or_lane_width = 16
+max_threads_per_block = 1024
+max_blocks_per_unit = 1
+max_warps_per_block = 64
+
+[[memory]]
+name = "ddr"
+capacity_bytes = 34359738368
+alignment_bytes = 64
+
+[[memory]]
+name = "spm"
+capacity_bytes = 3104768
+alignment_bytes = 16
+
+[calibration]
+launch_overhead_us = 2.0
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.5
+max_region_ops = 4
+max_live_intermediates = 4
+max_sram_fraction = 0.75
+
+[catalog]
+name = "tsingmicro-tx81/v1"
+inherit_portable = true
+include_ordinary_decode = true
+filter_by_capability = true
+filter_by_triton_template = true
+exclude_facts = ["host_tensor_descriptor"]
+exclude_transfer_pipeline = true
+cap_warps_to_hardware = true
+max_warps_fallback = 64

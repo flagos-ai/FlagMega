@@ -6,7 +6,12 @@
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-{% if call.vec_row_tile is defined %}
+{% if tile_grid_stride | default(false) %}
+    # A fixed tile-grid launch cannot assume one program per row: every program
+    # strides the row range, mirroring the ragged attention and KV-update kernels.
+    for _fm_row in tl.range(tl.program_id(0), {{ call.rows }}, tl.num_programs(0)):
+        _fm_row_active = {{ call.outer_active }}
+{% elif call.vec_row_tile is defined %}
     _fm_row = tl.program_id(0) * {{ call.vec_row_tile }} + tl.arange(0, {{ call.vec_row_tile }})
     _fm_row_active = (_fm_row < {{ call.rows }}) & ({{ call.vec_outer_active }})
     _fm_offsets = tl.arange(0, {{ call.tile }})

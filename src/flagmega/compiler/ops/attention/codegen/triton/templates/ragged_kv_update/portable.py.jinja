@@ -4,7 +4,12 @@
 {% if call.family == "ragged_kv_update" %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
+{% if tile_grid_stride | default(false) %}
+    for token in tl.range(tl.program_id(0), {{ call.tokens }}, tl.num_programs(0)):
+{% else %}
     token = tl.program_id(0)
+{% endif %}
+{% filter indent(4 if tile_grid_stride | default(false) else 0, true) %}
     slot = tl.load({{ call.slots }} + token)
     if (slot >= 0) & (slot < {{ call.blocks * call.block }}):
         page = slot // {{ call.block }}
@@ -23,6 +28,7 @@ def {{ call.symbol }}({{ call.signature }}):
             value = tl.load({{ call.chunk }} + ({{ call.value_offset }}), valid, other=0)
             tl.store({{ call.cache }} + base + {{ call.block * call.heads * call.width }} + column, value, valid)
 {% endif %}
+{% endfilter %}
 
 
 {% endif %}

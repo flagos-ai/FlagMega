@@ -18,6 +18,7 @@ from flagmega.runtime.hal.iluvatar.hal import IluvatarDeviceHal
 from flagmega.runtime.hal.listenai.hal import ListenAIDeviceHal
 from flagmega.runtime.hal.nvidia.hal import NvidiaDeviceHal
 from flagmega.runtime.hal.spacemit.hal import SpacemitDeviceHal
+from flagmega.runtime.hal.tsingmicro.hal import TsingmicroDeviceHal
 
 
 def builtin_device_hals() -> tuple[DeviceHal, ...]:
@@ -25,6 +26,7 @@ def builtin_device_hals() -> tuple[DeviceHal, ...]:
         NvidiaDeviceHal(), AmdDeviceHal(), AscendDeviceHal(),
         IluvatarDeviceHal(), ListenAIDeviceHal(), CpuDeviceHal(),
         SpacemitDeviceHal(), EnflameDeviceHal(), HexagonDeviceHal(),
+        TsingmicroDeviceHal(),
     )
 
 

@@ -114,7 +114,8 @@ def plan_call_graph_package(
             )
         owner_count = prod(grid_hierarchy, start=1)
     else:
-        owner_count = 1
+        # A single-program persistent entry may run one program per physical tile.
+        owner_count = int(getattr(capability, "tile_count", 1) or 1)
     num_warps = launch.get("num_warps")
     if isinstance(num_warps, bool) or not isinstance(num_warps, int) or num_warps <= 0:
         raise IRVerificationError(

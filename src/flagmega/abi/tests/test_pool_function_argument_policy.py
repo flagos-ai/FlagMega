@@ -153,7 +153,7 @@ def test_every_shipped_platform_resolves_without_a_metadata_key():
         for name in target_names()
     }
     per_buffer = {platform for platform, value in resolved.items() if value is False}
-    assert per_buffer == {"ascend", "listenai"}, resolved
+    assert per_buffer == {'ascend', 'listenai', 'tsingmicro'}, resolved
 
 
 def test_non_default_platforms_declare_the_constant():

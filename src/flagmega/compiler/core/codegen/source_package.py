@@ -311,6 +311,9 @@ def project_source_package(
         "supports_device_barrier": bool(
             module.metadata.get("target_capability", {}).get("supports_device_barrier", True)
         ),
+        "tile_grid_stride": bool(
+            module.metadata.get("target_capability", {}).get("tile_grid_stride", False)
+        ),
         "target_architecture": architecture,
         "distributed_entry": cooperative,
         "distributed_device_dptr": needs_device_dptr,

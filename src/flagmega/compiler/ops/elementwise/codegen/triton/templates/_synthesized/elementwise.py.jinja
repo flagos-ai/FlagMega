@@ -19,30 +19,26 @@ def _flagmega_elementwise_packed_offsets(schedule_offsets, schedule_size: tl.con
 {% endif %}
 @triton.jit
 def _flagmega_elementwise_{{ elementwise_variant }}({{ inputs }}, destination, size: tl.constexpr, block: tl.constexpr{{ extra_parameters }}):
-{% if elementwise_variant == "add" %}
     program_count = tl.num_programs(0)
     for start in tl.range(tl.program_id(0) * {{ physical_block }}, size, program_count * {{ physical_block }}):
         schedule_offsets = start + tl.arange(0, {{ physical_block }})
         offsets, mask = _flagmega_elementwise_packed_offsets(schedule_offsets, size)
+{% if elementwise_variant == "add" %}
         tl.store(destination + offsets, tl.load(lhs + offsets, mask=mask) + tl.load(rhs + offsets, mask=mask), mask=mask)
-{% else %}
-    schedule_offsets = tl.program_id(0) * {{ physical_block }} + tl.arange(0, {{ physical_block }})
-    offsets, mask = _flagmega_elementwise_packed_offsets(schedule_offsets, size)
-{% if elementwise_variant == "mul" %}
-    tl.store(destination + offsets, tl.load(lhs + offsets, mask=mask) * tl.load(rhs + offsets, mask=mask), mask=mask)
+{% elif elementwise_variant == "mul" %}
+        tl.store(destination + offsets, tl.load(lhs + offsets, mask=mask) * tl.load(rhs + offsets, mask=mask), mask=mask)
 {% elif elementwise_variant == "div" %}
-    left = tl.load(lhs + offsets, mask=mask).to(tl.float32)
-    right = tl.load(rhs + offsets, mask=mask, other=1.0).to(tl.float32)
-    tl.store(destination + offsets, {% if not (triton_use_div_rn | default(true)) %}left.to(tl.float32) / right.to(tl.float32){% else %}tl.div_rn(left, right){% endif %}, mask=mask)
+        left = tl.load(lhs + offsets, mask=mask).to(tl.float32)
+        right = tl.load(rhs + offsets, mask=mask, other=1.0).to(tl.float32)
+        tl.store(destination + offsets, {% if not (triton_use_div_rn | default(true)) %}left.to(tl.float32) / right.to(tl.float32){% else %}tl.div_rn(left, right){% endif %}, mask=mask)
 {% elif elementwise_variant == "cast" %}
-    tl.store(destination + offsets, tl.load(source + offsets, mask=mask).to(output_type), mask=mask)
+        tl.store(destination + offsets, tl.load(source + offsets, mask=mask).to(output_type), mask=mask)
 {% else %}
-    value = tl.load(source + offsets, mask=mask).to(tl.float32)
+        value = tl.load(source + offsets, mask=mask).to(tl.float32)
 {% for line in arithmetic[:-1] %}
-    {{ line }}
+        {{ line }}
 {% endfor %}
-    tl.store(destination + offsets, {{ arithmetic[-1] }}, mask=mask)
-{% endif %}
+        tl.store(destination + offsets, {{ arithmetic[-1] }}, mask=mask)
 {% endif %}
 {% if render_calls is defined %}
 {% import "entrypoints/_common.py.jinja" as entry with context %}
@@ -51,7 +47,9 @@ def _flagmega_elementwise_{{ elementwise_variant }}({{ inputs }}, destination, s
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-{% if call.flat_elementwise_tiles | default(false) %}
+{% if tile_grid_stride | default(false) %}
+    for local_start in tl.range(tl.program_id(0) * {{ call.tile }}, {{ call.active_elements | default(call.local_capacity) }}, tl.num_programs(0) * {{ call.tile }}):
+{% elif call.flat_elementwise_tiles | default(false) %}
     local_start = tl.program_id(0) * {{ call.tile }}
 {% elif call.task_partition is defined and tasks_per_owner | default(1) > 1 %}
     for local_start in tl.range(_flagmega_task_index * {{ call.tile }}, {{ call.active_elements | default(call.local_capacity) }}, {{ tasks_per_owner * call.tile }}):
@@ -66,7 +64,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% else %}
     for local_start in tl.range(0, {{ call.active_elements | default(call.local_capacity) }}, {{ call.tile }}):
 {% endif %}
-{% filter indent(4 if call.flat_elementwise_tiles | default(false) else 8, true) %}
+{% filter indent(8 if tile_grid_stride | default(false) else (4 if call.flat_elementwise_tiles | default(false) else 8), true) %}
 local_offsets = local_start + tl.arange(0, {{ call.tile }})
 local_mask = (local_offsets < {{ call.local_capacity }}){{ entry.and_mask(call.active) }}
 {% if call.lhs_scalar_type | default(none) %}
