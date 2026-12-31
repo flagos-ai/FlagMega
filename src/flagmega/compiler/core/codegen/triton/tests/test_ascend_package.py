@@ -120,6 +120,7 @@ def _run_ascend_package(tmp_path, graph, inputs, expected, *, placement=None):
 
 
 @pytest.mark.gpu
+@pytest.mark.ascend
 @pytest.mark.parametrize(("encoding", "precision"), [
     ("IQ4_XS", "ggml_q8_1_fp32"),
     ("Q5_K", "ggml_q8_1_ds4"),
@@ -132,6 +133,7 @@ def test_ascend_native_quantized_projection(tmp_path, encoding, precision):
 
 
 @pytest.mark.gpu
+@pytest.mark.ascend
 def test_ascend_native_q6_k_projection(tmp_path):
     import torch
 
@@ -151,6 +153,7 @@ def test_ascend_native_q6_k_projection(tmp_path):
 
 
 @pytest.mark.gpu
+@pytest.mark.ascend
 @pytest.mark.parametrize("operator", ["embedding", "projection"])
 def test_ascend_iq4_nl(tmp_path, operator):
     import numpy as np
@@ -188,6 +191,7 @@ def test_ascend_iq4_nl(tmp_path, operator):
 
 
 @pytest.mark.gpu
+@pytest.mark.ascend
 def test_ascend_routing_matches_reference(tmp_path):
     import torch
 
@@ -200,6 +204,7 @@ def test_ascend_routing_matches_reference(tmp_path):
 
 
 @pytest.mark.gpu
+@pytest.mark.ascend
 @pytest.mark.parametrize(("head_dim", "width", "rounding"), [(32, 7, "normalized"), (48, 7, "normalized"), (256, 7, "normalized"),
                                                                (256, 2051, "normalized"), (32, 131, "online_bf16")])
 def test_ascend_dsa_attention_matches_reference(tmp_path, head_dim, width, rounding):
@@ -241,6 +246,7 @@ def test_ascend_dsa_attention_matches_reference(tmp_path, head_dim, width, round
 
 
 @pytest.mark.gpu
+@pytest.mark.ascend
 def test_ascend_qsa_ranking_matches_reference(tmp_path):
     import torch
 
@@ -275,6 +281,7 @@ def test_ascend_qsa_ranking_matches_reference(tmp_path):
 
 
 @pytest.mark.gpu
+@pytest.mark.ascend
 @pytest.mark.parametrize("has_nan", [False, True])
 def test_ascend_greedy_sample_matches_reference(tmp_path, has_nan):
     import torch
@@ -295,6 +302,7 @@ def test_ascend_greedy_sample_matches_reference(tmp_path, has_nan):
 
 
 @pytest.mark.gpu
+@pytest.mark.ascend
 @pytest.mark.parametrize("encoding", ["Q4_0", "Q8_0"])
 def test_ascend_small_block_projection_masks_row_and_block_tails(tmp_path, encoding):
     import torch

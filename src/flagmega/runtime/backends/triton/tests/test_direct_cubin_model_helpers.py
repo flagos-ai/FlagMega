@@ -17,6 +17,7 @@ from flagmega.runtime.hal.nvidia.direct_cubin import (
 )
 
 from flagmega.runtime.backends.triton.tests.test_direct_cubin import _BlockTritonImports, _FakeCudaLib, _FakeTensor, _write_direct_bundle
+from flagmega.runtime.backends.triton.tests.test_direct_cubin import nvidia_driver_environment as nvidia_driver_environment
 
 
 def test_direct_cubin_preserves_stage_grid_and_packed_activation(tmp_path):

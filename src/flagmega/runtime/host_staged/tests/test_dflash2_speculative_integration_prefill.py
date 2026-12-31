@@ -209,6 +209,7 @@ def test_verify_staging_alternates_host_slots_with_one_device_address(monkeypatc
     assert [slot for kind, slot in events if kind == "record"] == [0, 1]
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_verify_staging_uploads_packed_tables_together(monkeypatch):
     from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120 import q8_dequant
     from flagmega.runtime.host_staged.decode_entry import HostStagedDecodeEntry

@@ -3,13 +3,12 @@
 """Differential GPU tests with known packed GGML blocks, including masked rows."""
 
 import importlib.util
-from pathlib import Path
 
 import numpy as np
 import pytest
-from jinja2 import Environment, FileSystemLoader
 
-from flagmega.compiler.core.codegen import triton as triton_codegen
+from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.traits.quant_dequant import quant_dequant_trait
 
 torch = pytest.importorskip("torch")
 pytestmark = [pytest.mark.gpu, pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")]
@@ -46,60 +45,51 @@ def _packed_fixture(encoding, rows=5, k=512):
 
 @pytest.fixture
 def kernels(tmp_path):
-    root = Path(triton_codegen.__file__).resolve().parent
-    env = Environment(loader=FileSystemLoader(root))
-    source = "import triton\nimport triton.language as tl\n"
-    for template in ("quantized/block_fp8/simt", "quantized/matmul_glu/simt", "embedding/embedding/decode", "recurrent/gdn_recurrent/_helpers"):
-        source += env.get_template(f"kernels/{template}.py.jinja").render(tn=8, mesh_size=1) + "\n"
-    source += '''
+    registry = TritonTemplateRegistry()
+    source = """import triton
+import triton.language as tl
+from flagmega.compiler.ops.embedding.codegen.triton.kernels.portable.dequant import iq4_xs_embedding, q4_k_embedding
+
 @triton.jit
 def test_embedding(weight, output, K: tl.constexpr, ENCODING: tl.constexpr):
     feature = tl.arange(0, 1024)
     mask = feature < K
     if ENCODING == "IQ4_XS":
-        value = _flagmega_iq4_xs_embedding(weight, 3, feature, mask, K)
+        value = iq4_xs_embedding(weight, 3, feature, mask, K)
     else:
-        value = _flagmega_q4_k_embedding(weight, 3, feature, mask, K)
+        value = q4_k_embedding(weight, 3, feature, mask, K)
     tl.store(output + feature, value, mask=mask)
-
-@triton.jit
-def test_projection(source, weight, output, N: tl.constexpr, K: tl.constexpr,
-                    ENCODING: tl.constexpr, FAMILY: tl.constexpr, UNIFORM: tl.constexpr):
-    row = tl.arange(0, 8)
-    mask = row < N
-    if ENCODING == "IQ4_XS":
-        block_bytes: tl.constexpr = 136
-    else:
-        block_bytes: tl.constexpr = 144
-    offsets = row * (K // 256) * block_bytes
-    if FAMILY == "linear":
-        if ENCODING == "IQ4_XS":
-            _flagmega_iq4_xs_linear_local_tile(source, weight, output, offsets, row, mask, K)
-        else:
-            _flagmega_q4_k_linear_local_tile(source, weight, output, offsets, row, mask, K)
-    elif FAMILY == "glu":
-        if ENCODING == "IQ4_XS":
-            result = _flagmega_iq4_xs_dot(source, weight, offsets, mask, K)
-        else:
-            result = _flagmega_q4_k_dot(source, weight, offsets, mask, K)
-        tl.store(output + row, result.to(tl.bfloat16), mask=mask)
-    else:
-        if UNIFORM:
-            row = tl.full((8,), 3, tl.int32)
-        result = _flagmega_dense_rows(source, weight, row, mask, K, 128, UNIFORM, ENCODING)
-        tl.store(output + tl.arange(0, 8), result.to(tl.bfloat16), mask=mask)
-
-@triton.jit
-def test_recurrent(qkv, state, core, TILED: tl.constexpr):
-    offsets = tl.arange(0, 32)
-    beta = tl.full((), 0.5, tl.float32)
-    decay = tl.full((), 0.9, tl.float32)
-    _flagmega_gdn_recurrent_local_core_tile(
-        qkv, beta, decay, state, core, offsets, offsets, offsets < 24,
-        6, 2, 4, 4, 3, 4, False, 1e-12, False, False,
-        TILED_VALUE_HEADS=TILED,
-    )
-'''
+"""
+    for encoding in ("iq4_xs", "q4_k"):
+        trait = quant_dequant_trait(encoding)
+        imports = "\n".join((*trait.imports, trait.definition()))
+        for uniform in (False, True):
+            rows = "(_fm_col[:, None] * 0 + 3)" if uniform else "_fm_col[:, None]"
+            projection = {
+                "family": "quantized_matmul", "variant": "portable", "symbol": f"project_{encoding}_{int(uniform)}",
+                "signature": "X, W, Y", "tokens": 1, "width": 5, "k": 512, "tiles": 1,
+                "tile": 8, "tile_k": 128, "step_k": 128, "source": "X + _fm_k", "output": "Y + _fm_col",
+                "quant_helper": imports if not uniform else "", "mode": "none", "uses_fp16_operands": False,
+                "weight_load": trait.load("W", rows, "_fm_k[None, :]", "_fm_live", 512),
+            }
+            source += registry.render("kernels/matmul/quantized_matmul/portable.py.jinja", {
+                "render_calls": [projection],
+            })
+    for tiled in (False, True):
+        recurrence = {
+            "family": "gated_delta_net", "variant": "portable", "symbol": f"recurrent_{int(tiled)}",
+            "signature": "QKV, Z, B, A, Log, Bias, Gain, State, Out", "tiled": tiled, "ragged": False,
+            "qkv": "QKV", "z": "Z", "b_weight": "B", "a_weight": "A", "a_log": "Log", "dt_bias": "Bias",
+            "norm_weight": "Gain", "state": "State", "state_out": "State", "output": "Out",
+            "tokens": 1, "heads": 6, "key_heads": 2, "dk": 4, "dv": 4, "tile_k": 4, "tile_v": 4,
+            "v_chunks": 1, "qkv_stride": 40, "qkv_dtype": "tl.bfloat16", "gate_dtype": "tl.float32",
+            "output_dtype": "tl.float32", "kda": False, "deferred": False, "in_place_state": True,
+            "round_qk": False, "round_beta": False, "round_core": False, "add_epsilon": False,
+            "qk_epsilon": 1e-12, "epsilon": 1e-6, "sigmoid_gate": True,
+        }
+        source += registry.render("kernels/recurrent/gated_delta_net/portable.py.jinja", {
+            "render_calls": [recurrence], "distributed_entry": False,
+        })
     path = tmp_path / "native_quant_kernels.py"
     path.write_text(source)
     spec = importlib.util.spec_from_file_location("native_quant_kernels", path)
@@ -119,13 +109,14 @@ def test_native_quantized_embedding(kernels, encoding):
 
 
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q4_K"])
-@pytest.mark.parametrize("family,uniform", [("linear", False), ("glu", False), ("gdn", False), ("gdn", True)])
-def test_native_quantized_projection(kernels, encoding, family, uniform):
+@pytest.mark.parametrize("uniform", [False, True])
+def test_native_quantized_projection(kernels, encoding, uniform):
     packed, expected = _packed_fixture(encoding)
     torch.manual_seed(42)
     value = torch.randn(512, dtype=torch.bfloat16, device="cuda")
     output = torch.full((8, ), 123, dtype=torch.bfloat16, device="cuda")
-    kernels.test_projection[(1, )](value, torch.from_numpy(packed).cuda(), output, 5, 512, encoding, family, uniform)
+    project = getattr(kernels, f"project_{encoding.lower()}_{int(uniform)}")
+    project[(1, )](value, torch.from_numpy(packed).cuda(), output)
     reference = torch.from_numpy(expected).cuda() @ value.float()
     if uniform:
         reference = reference[3].expand(5)
@@ -140,7 +131,15 @@ def test_recurrent_preserves_gguf_value_head_order(kernels, tiled):
     state = torch.randn((6, 4, 4), dtype=torch.float32, device="cuda")
     old_state = state.clone()
     core = torch.full((32, ), 123, dtype=torch.float32, device="cuda")
-    kernels.test_recurrent[(1, )](qkv, state, core, tiled)
+    device = qkv.device
+    z = torch.zeros(24, device=device)
+    beta = torch.zeros(6, device=device)
+    a = torch.zeros_like(beta)
+    decay = torch.full_like(beta, np.log(-np.log(0.9) / np.log(2)))
+    bias = torch.zeros_like(beta)
+    gain = torch.ones(4, device=device)
+    recurrent = getattr(kernels, f"recurrent_{int(tiled)}")
+    recurrent[(6, )](qkv, z, beta, a, decay, bias, gain, state, core)
     mapping = torch.arange(6, device="cuda")
     mapping = mapping % 2 if tiled else mapping // 3
     query = torch.nn.functional.normalize(qkv[:8].float().reshape(2, 4), dim=-1)[mapping] / 2
@@ -148,7 +147,8 @@ def test_recurrent_preserves_gguf_value_head_order(kernels, tiled):
     value = qkv[16:].float().reshape(6, 4)
     recalled = torch.sum(old_state * 0.9 * key[:, None, :], dim=-1)
     updated = old_state * 0.9 + ((value - recalled) * 0.5)[:, :, None] * key[:, None, :]
-    expected = torch.sum(updated * query[:, None, :], dim=-1)
+    readout = torch.sum(updated * query[:, None, :], dim=-1)
+    expected = readout * (readout.square().mean(-1, keepdim=True) + 1e-6).rsqrt() * 0.5
     torch.testing.assert_close(state, updated, rtol=1e-5, atol=1e-5)
     torch.testing.assert_close(core[:24], expected.flatten(), rtol=1e-5, atol=1e-5)
     assert torch.all(core[24:] == 123)
@@ -160,7 +160,8 @@ def test_native_quantized_output_head_preserves_float32(kernels, encoding):
     torch.manual_seed(42)
     value = torch.randn(512, dtype=torch.bfloat16, device='cuda')
     output = torch.full((8, ), 123, dtype=torch.float32, device='cuda')
-    kernels.test_projection[(1, )](value, torch.from_numpy(packed).cuda(), output, 5, 512, encoding, 'linear', False)
+    project = getattr(kernels, f"project_{encoding.lower()}_0")
+    project[(1, )](value, torch.from_numpy(packed).cuda(), output)
     reference = torch.from_numpy(expected).cuda() @ value.float()
     torch.testing.assert_close(output[:5], reference[:5], rtol=1e-5, atol=1e-5)
     assert torch.all(output[5:] == 123)

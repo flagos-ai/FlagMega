@@ -500,6 +500,7 @@ def _pack_nvfp4_experts(num_experts: int, width: int, k: int, seed: int = 41):
 @pytest.mark.gpu
 @pytest.mark.parametrize("variant", ["nvfp4_mma", "nvfp4_gemv"])
 @pytest.mark.parametrize("source_is_3d", [False, True])
+@pytest.mark.nvidia
 def test_gpu_grouped_matmul_nvfp4_variants(tmp_path, variant, source_is_3d):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
@@ -808,6 +809,7 @@ def test_gpu_sm120_flash_quantized_int8_sparse_non_ragged(tmp_path):
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_gpu_gdn_transactional_verify_matches_reference(tmp_path):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
@@ -1206,6 +1208,7 @@ def test_symbolic_hyper_inject_grouped_norm_and_scale_chains_fuse_cleanly():
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_symbolic_fused_hyper_inject_and_reduce_scale_cast_gpu_parity(tmp_path):
     from types import SimpleNamespace
 
@@ -1324,7 +1327,7 @@ def test_gpu_clock_bank_resolve_and_stage_promotion(tmp_path):
         "variant": "portable",
         "quant_helper": (
             "from flagmega.compiler.ops.moe.codegen.triton.kernels.portable.bank_clock_cache "
-            "import stage_bank_slot as _stage_bank_slot"
+            "import stage_bank_flat as _stage_bank_flat"
         ),
         "has_resident_target": True,
         "stage_all_tokens": True,
@@ -1334,8 +1337,12 @@ def test_gpu_clock_bank_resolve_and_stage_promotion(tmp_path):
         "resident_base": "res_ptr",
         "stage_base": "stage_ptr",
         "tokens": "dim_tokens",
-        "miss_entry_tok": f"miss_ptr + _fm_token * {routes} + _fm_route",
-        "slot_entry_tok": f"slots_ptr + _fm_token * {routes} + _fm_route",
+        "miss_ptr": "miss_ptr",
+        "slots_ptr": "slots_ptr",
+        "miss_tok_stride": routes,
+        "miss_route_stride": 1,
+        "slot_tok_stride": routes,
+        "slot_route_stride": 1,
         "routes": routes,
         "slot_bytes": slot_bytes,
         "stage_chunks": 8,
@@ -1358,13 +1365,15 @@ def test_gpu_clock_bank_resolve_and_stage_promotion(tmp_path):
     mod_res._test_clock_resolve[(1,)](offsets_d, indices1, desc_d, resolved1, miss1, 2, num_warps=4)
     mod_stg._test_clock_stage[(routes * 8,)](cold_d, miss1, resolved1, res_d, stage_d, 2, num_warps=4)
 
-    # All resolved offsets must be resident (>= 0), and experts 130, 131, 132 copied into res_d!
+    # A promoted resident offset has bit 62 set until staging completes.
     assert (resolved1 >= 0).all()
     assert int(resolved1[0, 1].item()) == int(resolved1[1, 0].item())  # deduped same-batch hit
     assert int(miss1[1, 0].item()) == -1  # tok 1 saw promoted expert 130 as hit
     assert int(miss1[1, 1].item()) == -1  # tok 1 saw promoted expert 131 as hit
     for tok, rt, exp in ((0, 1, 130), (0, 2, 131), (1, 2, 132)):
-        slot_off = int(resolved1[tok, rt].item())
+        slot = int(resolved1[tok, rt].item())
+        assert slot & (1 << 62)
+        slot_off = slot & ((1 << 62) - 1)
         cold_off = (exp - 128) * slot_bytes
         assert torch.equal(res_d[slot_off : slot_off + slot_bytes], cold_d[cold_off : cold_off + slot_bytes])
 
@@ -1420,6 +1429,7 @@ def test_v12_schedule_rules_select_batch_invariant_gemv_mma_and_grouped_nvfp4():
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_gpu_v12_batch_invariant_dense_q6k_q8_and_grouped_nvfp4_zero_spill_parity(tmp_path):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():

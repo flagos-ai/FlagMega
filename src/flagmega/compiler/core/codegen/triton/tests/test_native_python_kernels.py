@@ -422,6 +422,7 @@ def test_kernel_bundler_hardening_and_verifier_integration() -> None:
         _verify_runtime_imports(ast.parse(tampered))
 
 
+@pytest.mark.nvidia
 def test_triton_offline_lowering_of_migrated_wrappers_and_edge_cases() -> None:
     triton = pytest.importorskip("triton")
     from triton.backends.compiler import GPUTarget

@@ -200,6 +200,7 @@ def test_verify_widths_capture_into_one_pool(monkeypatch):
         yield
 
     monkeypatch.delenv("FLAGMEGA_DISABLE_CUDA_GRAPH", raising=False)
+    monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(torch.cuda, "Event", Mock())
     monkeypatch.setattr(torch.cuda, "Stream", Mock())
     monkeypatch.setattr(torch.cuda, "CUDAGraph", Mock())

@@ -118,7 +118,9 @@ def test_cache_graph_copies_duplicates_and_evicts_only_unselected_slots(
 ):
     import torch
     import triton
-    from flagmega.runtime.backends.triton.kernels.portable.routed_experts import gather_mapped_experts, plan_expert_cache
+    from flagmega.compiler.ops.moe.codegen.triton.kernels.portable.expert_cache_plan import (
+        gather_mapped_experts, plan_expert_cache,
+    )
 
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0):
         pytest.skip("requires NVIDIA SM120")
@@ -170,7 +172,7 @@ def test_cache_graph_copies_duplicates_and_evicts_only_unselected_slots(
 @pytest.mark.gpu
 def test_expanded_clock_preserves_referenced_slots_above_127():
     import torch
-    from flagmega.runtime.backends.triton.kernels.portable.routed_experts import plan_expert_cache
+    from flagmega.compiler.ops.moe.codegen.triton.kernels.portable.expert_cache_plan import plan_expert_cache
 
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0):
         pytest.skip("requires NVIDIA SM120")
@@ -193,7 +195,7 @@ def test_expanded_clock_preserves_referenced_slots_above_127():
 @pytest.mark.gpu
 def test_pinned_cache_planner_matches_clock_with_empty_ring():
     import torch
-    from flagmega.runtime.backends.triton.kernels.portable.routed_experts import plan_expert_cache
+    from flagmega.compiler.ops.moe.codegen.triton.kernels.portable.expert_cache_plan import plan_expert_cache
 
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0):
         pytest.skip("requires NVIDIA SM120")
@@ -215,7 +217,7 @@ def test_pinned_cache_planner_matches_clock_with_empty_ring():
 @pytest.mark.gpu
 def test_ranked_clock_preserves_referenced_and_pinned_experts():
     import torch
-    from flagmega.runtime.backends.triton.kernels.portable.routed_experts import plan_expert_cache
+    from flagmega.compiler.ops.moe.codegen.triton.kernels.portable.expert_cache_plan import plan_expert_cache
 
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0):
         pytest.skip("requires NVIDIA SM120")
