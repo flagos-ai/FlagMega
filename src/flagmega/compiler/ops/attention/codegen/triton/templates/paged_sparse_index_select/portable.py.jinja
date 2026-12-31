@@ -28,9 +28,8 @@ def {{ call.symbol }}({{ call.signature }}):
     if own * {{ call.pool }} <= {{ call.budget }}:
         tl.store(indices + lanes, tl.where(lanes < prefix, lanes, -1), lanes < {{ call.budget + call.pool - 1 }})
     else:
-        tl.store(indices + lanes, tl.where(lanes - {{ call.budget }} < tail,
-                                         own * {{ call.pool }} + lanes - {{ call.budget }}, -1),
-                 (lanes >= {{ call.budget }}) & (lanes < {{ call.budget + call.pool - 1 }}))
+        tl.store(indices + {{ call.budget }} + lanes, tl.where(lanes < tail, own * {{ call.pool }} + lanes, -1),
+                 lanes < {{ call.pool - 1 }})
         row_first = token // {{ call.query_block }} * {{ call.query_block }}
         row_limit = tl.minimum(row_first + {{ call.query_block }}, {{ call.tokens }})
         groups = (base + row_limit) // {{ call.pool }}
@@ -110,12 +109,12 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endif %}
         ranks = tl.arange(0, {{ call.k_pad }})
         best_groups = (0x7FFFFFFF - (top_keys & 0x7FFFFFFF)).to(tl.int32)
-        valid_rank = (ranks < {{ call.k_groups }}) & (top_keys != 0)
+        valid_group = (best_groups < own) & (top_keys != 0)
         for offset in tl.static_range({{ call.pool }}):
             tl.store(
                 indices + ranks * {{ call.pool }} + offset,
-                tl.where(best_groups < own, best_groups * {{ call.pool }} + offset, -1),
-                mask=valid_rank,
+                tl.where(valid_group, best_groups * {{ call.pool }} + offset, -1),
+                mask=ranks < {{ call.k_groups }},
             )
 
 {% endfor %}
