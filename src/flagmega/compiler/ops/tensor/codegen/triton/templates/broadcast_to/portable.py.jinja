@@ -6,7 +6,9 @@
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-{% if call.flat_tensor_tiles | default(false) %}
+{% if tile_grid_stride | default(false) %}
+    for _fm_start in tl.range(tl.program_id(0) * {{ call.tile }}, {{ call.active_elements | default(call.capacity) }}, tl.num_programs(0) * {{ call.tile }}):
+{% elif call.flat_tensor_tiles | default(false) %}
     _fm_start = tl.program_id(0) * {{ call.tile }}
 {% elif call.tile_task | default(false) %}
     for _fm_start in tl.range(tl.program_id(0) * {{ call.tile }}, (tl.program_id(0) + 1) * {{ call.tile }}, {{ call.tile }}):
@@ -15,7 +17,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% else %}
     for _fm_start in tl.range(0, {{ call.active_elements | default(call.capacity) }}, {{ call.tile }}):
 {% endif %}
-{% filter indent(4 if call.flat_tensor_tiles | default(false) else 8, true) %}
+{% filter indent(4 if (call.flat_tensor_tiles | default(false)) and not (tile_grid_stride | default(false)) else 8, true) %}
 _fm_offsets = _fm_start + tl.arange(0, {{ call.tile }})
 _fm_mask = (_fm_offsets < {{ call.capacity }}){{ entry.and_mask(call.active) }}
 {% if call.scalar_value is not none %}

@@ -19,7 +19,6 @@
             value = tl.load({{ call.chunk }} + ({{ call.value_offset }}), valid, other=0)
             tl.store({{ call.cache }} + base + {{ call.block * call.heads * call.width }} + column, value, valid)
 {% endif %}
-
 {% endmacro %}
 {% for call in render_calls | default([]) %}
 {% if call.family == "ragged_kv_update" %}
@@ -28,6 +27,9 @@ def {{ call.symbol }}({{ call.signature }}):
 {% if call.cooperative_single_token | default(false) %}
     if (tl.program_id(0) == 0) & (tl.program_id(1) == 0) & (tl.program_id(2) == 0):
         token = 0
+{{ update(call) | indent(4, true) }}
+{% elif tile_grid_stride | default(false) %}
+    for token in tl.range(tl.program_id(0), {{ call.tokens }}, tl.num_programs(0)):
 {{ update(call) | indent(4, true) }}
 {% else %}
     token = tl.program_id(0)

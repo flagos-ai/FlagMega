@@ -32,6 +32,10 @@ class TritonCodegenBackend:
     def supports_expert_bank(self, target):
         return target == "nvidia-sm120"
 
+    def supports_source_layout(self, target):
+        # TX81 packs the readonly image; source-composed gathers are much slower.
+        return not target.startswith("tsingmicro-")
+
     def plan_package(self, module, target, kernels):
         return target.plan_execution_programs(module, kernels)
 

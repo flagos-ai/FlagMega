@@ -61,6 +61,7 @@ def rotary_positions_call(raw):
         "positions": _pointer(positions),
         "cos": _pointer(_output(raw, "result_0")),
         "sin": _pointer(_output(raw, "result_1")),
+        "rows": _axis(positions),
         "width": width, "tile": _next_power_of_two(width),
         "theta": repr(attrs["theta"]),
         "log2_theta": repr(log2(float(attrs["theta"]))),
@@ -97,6 +98,7 @@ def ragged_kv_update_call(raw):
     return {
         **result, "chunk": _pointer(slots), "tile": min(256, _next_power_of_two(width * heads)),
         "cooperative_single_token": raw.get("parameters", {}).get("cooperative_single_token", False),
+        "tokens": _axis(slots),
         "key": pair or attrs["cache_kind"] == "key", "value": pair or attrs["cache_kind"] == "value",
         "key_offset": _attention_offset(raw, slots, "token", "head", "dim"),
         "value_offset": _attention_offset(

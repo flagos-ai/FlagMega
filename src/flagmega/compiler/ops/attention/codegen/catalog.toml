@@ -127,7 +127,7 @@ alias = "_rotary_positions_kernel"
 family = "rotary_positions"
 variant = "portable"
 use_kernel_decorator = true
-operands = ["positions", "cos", "sin"]
+operands = ["positions", "cos", "sin", "rows"]
 optional_operands = { table = "cos" }
 kwargs = { WIDTH = "width", TILE = "tile", THETA = "theta", SCALE = "scale", ACCURATE = "accurate", HAS_TABLE = "has_table?False", POSITIONS_IN_TABLE = "positions_in_table?0", FREQUENCIES = "frequencies_tuple?()" }
 

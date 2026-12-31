@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from flagmega.compiler.targets import target_names
 from flagmega.query import (
     build_codebase_graph,
     query_deps,
@@ -76,7 +77,7 @@ def test_target_platform_resolution(graph, name, architecture):
 
 def test_query_schedule_filters_builtin_and_external_rules(tmp_path, monkeypatch):
     all_rules = query_schedule(ROOT)
-    assert len(all_rules["profiles"]) == 16
+    assert len(all_rules["profiles"]) == len(target_names())
     assert len(all_rules["rules"]) >= 30
 
     nvfp4 = query_schedule(ROOT, target="nvidia-sm120", op_kind="matmul", variant="nvfp4_gemv")
@@ -104,7 +105,7 @@ def test_query_schedule_filters_builtin_and_external_rules(tmp_path, monkeypatch
 
 def test_query_fusion_filters_builtin_and_external_rules(tmp_path, monkeypatch):
     all_fusion = query_fusion(ROOT)
-    assert len(all_fusion["profiles"]) == 16
+    assert len(all_fusion["profiles"]) == len(target_names())
     assert all(profile["fusion"] for profile in all_fusion["profiles"])
 
     gfx = query_fusion(ROOT, target="amd-gfx1151", action="forbid")
