@@ -1,24 +1,32 @@
 # flagmega-kernel: paged_sparse_index_select/portable platform=generic
 {% if not (triton_supports_int64_sort | default(true)) and render_calls | selectattr("family", "equalto", "paged_sparse_index_select") | list %}
 @triton.jit
-def _flagmega_sparse_sort_keys(keys, levels: tl.constexpr, descending: tl.constexpr):
-    lanes = tl.arange(0, 1 << levels)
-    # Keep the exchange in rank-one 32-bit tensors for backends without i64 sort.
-    scores = (keys >> 32).to(tl.int32)
-    groups = (keys & 0x7FFFFFFF).to(tl.int32)
-    for level in tl.static_range(1, levels + 1):
-        for sublevel in tl.static_range(level - 1, -1, -1):
-            partners = lanes ^ (1 << sublevel)
-            other_scores = tl.gather(scores, partners, 0)
-            other_groups = tl.gather(groups, partners, 0)
-            ascending = ((lanes & (1 << level)) == 0) != descending
-            low_half = (lanes & (1 << sublevel)) == 0
-            take_low = ascending == low_half
-            smaller = (scores < other_scores) | ((scores == other_scores) & (groups < other_groups))
-            keep = smaller == take_low
-            scores = tl.where(keep, scores, other_scores)
-            groups = tl.where(keep, groups, other_groups)
-    return (scores.to(tl.int64) << 32) | groups.to(tl.int64)
+def _flagmega_sparse_merge_topk(previous, candidates, size: tl.constexpr, count: tl.constexpr):
+    lanes = tl.arange(0, size)
+    previous_scores = (previous >> 32).to(tl.int32)
+    candidate_scores = (candidates >> 32).to(tl.int32)
+    previous_groups = (previous & 0x7FFFFFFF).to(tl.int32)
+    candidate_groups = (candidates & 0x7FFFFFFF).to(tl.int32)
+    results = tl.zeros((size,), tl.int64)
+    for rank in tl.range(count):
+        # Packed scores reserve zero for padding. The larger inverted group
+        # index wins a score tie, preserving the lower original group index.
+        score = tl.maximum(tl.max(previous_scores, 0), tl.max(candidate_scores, 0))
+        previous_ties = previous_scores == score
+        candidate_ties = candidate_scores == score
+        group = tl.maximum(
+            tl.max(tl.where(previous_ties, previous_groups, 0), 0),
+            tl.max(tl.where(candidate_ties, candidate_groups, 0), 0),
+        )
+        key = (score.to(tl.int64) << 32) | group.to(tl.int64)
+        results = tl.where(lanes == rank, key, results)
+        previous_winner = previous_ties & (previous_groups == group)
+        candidate_winner = candidate_ties & (candidate_groups == group)
+        previous_scores = tl.where(previous_winner, 0, previous_scores)
+        candidate_scores = tl.where(candidate_winner, 0, candidate_scores)
+        previous_groups = tl.where(previous_winner, 0, previous_groups)
+        candidate_groups = tl.where(candidate_winner, 0, candidate_groups)
+    return results
 {% endif %}
 {% for call in render_calls if call.family == "paged_sparse_index_select" %}
 @triton.jit
@@ -108,9 +116,7 @@ def {{ call.symbol }}({{ call.signature }}):
             cand_asc = tl.sort(cand_block, descending=False)
             top_keys = tl.sort(tl.maximum(top_keys, cand_asc), descending=True)
 {% else %}
-            cand_asc = _flagmega_sparse_sort_keys(cand_block, {{ call.k_pad.bit_length() - 1 }}, False)
-            merged = tl.where(top_keys > cand_asc, top_keys, cand_asc)
-            top_keys = _flagmega_sparse_sort_keys(merged, {{ call.k_pad.bit_length() - 1 }}, True)
+            top_keys = _flagmega_sparse_merge_topk(top_keys, cand_block, {{ call.k_pad }}, {{ call.k_groups }})
 {% endif %}
         ranks = tl.arange(0, {{ call.k_pad }})
         best_groups = (0x7FFFFFFF - (top_keys & 0x7FFFFFFF)).to(tl.int32)
