@@ -15,6 +15,8 @@ def {{ call.symbol }}({{ call.signature }}):
 {% elif call.task_partition is defined and tasks_per_owner | default(1) > 1 %}
     _rms_row_start = _flagmega_task_index.to(tl.int32) * {{ call.task_partition.task_extent }}
     for rms_outer_index in tl.range(_rms_row_start, tl.minimum(_rms_row_start + {{ call.task_partition.task_extent }}, {{ call.active_outer | default(call.outer_capacity) }})):
+{% elif tile_grid_stride | default(false) %}
+    for rms_outer_index in tl.range(tl.program_id(0), {{ call.active_outer | default(call.outer_capacity) }}, tl.num_programs(0)):
 {% else %}
     for rms_outer_index in tl.range(0, {{ call.active_outer | default(call.outer_capacity) }}):
 {% endif %}

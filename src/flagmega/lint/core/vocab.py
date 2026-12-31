@@ -18,6 +18,7 @@ ALLOWED_VENDORS: dict[str, frozenset[str]] = {
     "hexagon": frozenset({"v73", "v81", "common"}),
     "spacemit": frozenset({"k3", "common"}),
     "listenai": frozenset({"nebula", "common"}),
+    "tsingmicro": frozenset({"tx81", "common"}),
     "riscv64": frozenset({"rvv"}),
     "cpu": frozenset({"aarch64", "common"}),
     "cpu_worker": frozenset({"aarch64", "common"}),
@@ -27,7 +28,7 @@ DEPRECATED_PLATFORM_TOKENS = frozenset({"corex", "ascend_910"})
 PLATFORM_TOKENS = frozenset({
     "nvidia", "amd", "ascend", "enflame", "iluvatar", "corex", "espressif", "esp32p4", "spacemit", "k3",
     "sm89", "sm90", "sm120", "gfx1100", "gfx1151", "gfx1201", "c220", "gcu400", "bi_v150",
-    "listenai", "nebula",
+    "listenai", "nebula", "tsingmicro", "tx81",
 })
 QUANTIZATION_FORMATS = frozenset({
     "block_fp8", "iq4_xs", "iq4_xs_q8_1", "nvfp4", "q4_0", "q4_0x8", "q5_k", "q6_k", "q6_k_q8_1", "q8_0", "q8_1",

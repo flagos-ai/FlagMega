@@ -51,7 +51,9 @@ def _flagmega_elementwise_{{ elementwise_variant }}({{ inputs }}, destination, s
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-{% if call.flat_elementwise_tiles | default(false) %}
+{% if tile_grid_stride | default(false) %}
+    for local_start in tl.range(tl.program_id(0) * {{ call.tile }}, {{ call.active_elements | default(call.local_capacity) }}, tl.num_programs(0) * {{ call.tile }}):
+{% elif call.flat_elementwise_tiles | default(false) %}
     local_start = tl.program_id(0) * {{ call.tile }}
 {% elif call.task_partition is defined and tasks_per_owner | default(1) > 1 %}
     for local_start in tl.range(_flagmega_task_index * {{ call.tile }}, {{ call.active_elements | default(call.local_capacity) }}, {{ tasks_per_owner * call.tile }}):
@@ -66,7 +68,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% else %}
     for local_start in tl.range(0, {{ call.active_elements | default(call.local_capacity) }}, {{ call.tile }}):
 {% endif %}
-{% filter indent(4 if call.flat_elementwise_tiles | default(false) else 8, true) %}
+{% filter indent(8 if tile_grid_stride | default(false) else (4 if call.flat_elementwise_tiles | default(false) else 8), true) %}
 local_offsets = local_start + tl.arange(0, {{ call.tile }})
 local_mask = (local_offsets < {{ call.local_capacity }}){{ entry.and_mask(call.active) }}
 {% if call.lhs_scalar_type | default(none) %}

@@ -208,13 +208,24 @@ class PreparedKernel:
                     "A prepared kernel with compiler global scratch is bound to its first launch stream; "
                     "prepare another instance for concurrent or different-stream execution.")
         from triton import knobs
-        from triton.runtime._distributed import DistributedRtContext
 
         launch_metadata = compiled.launch_metadata(grid, stream, *arguments)
         distributed_arguments = []
-        distributed = DistributedRtContext()
-        if distributed.is_lite_mode:
-            distributed_arguments.extend((distributed.comm_ptr, distributed.mem_ptr))
+        try:
+            from triton.runtime import _distributed
+        except ImportError:
+            if not self.contract.allow_missing_distributed_runtime:
+                raise
+            _distributed = None
+        if _distributed is not None:
+            distributed_rt_context = getattr(_distributed, "DistributedRtContext", None)
+            if distributed_rt_context is None:
+                raise ImportError(
+                    "triton.runtime._distributed exists but does not provide DistributedRtContext."
+                )
+            distributed = distributed_rt_context()
+            if distributed.is_lite_mode:
+                distributed_arguments.extend((distributed.comm_ptr, distributed.mem_ptr))
         from triton.runtime import _allocation
 
         token = None
