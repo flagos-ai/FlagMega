@@ -13,7 +13,7 @@ from flagmega.ir.types.distributed_inference import tensor_of
 
 @register_workspace_calculator("quantized_matmul", "q6_k_swiglu", "q6_k_split")
 def _reserve_quantized_matmul_workspaces(*, family, variant, module, node, workspace, **_):
-    if variant in ("sm90_q6_k_projection", "c220_q4_vocab", "sm90_iq4_xs_prepared"):
+    if variant in ("sm90_q6_k_projection", "c220_q4_vocab", "c220_q4_prepared_projection", "sm90_iq4_xs_prepared"):
         lhs = tensor_of(module.node_map[node.inputs[0]].type)
         workspace("prepared_value", DType.FLOAT32, (lhs.shape[-1].fixed_value,), 128)
     elif variant == "sm90_q5_k_ds4_prepared":

@@ -450,6 +450,33 @@ def test_ascend_wide_q4_projection_prepares_fp8_values_once(tmp_path, width):
     assert "_flagmega_ascend_vocab_gemv" in sources[project["entry_symbol"]]
 
 
+@pytest.mark.parametrize(("width", "k", "precision", "grid"), [
+    (260, 8192, "dynamic_fp8", 33),
+    (512, 2048, "dynamic_fp8", 32),
+    (2048, 4096, "dynamic_fp8", 48),
+    (261, 8192, "dynamic_fp8", None),
+    (512, 2048, None, None),
+])
+def test_ascend_q4_decode_projection_preserves_lane_accumulation(tmp_path, width, k, precision, grid):
+    graph = _native_projection(width, k, "Q4_0", precision)
+    module = Compiler(CompileOptions(target="ascend-910")).compile(graph).module
+    package = render_triton_package(module, tmp_path)
+    if grid is None:
+        assert len(package["kernels"]) == 1
+        assert "# flagmega-kernel: quantized_matmul/portable" in read_program_sources(tmp_path)
+        return
+
+    assert len(package["kernels"]) == 2
+    prepare, project = package["kernels"]
+    assert prepare["grid"] == [k // 32, 1, 1]
+    assert project["grid"] == [grid, 1, 1]
+    assert all("launch_recipe" not in launch for launch in (prepare, project))
+    sources = {record["symbol"]: (tmp_path / record["source"]).read_text()
+               for record in package["program_sources"]}
+    assert "_flagmega_prepare_q4_fp8" in sources[prepare["entry_symbol"]]
+    assert "_flagmega_q4_prepared_projection" in sources[project["entry_symbol"]]
+
+
 def test_ascend_packed_embedding_partitions_wide_byte_rows(tmp_path):
     import json
 

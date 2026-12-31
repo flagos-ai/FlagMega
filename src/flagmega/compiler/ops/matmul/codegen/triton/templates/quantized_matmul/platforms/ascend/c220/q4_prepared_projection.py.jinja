@@ -1,0 +1,24 @@
+# flagmega-kernel: quantized_matmul/c220_q4_prepared_projection platform=ascend architecture=c220
+{% for call in render_calls if call.family == "quantized_matmul" and call.variant == "c220_q4_prepared_projection" %}
+{% if call.native_phase == "prepare" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.vocab_gemv import (
+    prepare_q4_fp8 as _flagmega_prepare_q4_fp8,
+)
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _flagmega_prepare_q4_fp8({{ call.source_ptr }}, {{ call.prepared_ptr }})
+{% else %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.packed_q4_projection import (
+    q4_prepared_projection as _flagmega_q4_prepared_projection,
+)
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _flagmega_q4_prepared_projection(
+        {{ call.prepared_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
+        tl.program_id(0), {{ call.cores }}, {{ call.k }}, {{ call.width }}, {{ call.tile }},
+    )
+{% endif %}
+
+{% endfor %}
