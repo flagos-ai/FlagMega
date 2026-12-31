@@ -19,6 +19,7 @@ from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
         ("nvidia-sm90", "q5_k", "ggml_q8_1_ds4", 12288, 2048, 1408, ((16, 1, 1), (768, 1, 1))),
         ("nvidia-sm90", "q6_k", "ggml_q8_1", 1025, 512, 420, ((4, 1, 1), (65, 1, 1))),
         ("ascend-910", "q4_0", "dynamic_fp8", 4096, 512, 288, ((16, 1, 1), (48, 1, 1))),
+        ("ascend-910", "q4_0", "ggml_q8_1_fp32", 32, 2048, 1152, ((48, 1, 1), (32, 1, 1))),
     ],
 )
 def test_prepared_projection_phases_keep_their_physical_grids(

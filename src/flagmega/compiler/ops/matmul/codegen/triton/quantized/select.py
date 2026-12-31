@@ -115,6 +115,12 @@ def _bind_quantized_rule(impl, rule, tokens, width, k, params, *, lhs_node=None)
         )
     if scheme in ("nvfp4_gemv", "native_packed_gemv"):
         return bind_gemv_schedule(impl, rule, tokens, width, k, params)
+    if scheme == "ascend_q4_narrow":
+        from flagmega.compiler.ops.matmul.codegen.triton.bindings.platforms.ascend.c220.narrow import (
+            bind_narrow_q4_schedule,
+        )
+
+        return bind_narrow_q4_schedule(impl, rule, tokens, params)
     if scheme == "ascend_q4_vocab":
         from flagmega.compiler.ops.matmul.codegen.triton.bindings.platforms.ascend.c220.vocab import (
             bind_q4_vocab_schedule,
@@ -257,6 +263,12 @@ def _nvfp4_global_scale_expr(raw, params):
 
 
 def _encode_prepared_gemv(scheme, raw, source, result, width, k):
+    if scheme == "ascend_q4_narrow":
+        from flagmega.compiler.ops.matmul.codegen.triton.bindings.platforms.ascend.c220.narrow import (
+            encode_narrow_q4,
+        )
+
+        return encode_narrow_q4(raw, source, result, width, k)
     if scheme == "ascend_q4_vocab":
         from flagmega.compiler.ops.matmul.codegen.triton.bindings.platforms.ascend.c220.vocab import encode_q4_vocab
 
@@ -303,7 +315,7 @@ def quantized_matmul_call(raw):
         return {**base, "weight_ptr": _pointer(raw["inputs"][1]["buffers"][0])}
     source = _buffer(raw, "inputs", "lhs")
     _, k = _static_shape(source["abi"], "local_capacity_shape")
-    if scheme in ("ascend_q4_vocab", "q6_k_projection", "iq4_xs_prepared", "q5_k_ds4_prepared"):
+    if scheme in ("ascend_q4_vocab", "ascend_q4_narrow", "q6_k_projection", "iq4_xs_prepared", "q5_k_ds4_prepared"):
         return _encode_prepared_gemv(scheme, raw, source, result, width, k)
     if scheme == "native_packed_gemv":
         codes = _buffer(raw, "inputs", "rhs")

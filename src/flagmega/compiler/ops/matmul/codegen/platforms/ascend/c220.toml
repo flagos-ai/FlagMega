@@ -274,3 +274,26 @@ tile_n = 16
 tile_k = 32
 num_warps = 1
 rationale = "Reuse the prepared FP8 activation with the portable 32-lane FP32 accumulation order."
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "c220_q4_narrow"
+weight_encoding = "q4_0"
+kernel_scheme = "ascend_q4_narrow"
+parameters = { vector_cores = "$vector_core_num" }
+contract = { k_alignment = 32, allowed_activation_modes = ["ggml_q8_1_fp32"] }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "c220_q4_narrow"
+weight_encoding = "q4_0"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [16, 64]
+k_range = [1024, 4096]
+tile_m = 1
+tile_n = 1
+tile_k = 32
+num_warps = 1
+rationale = "Reuse prepared Q8_1 activations across independent output rows."

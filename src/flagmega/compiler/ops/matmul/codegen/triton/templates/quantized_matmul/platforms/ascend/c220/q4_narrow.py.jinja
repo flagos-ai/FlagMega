@@ -1,0 +1,23 @@
+# flagmega-kernel: quantized_matmul/c220_q4_narrow platform=ascend architecture=c220
+{% for call in render_calls if call.family == "quantized_matmul" and call.variant == "c220_q4_narrow" %}
+{% if call.native_phase == "prepare" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.narrow_q4 import (
+    prepare_q8_1_fp32 as _flagmega_prepare_q8_1_fp32,
+)
+{% else %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.narrow_q4 import (
+    narrow_q4_gemv as _flagmega_narrow_q4_gemv,
+)
+{% endif %}
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+{% if call.native_phase == "prepare" %}
+    _flagmega_prepare_q8_1_fp32({{ call.source_ptr }}, {{ call.prepared_ptr }}, {{ call.k }})
+{% else %}
+    _flagmega_narrow_q4_gemv(
+        {{ call.prepared_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }}, {{ call.k }}, {{ call.width }},
+    )
+{% endif %}
+
+{% endfor %}
