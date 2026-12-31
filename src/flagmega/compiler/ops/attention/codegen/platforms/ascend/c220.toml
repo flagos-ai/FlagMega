@@ -32,6 +32,14 @@ parameters = { tile_p = 4, index_store_tile = 256, score_tasks = "$vector_core_n
 facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }
 
 [[implementations]]
+family = "ragged_paged_attention"
+variant = "indexed_bounded"
+standalone_tasks = true
+parameters = { index_scan_tile = 256, tile_kv = 32 }
+contract = { kernel_scheme = "indexed_bounded" }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
 family = "rms_norm_rope"
 variant = "decode"
 priority = 300

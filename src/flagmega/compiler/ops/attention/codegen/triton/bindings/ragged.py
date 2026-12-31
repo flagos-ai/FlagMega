@@ -175,6 +175,8 @@ def ragged_paged_attention_call(raw):
         "scale": repr(attrs["scale"]), "query_dtype": _dtype(query),
         "indices": _pointer(indices) if indices else None,
         "index_width": _axis(indices, 1) if indices else None,
+        "index_scan_tile": params.get("index_scan_tile", 0),
+        "index_scan_offset": emit_local_scalar_offset(indices["abi"], ("token", "scan_position")) if indices else None,
         "index_row_stride": indices["abi"]["scalar_storage_strides"][0] if indices else 0,
         "index_offset": emit_local_scalar_offset(indices["abi"], ("token", "begin + row")) if indices else None,
         "query_offset": _attention_offset(raw, query, "token", "head", "dim"),

@@ -83,7 +83,21 @@
         maximum = updated
     accumulator /= denominator
 {% else %}
+{% if call.index_scan_tile | default(0) %}
+    # Walk the index row backwards until a chunk contains a visible slot.
+    # The causal prefix bounds index values, while the row may contain holes or duplicates.
+    scan_lane = tl.arange(0, {{ call.index_scan_tile }})
+    scan_chunk = tl.cdiv({{ call.index_width }}, {{ call.index_scan_tile }})
+    kv_limit = 0
+    while (scan_chunk > 0) & (kv_limit == 0):
+        scan_chunk -= 1
+        scan_position = scan_chunk * {{ call.index_scan_tile }} + scan_lane
+        index = tl.load({{ call.indices }} + ({{ call.index_scan_offset }}), scan_position < {{ call.index_width }}, other=-1)
+        visible = (index >= 0) & (index < prefix)
+        kv_limit = tl.max(tl.where(visible, scan_position + 1, 0), 0)
+{% else %}
     kv_limit = {% if call.indices %}{{ call.index_width }}{% else %}prefix{% endif %}
+{% endif %}
 
     for begin in tl.range(0, kv_limit, {{ call.tile_kv }}):
 {{ coordinates(call) }}
@@ -110,7 +124,7 @@
     tl.store({{ call.output }} + ({{ call.output_offset }}), accumulator, dim < {{ call.width }})
 {% endmacro %}
 {% for call in render_calls | default([]) %}
-{% if call.family == "ragged_paged_attention" and call.variant == "portable" %}
+{% if call.family == "ragged_paged_attention" and call.variant in ("portable", "indexed_bounded") %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {% if call.cooperative_single_token | default(false) %}

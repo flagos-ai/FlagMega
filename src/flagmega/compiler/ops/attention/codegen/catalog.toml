@@ -79,6 +79,13 @@ architecture = "sm120"
 template = "kernels/attention/ragged_paged_attention/platforms/nvidia/sm120/flash.py.jinja"
 
 [[shared_templates]]
+family = "ragged_paged_attention"
+variant = "indexed_bounded"
+platform = "ascend"
+architecture = "c220"
+template = "kernels/attention/ragged_paged_attention/portable.py.jinja"
+
+[[shared_templates]]
 family = "gqa_decode_fused"
 variant = "sm120_fused"
 platform = "nvidia"

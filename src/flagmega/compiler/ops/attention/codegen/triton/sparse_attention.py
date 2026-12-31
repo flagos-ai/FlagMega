@@ -22,6 +22,7 @@ from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_ac
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.ir import DistributedType, DType, RefType, type_from_data
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.types.data_type import VectorType
 from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 
 
@@ -51,6 +52,12 @@ def propose_indexed_paged_attention(node, context, query, seq_axis, head_axis):
     block = node.attrs.get("softmax_block_size", 64)
     mma = online and block == 64 and state.cache_dtype is DType.BFLOAT16 and state.num_kv_heads == 1
     candidates = context.implementations("ragged_paged_attention", node=node)
+    bounded = next((impl for impl in candidates if impl.contract.get("kernel_scheme") == "indexed_bounded"), None)
+    scalar = query.dtype.elem_type if isinstance(query.dtype, VectorType) else query.dtype
+    if (bounded is not None and scalar == DType.FLOAT32 and state.cache_dtype == DType.FLOAT16
+            and node.attrs.get("probability_rounding", "normalized") == "normalized"
+            and indices.shape[1].fixed_value > bounded.parameters["index_scan_tile"]):
+        return propose_ragged(node, context, "ragged_paged_attention", heads, implementations=(bounded,))
     for scheme, work in (("indexed_mma", 1), ("indexed_simt", heads)):
         if scheme == "indexed_mma" and not mma:
             continue
