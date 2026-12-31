@@ -180,7 +180,8 @@ class ReductionCandidateProvider:
 
 def _local_reduction_implementations(node, context, family, mesh, semantic):
     implementations = context.implementations(family, indexing="local")
-    row_tiled = next((impl for impl in implementations if impl.variant == "tiled_rows"), None)
+    row_tiled = next((impl for impl in implementations if impl.id == "tir.reduce_sum.tiled_rows_short_middle_axis"),
+                     None)
     if row_tiled is None:
         return implementations
     if not semantic and mesh == ExecutionMesh.fixed(1):
@@ -195,7 +196,7 @@ def _local_reduction_implementations(node, context, family, mesh, semantic):
             and tuple(normalize_axis(axis, source.rank) for axis in node.attrs["axes"]) == (1,)
         ):
             return (row_tiled,)
-    return tuple(impl for impl in implementations if impl.variant != "tiled_rows")
+    return tuple(impl for impl in implementations if impl.id != row_tiled.id)
 
 
 def verify_row_task_mapping(node, context):

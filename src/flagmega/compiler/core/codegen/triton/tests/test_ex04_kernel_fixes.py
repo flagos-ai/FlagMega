@@ -1222,7 +1222,8 @@ def test_sm90_short_middle_axis_reduction_tiles_output_rows():
     module = ReduceStreams(dialect="high_level", stage="imported", entry="main").build()
     module = with_execution_mesh(module, ExecutionMesh.fixed(1))
     compiled = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="triton")).compile(module)
-    assert any(selection.candidate_id == "tir.reduce_sum.tiled_rows" for selection in compiled.module.selections)
+    assert any(selection.candidate_id == "tir.reduce_sum.tiled_rows_short_middle_axis"
+               for selection in compiled.module.selections)
 
 
 @pytest.mark.gpu
