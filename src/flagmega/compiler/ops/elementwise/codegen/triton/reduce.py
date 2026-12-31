@@ -167,7 +167,7 @@ class ReductionCandidateProvider:
                         semantic = {"fixed_row_tile": row_tile}
         candidates = tuple(
             context.configure_implementation(implementation, semantic_parameters=semantic)
-            for implementation in context.implementations(family, indexing="local")
+            for implementation in _local_reduction_implementations(node, context, family, mesh, semantic)
             if not (dynamic_row_semantic or "fixed_row_tile" in semantic or "generic_row_tiles" in semantic)
             or implementation.variant in ("portable", "local"))
         if not candidates:
@@ -176,6 +176,26 @@ class ReductionCandidateProvider:
             candidates,
             context.choose_default(family, candidates, node=node, portable_fallback=f"tir.{family}.portable"),
         )
+
+
+def _local_reduction_implementations(node, context, family, mesh, semantic):
+    implementations = context.implementations(family, indexing="local")
+    row_tiled = next((impl for impl in implementations if impl.variant == "tiled_rows"), None)
+    if row_tiled is None:
+        return implementations
+    if not semantic and mesh == ExecutionMesh.fixed(1):
+        source = tensor_of(context.module.node_map[node.inputs[0]].type)
+        output = tensor_of(node.type)
+        if (
+            source.rank == 3 and source.dtype == output.dtype == DType.FLOAT32
+            and all(dim.is_fixed for dim in source.shape)
+            and source.shape[0].fixed_value == 1
+            and 2 <= source.shape[1].fixed_value <= 16
+            and source.shape[2].fixed_value >= 128
+            and tuple(normalize_axis(axis, source.rank) for axis in node.attrs["axes"]) == (1,)
+        ):
+            return (row_tiled,)
+    return tuple(impl for impl in implementations if impl.variant != "tiled_rows")
 
 
 def verify_row_task_mapping(node, context):

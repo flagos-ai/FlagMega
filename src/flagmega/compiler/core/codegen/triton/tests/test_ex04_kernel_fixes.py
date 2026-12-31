@@ -1208,6 +1208,23 @@ def test_symbolic_hyper_inject_grouped_norm_and_scale_chains_fuse_cleanly():
     assert len(sels) == 7
 
 
+def test_sm90_short_middle_axis_reduction_tiles_output_rows():
+    from flagmega.compiler import CompileOptions, Compiler
+    from flagmega.ir import F, Module, tensor_type
+    from flagmega.ir.schemas.execution_mesh import ExecutionMesh, with_execution_mesh
+
+    class ReduceStreams(Module):
+        def forward(self):
+            value = self.input("value", tensor_type("float32", (1, 4, 2048)))
+            output = F.math.reduce_sum(value, axes=(1,), keep_dims=False)
+            self.function("main", (value,), (output,))
+
+    module = ReduceStreams(dialect="high_level", stage="imported", entry="main").build()
+    module = with_execution_mesh(module, ExecutionMesh.fixed(1))
+    compiled = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="triton")).compile(module)
+    assert any(selection.candidate_id == "tir.reduce_sum.tiled_rows" for selection in compiled.module.selections)
+
+
 @pytest.mark.gpu
 @pytest.mark.nvidia
 def test_symbolic_fused_hyper_inject_and_reduce_scale_cast_gpu_parity(tmp_path):

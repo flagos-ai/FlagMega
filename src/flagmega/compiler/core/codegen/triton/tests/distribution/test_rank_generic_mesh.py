@@ -60,6 +60,21 @@ def _elementwise_call():
     }
 
 
+def test_ordinary_elementwise_covers_tiles_in_a_single_program():
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+
+    mesh = _mesh_context({"hierarchy": (1,), "name": "a", "hierarchy_levels": "b"})
+    call = {
+        **_elementwise_call(), "local_capacity": 8192, "tile": 1024,
+        "task_launch_recipe": TaskLaunchRecipe(8192, 1024, "ordinary").to_data(),
+    }
+    source = TritonTemplateRegistry().render(
+        "kernels/elementwise/elementwise/silu.py.jinja",
+        {**mesh, "distributed_entry": True, "render_calls": (call,)},
+    )
+    assert "tl.range(tl.program_id(0) * 1024, 8192, tl.num_programs(0) * 1024)" in source
+
+
 def test_rank_three_mesh_uses_row_major_coordinates_without_2d_aliases():
     mesh = _mesh_context({
         "hierarchy": (2, 3, 5),
