@@ -14,8 +14,8 @@ from flagmega.ir.types.distributed_inference import tensor_of
 
 
 @register_workspace_calculator("paged_sparse_index_select")
-def _reserve_paged_sparse_index_workspaces(*, variant, module, node, workspace, **_):
-    if variant not in ("sm120_parallel", "ranked"):
+def _reserve_paged_sparse_index_workspaces(*, variant, module, node, candidate, workspace, **_):
+    if variant not in ("sm120_parallel", "ranked", "c220_phased"):
         return
     query = tensor_of(module.node_map[node.inputs[0]].type)
     config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)
@@ -24,6 +24,9 @@ def _reserve_paged_sparse_index_workspaces(*, variant, module, node, workspace, 
     groups = config.max_sequence_length // pool
     if variant == "ranked":
         groups = _next_power_of_two(groups)
+    elif variant == "c220_phased":
+        tile = int(candidate.parameters["tile_p"])
+        groups = max(tile, -(-groups // tile) * tile)
     workspace("sparse_rank_keys", DType.INT64, (m_max, groups), 128)
 
 

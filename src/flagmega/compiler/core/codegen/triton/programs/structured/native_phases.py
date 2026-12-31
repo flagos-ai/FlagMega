@@ -33,10 +33,11 @@ class StructuredNativePhases:
         architecture = self.descriptor["target_architecture"]
         if (len(calls) != 1 or len(program["render_calls"]) != 1 or program["pipeline_schedule"] is not None
                 or len(program["entry_events"]) != 1 or program["device_functions"]
-                or launch["requires_grid_wide_sync"] or launch["grid"] != [1, 1, 1]
-                or architecture != "sm120"):
+                or launch["requires_grid_wide_sync"] or launch["grid"] != [1, 1, 1]):
             raise CodegenError("Native phases require one isolated, complete data owner.")
         call, = calls
+        if architecture != "sm120" and "native_phases" not in call:
+            raise CodegenError("Implicit native phase recipes require NVIDIA SM120.")
         norm_entry = native_norm_entry(call)
         if norm_entry:
             self._invoke_native_norm(program, name, call, launch, environment, path, norm_entry)
@@ -44,7 +45,7 @@ class StructuredNativePhases:
         if "native_phases" in call:
             phases = call["native_phases"]
             template = TritonTemplateRegistry().resolve(
-                KernelTemplateSpec(call["family"], call["variant"], "nvidia", architecture))
+                KernelTemplateSpec(call["family"], call["variant"], self.descriptor["platform"], architecture))
             self._launch_native_phases(phases, call, environment, program, template, launch, name, path)
             return
         tile = call.get("value_tile")

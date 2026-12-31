@@ -320,19 +320,34 @@ def _qsa_indexer(config, heads, topk):
     return Indexer(dialect="high_level", stage="imported", entry="main").build()
 
 
-def test_ascend_qsa_large_ranking_uses_bounded_tiles(tmp_path):
+@pytest.mark.parametrize(("topk", "output_tiles"), [(252, 1), (256, 2), (2048, 9)])
+def test_ascend_qsa_large_ranking_uses_bounded_tiles(tmp_path, topk, output_tiles):
     from flagmega import ir
     from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
     config = PagedAttentionStateConfig(1, 1, 128, block_size=16, num_blocks=132, cache_dtype=ir.DType.BFLOAT16)
-    graph = _qsa_indexer(config, 4, 2048)
+    graph = _qsa_indexer(config, 4, topk)
     module = Compiler(CompileOptions(target="ascend-910")).compile(graph).module
-    render_triton_package(module, tmp_path)
-    source = read_program_sources(tmp_path)
-    assert "p_idx = tl.arange(0, 4)" in source
-    assert "for start in tl.range(0, 2051, 256)" in source
-    assert "tail_lanes = tl.arange(0, 4)" in source
-    assert "tl.arange(0, 4096)" not in source
+    package = render_triton_package(module, tmp_path)
+    if output_tiles == 1:
+        assert len(package["kernels"]) == 1
+        assert "tl.arange(0, 256)" in read_program_sources(tmp_path)
+        return
+
+    score, rank, emit = package["kernels"]
+    assert [kernel["entry_symbol"].rsplit("_", 1)[1] for kernel in (score, rank, emit)] == ["score", "rank", "emit"]
+    assert score["grid"][0] > 1 and score["grid"][1:] == [1, 1]
+    assert rank["grid"] == [1, 1, 1]
+    assert emit["grid"] == [output_tiles, 1, 1]
+    for kernel in (score, rank, emit):
+        assert not kernel["requires_grid_wide_sync"]
+    sources = {
+        record["symbol"]: (tmp_path / record["source"]).read_text() for record in package["program_sources"]
+    }
+    assert "p_idx = tl.arange(0, 4)" in sources[score["entry_symbol"]]
+    assert f"tl.arange(0, {topk // 4})" in sources[rank["entry_symbol"]]
+    assert "tl.arange(0, 256)" in sources[emit["entry_symbol"]]
+    assert "tl.arange(0, 4096)" not in read_program_sources(tmp_path)
 
 
 @pytest.mark.gpu

@@ -89,6 +89,13 @@ class SparseIndexCandidateProvider:
             m_max = m_dim.fixed_value if m_dim.is_fixed else (m_dim.maximum or 1)
             if hardware is not None and context.codegen_backend in (None, "triton"):
                 candidates = context.implementations("paged_sparse_index_select", node=node)
+                phased = next((impl for impl in candidates if impl.variant == "c220_phased"), None)
+                output_width = node.attrs["topk"] + node.attrs["pool_size"] - 1
+                if (
+                    phased is not None and _has_complete_tile(query_type)
+                    and output_width > phased.parameters["index_store_tile"]
+                ):
+                    return _proposal((context.configure_implementation(phased, semantic_parameters=params),))
                 ranked = next((impl for impl in candidates if impl.variant == "ranked"), None)
                 if (
                     ranked is not None and m_dim.is_fixed and m_max == 1
@@ -188,6 +195,23 @@ def paged_sparse_index_select_call(raw):
         "rotary": attrs["rotary_dim"], "theta": attrs["theta"],
         "epsilon": attrs["epsilon"], "dtype": _triton_dtype(cache["abi"]["scalar_dtype"]),
     }
+    if raw.get("variant") == "c220_phased":
+        rank_keys = _buffer(raw, "workspaces", "sparse_rank_keys")
+        groups = config.max_sequence_length // ratio
+        score_tasks = min(int(params["score_tasks"]), max(1, -(-groups // tile_p)))
+        output_tiles = -(-(attrs["topk"] + ratio - 1) // call["tile_out"])
+        warps = int(params["num_warps"])
+        call.update(
+            score_tasks=score_tasks,
+            output_tiles=output_tiles,
+            rank_stride=rank_keys["abi"]["scalar_storage_strides"][0],
+            rank_keys=_pointer(rank_keys),
+            native_phases=(
+                ("score", (m_cap * score_tasks, 1, 1), warps, None),
+                ("rank", (m_cap, 1, 1), warps, None),
+                ("emit", (m_cap * output_tiles, 1, 1), warps, None),
+            ),
+        )
     if raw.get("variant") == "sm120_parallel":
         warps = int(params.get("compute_num_warps", 4))
         score_ctas = int(params.get("score_ctas", 36))
