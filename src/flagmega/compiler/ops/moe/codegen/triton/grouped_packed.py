@@ -39,7 +39,15 @@ def propose_grouped_packed(node, context, source, parameters):
 def bind_grouped_packed(parameters, source, weights, indices, result, routes, width, k):
     source_strides = source["abi"]["scalar_storage_strides"]
     output_strides = result["abi"]["scalar_storage_strides"]
+    fold_min = parameters.get("lane_fold_k_min")
+    refinements = {}
+    if fold_min is not None:
+        refinements = {
+            "accumulate_lanes": fold_min <= k <= parameters["lane_fold_k_max"] and k % 256 == 0,
+            "aligned_header": weights["abi"].get("alignment_bytes", 1) % 2 == 0,
+        }
     return {
+        **refinements,
         "source_ptr": _pointer(source), "weights_ptr": _pointer(weights),
         "indices_ptr": _pointer(indices), "output_ptr": _pointer(result),
         "experts": parameters["experts"], "width": width, "k": k, "tile": parameters["tile_n"],

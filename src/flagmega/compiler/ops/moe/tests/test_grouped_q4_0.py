@@ -5,6 +5,7 @@ import pytest
 
 from flagmega import ir
 from flagmega.compiler.core.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton.tests._program_sources import read_program_sources
 from flagmega.compiler.core.importer.blocks.ffn import encoded_weight
 from flagmega.compiler.targets import Ascend910Target
 from tests.compiler_host import compiler_for_target
@@ -39,3 +40,5 @@ def test_ascend_schedules_packed_grouped_q4_0_on_vector_cores(tmp_path, topology
     assert not kernel["requires_grid_wide_sync"]
     if tokens == 1:
         assert kernel["num_warps"] == 1
+        source = read_program_sources(tmp_path / "codegen", package)
+        assert "ACCUMULATE_LANES=True" in source
