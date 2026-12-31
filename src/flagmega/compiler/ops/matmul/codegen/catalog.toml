@@ -387,6 +387,17 @@ operands = ["source_ptr", "weight_ptr", "output_ptr", "tokens"]
 kwargs = { WIDTH = "width", K = "k", TILE_N = "tile", SOURCE_ROW_STRIDE = "source_row_stride", WEIGHT_ROW_STRIDE = "weight_row_stride", OUTPUT_ROW_STRIDE = "output_row_stride", ENCODING = "$encoding", MODE = "$mode", gate = "gate?None", GATES = "gates?0", active_columns = "active_columns?None" }
 
 [[template_recipes]]
+path = "kernels/matmul/quantized_matmul/platforms/nvidia/sm90/q6_k_projection.py.jinja"
+kind = "native_call"
+header = "quantized_matmul/sm90_q6_k_projection platform=nvidia architecture=sm90"
+module = "flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm90.q6_k_projection"
+symbol = "q6_k_projection"
+family = "quantized_matmul"
+variant = "sm90_q6_k_projection"
+operands = ["source_ptr", "weight_ptr", "output_ptr", "prepared_ptr"]
+kwargs = { WIDTH = "width", K = "k", TILE_N = "tile", WEIGHT_ROW_STRIDE = "weight_row_stride", PHASE = "$native_phase" }
+
+[[template_recipes]]
 path = "kernels/matmul/quantized_matmul/q6_k_mma.py.jinja"
 kind = "native_call"
 header = "quantized_matmul/q6_k_mma platform=generic"

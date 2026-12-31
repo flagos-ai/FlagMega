@@ -115,6 +115,10 @@ def _bind_quantized_rule(impl, rule, tokens, width, k, params, *, lhs_node=None)
         )
     if scheme in ("nvfp4_gemv", "native_packed_gemv"):
         return bind_gemv_schedule(impl, rule, tokens, width, k, params)
+    if scheme == "q6_k_projection":
+        from flagmega.compiler.ops.matmul.codegen.triton.quantized.q6_k_projection import bind_projection_schedule
+
+        return bind_projection_schedule(impl, rule, tokens, params)
     if scheme == "q8_dp4a3_head":
         return bind_gemv_schedule(impl, rule, tokens, width, k, params)
     if scheme in ("q6_k_dp4a_m8", "q6_k_int8_mma", "q8_dp4a_m8", "q8_int8_mma"):
@@ -280,6 +284,10 @@ def quantized_matmul_call(raw):
         return {**base, "weight_ptr": _pointer(raw["inputs"][1]["buffers"][0])}
     source = _buffer(raw, "inputs", "lhs")
     _, k = _static_shape(source["abi"], "local_capacity_shape")
+    if scheme == "q6_k_projection":
+        from flagmega.compiler.ops.matmul.codegen.triton.quantized.q6_k_projection import encode_q6_k_projection
+
+        return encode_q6_k_projection(raw, source, result, width, k)
     if scheme == "native_packed_gemv":
         codes = _buffer(raw, "inputs", "rhs")
         return {

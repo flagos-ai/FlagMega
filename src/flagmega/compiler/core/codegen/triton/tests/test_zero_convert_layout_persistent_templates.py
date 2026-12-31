@@ -8,6 +8,7 @@ import pytest
 
 from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 from flagmega.ir.formats.block_scaled import block_scaled_linear
+from flagmega.ir.formats.quantized import decode_native_rows
 from flagmega.compiler.core.codegen.triton.tests.ttgir_checks import assert_no_layout_changes
 from tests.data.iq4 import packed_rows
 from tests.devices import requires_nvidia_sm90
@@ -98,6 +99,48 @@ def test_native_projection(tmp_path, encoding, quantization, gated, tasks):
         result = result[:rows]
     torch.testing.assert_close(result, expected, rtol=2e-5, atol=2e-5)
     assert_no_layout_changes(ttgir)
+
+
+def test_q6_k_projection_preserves_q8_rounding_and_output_tail(tmp_path):
+    rows, k = 33, 2048
+    generator = torch.Generator().manual_seed(406)
+    packed = torch.randint(0, 256, (rows, k // 256, 210), dtype=torch.uint8, generator=generator)
+    scale = torch.rand((rows, k // 256, 1), generator=generator).mul(0.01).half()
+    packed[..., 208:] = scale.view(torch.uint8)
+    weight = packed.reshape(rows, -1).cuda()
+    source = torch.randn(k, generator=generator).cuda()
+    source[:32] = 0
+    source[32:64] = torch.tensor([1, -1, 2.5, -2.5, 127, -127, 63, -63], device="cuda").repeat(4)
+    prepared = torch.full_like(source, float("nan"))
+    result = torch.full((rows + 3,), float("nan"), device="cuda")
+    call = dict(
+        family="quantized_matmul", variant="sm90_q6_k_projection", signature="source, weight, result, prepared",
+        width=rows, k=k, tile=16, source_ptr="source", weight_ptr="weight", prepared_ptr="prepared",
+        output_ptr="result", weight_row_stride=weight.shape[-1],
+    )
+    layout_checks = []
+    for phase, tasks in (("prepare", k // 128), ("gemv", -(-rows // 16))):
+        phase_dir = tmp_path / phase
+        phase_dir.mkdir()
+        layout_checks.append(launch(
+            phase_dir, "matmul/quantized_matmul/platforms/nvidia/sm90/q6_k_projection",
+            {**call, "native_phase": phase, "local_n_capacity": tasks}, (source, weight, result, prepared), tasks=tasks,
+        ))
+    groups = source.reshape(-1, 32)
+    scale = groups.abs().amax(dim=1, keepdim=True) / 127
+    units = groups / torch.where(scale > 0, scale, 1.0)
+    magnitude = units.abs()
+    codes = units.sign() * (magnitude.floor() + (magnitude - magnitude.floor() >= 0.5))
+    expected_activation = codes.clamp(-127, 127) * scale.half().float()
+    torch.testing.assert_close(prepared, expected_activation.flatten(), rtol=0, atol=0)
+    values = decode_native_rows(weight, "Q6_K").reshape(rows, -1, 32)
+    lanes = torch.zeros_like(values[:, 0])
+    for group, activation in enumerate(expected_activation):
+        lanes += values[:, group] * activation
+    torch.testing.assert_close(result[:rows], lanes.sum(dim=1), rtol=5e-6, atol=2e-4)
+    assert result[rows:].isnan().all()
+    for ttgir in layout_checks:
+        assert_no_layout_changes(ttgir)
 
 
 @pytest.mark.parametrize("rounding", ["online_bf16", "two_pass"])

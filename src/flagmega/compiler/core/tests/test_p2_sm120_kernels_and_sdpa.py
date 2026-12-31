@@ -152,6 +152,27 @@ def test_iq4_xs_dispatches_dp4a_on_sm120_and_native_projection_on_sm90(tmp_path)
     )
 
 
+@pytest.mark.parametrize("mode", ("ggml_q8_1", "none"))
+def test_sm90_q6_k_projection_prepares_only_explicit_q8_1(tmp_path, mode):
+    class Q6Projection(Module):
+        def forward(self):
+            x = self.input("x", tensor_type("float32", (1, 512)))
+            codes = self.input("codes", tensor_type("uint8", (1025, 420)))
+            weight = F.tensors.quantize(
+                codes, encoding="q6_k", native_encoding="Q6_K", logical_dtype="float32", logical_width=512,
+            )
+            result = F.math.matmul(x, weight, transpose_b=True, activation_quantization=mode)
+            self.function("main", (x, codes), (result,))
+
+    module = Q6Projection(dialect="high_level", stage="imported", entry="main").build()
+    source = _compile_source(module, "nvidia-sm90", tmp_path)
+    if mode == "ggml_q8_1":
+        assert "# flagmega-kernel: quantized_matmul/sm90_q6_k_projection" in source
+        assert "PHASE='prepare'" in source and "PHASE='gemv'" in source
+    else:
+        assert "# flagmega-kernel: quantized_matmul/portable" in source
+
+
 def test_ragged_paged_attention_dispatches_sm120_flash_for_prefill_and_local_for_decode(tmp_path):
     def build_rpa(tokens: int):
         cfg = PagedAttentionStateConfig(
