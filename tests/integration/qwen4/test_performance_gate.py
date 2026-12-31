@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import sys
+from contextlib import nullcontext
 from math import prod
 from types import SimpleNamespace
 
@@ -152,3 +154,37 @@ def test_gate_checks_numerics_before_timing(tmp_path, monkeypatch, numerics_pass
     else:
         assert not summary.exists()
         assert not result.exists()
+
+
+def test_ascend_checks_numerics_before_profiling(tmp_path, monkeypatch, capsys):
+    import flagmega.runtime
+
+    torch = pytest.importorskip("torch")
+    monkeypatch.setitem(sys.modules, "torch_npu", SimpleNamespace())
+    monkeypatch.setitem(gate.DEVICES, "ascend-910", "cpu")
+    monkeypatch.setattr(gate, "CONTEXT", 2)
+    monkeypatch.setattr(gate, "STEPS", 1)
+    state = SimpleNamespace(length=0)
+
+    def run_into(logits, next_token, input_ids, actual_state):
+        assert actual_state is state
+        logits.copy_(torch.tensor([[1.0, 0.0]]))
+        next_token.zero_()
+        state.length += 1
+
+    runtime = SimpleNamespace(
+        create_state=lambda: state,
+        create_outputs=lambda: (torch.empty((1, 2)), torch.empty((1,), dtype=torch.int32)),
+        prepare=lambda *args, **kwargs: None,
+        run_into=run_into,
+    )
+    monkeypatch.setattr(flagmega.runtime, "load", lambda *args, **kwargs: nullcontext(runtime))
+
+    def profile_decode(actual_runtime, input_ids, actual_state, logits, next_token):
+        assert actual_runtime is runtime and actual_state is state
+        assert state.length == 3
+        return {"host_graphs": 2}
+
+    monkeypatch.setattr(gate, "profile_decode", profile_decode, raising=False)
+    assert gate.decode(tmp_path, "check", "ascend-910") == 3
+    assert 'Qwen4 NPU decode profile {"host_graphs": 2}' in capsys.readouterr().err

@@ -116,9 +116,10 @@ def device_info(torch, target):
     }
 
 
-def profile_cuda_decode(runtime, accelerator, input_ids, state, logits, next_token):
-    from torch.profiler import ProfilerActivity, profile
+def profile_decode(runtime, input_ids, state, logits, next_token):
+    from flagmega.optimize.telemetry.profile.backend import _TorchBackend, _profiler_rows
 
+    backend = _TorchBackend(str(input_ids.device))
     calls = {
         spec["entry_symbol"]: spec["calls"]
         for spec in runtime.codegen.get("kernels", ()) if "entry_symbol" in spec
@@ -129,22 +130,27 @@ def profile_cuda_decode(runtime, accelerator, input_ids, state, logits, next_tok
         "step_graphs": runtime.captured_graph_count,
         "prepared_kernels": len(runtime._prepared),
     }
-    print(f"Qwen4 CUDA graph state {json.dumps(report)}", flush=True)
-    for name, capture_graph in (("default", True), ("eager", False)):
+    print(f"Qwen4 device graph state {json.dumps(report)}", file=sys.stderr, flush=True)
+    modes = [("default", True)]
+    if backend.device.type == "cuda" or report["host_graphs"]:
+        modes.append(("eager", False))
+    for name, capture_graph in modes:
         token, context = int(input_ids.item()), state.length
-        with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as profiler:
+        with backend.profiler() as profiler:
+            start = time.perf_counter()
             runtime.run_into(logits, next_token, input_ids, state, capture_graph=capture_graph)
             input_ids.copy_(next_token.reshape_as(input_ids))
-            accelerator.synchronize()
-        rows = [row for row in profiler.key_averages() if row.self_device_time_total > 0]
+            backend.synchronize()
+            profiled_wall_ms = (time.perf_counter() - start) * 1000
+        rows = _profiler_rows(profiler)
         report[name] = {
             "input_token": token,
             "context_tokens": context,
-            "device_us": sum(row.self_device_time_total for row in rows),
+            "profiled_wall_ms": profiled_wall_ms,
+            "device_ms": sum(row["device_ms"] for row in rows),
             "top_entries": [
-                {"entry": row.key, "logical_calls": calls.get(row.key, ()), "count": row.count,
-                 "device_us": row.self_device_time_total}
-                for row in sorted(rows, key=lambda row: row.self_device_time_total, reverse=True)[:12]
+                {**row, "logical_calls": calls.get(row["name"], ())}
+                for row in sorted(rows, key=lambda row: row["device_ms"], reverse=True)[:12]
             ],
         }
     return report
@@ -176,13 +182,19 @@ def decode(artifact, mode, target):
                     raise RuntimeError(f"Non-finite Qwen4 logits at token {index + 1}.")
                 if not torch.equal(input_ids, logits.argmax(dim=-1)):
                     raise RuntimeError(f"Qwen4 greedy decode disagrees with logits at token {index + 1}.")
+            if target == "ascend-910":
+                try:
+                    report = profile_decode(runtime, input_ids, state, logits, next_token)
+                    print(f"Qwen4 NPU decode profile {json.dumps(report)}", file=sys.stderr, flush=True)
+                except Exception as error:
+                    print(f"Qwen4 NPU decode profile unavailable ({error}).", file=sys.stderr, flush=True)
             return CONTEXT + STEPS
 
         for _ in range(CONTEXT):
             step()
         accelerator.synchronize()
         if mode == "profile":
-            return profile_cuda_decode(runtime, accelerator, input_ids, state, logits, next_token)
+            return profile_decode(runtime, input_ids, state, logits, next_token)
         start = time.perf_counter()
         for _ in range(STEPS):
             step()
