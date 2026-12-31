@@ -106,6 +106,9 @@ class NvidiaSm90Target(ConfiguredTarget):
             return True
         return super().prefer_scalar_vectorization(node, module)
 
+    def prepare_distribution_search(self, module):
+        return self.execution_domain_policy.prepare_quantized_decode_owners(module)
+
     @property
     def execution_domain_policy(self):
         from flagmega.compiler.targets.nvidia.sm90.decode_policy import Sm90ExecutionDomainPolicy

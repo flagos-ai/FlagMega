@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Hopper execution-domain policy for ordinary BF16 decode."""
+"""Hopper execution-domain policies for single-token decode."""
 
 from dataclasses import replace
 
@@ -9,12 +9,44 @@ from flagmega.compiler.core.passes.distributed.search.independent_task_domain im
     supports_ordinary_dense_decode,
 )
 from flagmega.compiler.core.targets.graph_policies import FttExecutionDomainPolicy
-from flagmega.ir import DType, logical_type
+from flagmega.ir import DType, QuantizedTensorType, logical_type
+from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
+from flagmega.ir.schemas.decode_geometry import is_exact_single_token
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh, with_execution_mesh
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 
+_LOCAL_DECODE_OPS = ELEMENTWISE_OP_NAMES | {
+    "math.reduce_sum", "math.signed_root_sigmoid", "nn.rms_norm", "nn.update_paged_attention_kv_cache",
+    "tensors.broadcast_to", "tensors.concat", "tensors.pad", "tensors.permute", "tensors.repack", "tensors.slice",
+}
+
 
 class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
+    def prepare_quantized_decode_owners(self, module):
+        """Keep adjacent GGUF decode operations in one ordinary CTA after task assignment."""
+        target = self.target
+        if (target.codegen_backend not in (None, "triton") or target._explicit_placement
+                or module.metadata.get("scope") != "text-decoder"
+                or module.metadata.get("kernel_program_kind") is not None
+                or not is_exact_single_token(module)):
+            return module
+        if not any(
+            node.op == "nn.grouped_matmul"
+            and isinstance(weight := module.node_map[node.inputs[1]].type, QuantizedTensorType)
+            and weight.encoding.name == "iq4_xs"
+            for node in module.nodes
+        ):
+            return module
+        owner = ExecutionMesh.fixed(1)
+        return replace(module, nodes=tuple(
+            with_execution_mesh(replace(node, metadata={**node.metadata, "kernel_program_kind": "ordinary"}), owner)
+            if (node.op in _LOCAL_DECODE_OPS and effective_execution_mesh(module, node) is None
+                and node.metadata.get("kernel_program_kind") is None)
+            else node
+            for node in module.nodes
+        ))
+
     def prepare_ordinary_decode_graph(self, module):
         if not self._supports_pdl_decode(module):
             return super().prepare_ordinary_decode_graph(module)
