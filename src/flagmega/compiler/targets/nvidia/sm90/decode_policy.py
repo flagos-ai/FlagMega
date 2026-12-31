@@ -25,18 +25,7 @@ _LOCAL_DECODE_OPS = ELEMENTWISE_OP_NAMES | {
 class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
     def prepare_quantized_decode_owners(self, module):
         """Keep adjacent GGUF decode operations in one ordinary CTA after task assignment."""
-        target = self.target
-        if (target.codegen_backend not in (None, "triton") or target._explicit_placement
-                or module.metadata.get("scope") != "text-decoder"
-                or module.metadata.get("kernel_program_kind") is not None
-                or not is_exact_single_token(module)):
-            return module
-        if not any(
-            node.op == "nn.grouped_matmul"
-            and isinstance(weight := module.node_map[node.inputs[1]].type, QuantizedTensorType)
-            and weight.encoding.name == "iq4_xs"
-            for node in module.nodes
-        ):
+        if not self.supports_iq4_xs_decode(module):
             return module
         owner = ExecutionMesh.fixed(1)
         return replace(module, nodes=tuple(
@@ -46,6 +35,21 @@ class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
             else node
             for node in module.nodes
         ))
+
+    def supports_iq4_xs_decode(self, module) -> bool:
+        """Identify fixed single-token decode graphs using native IQ4_XS expert banks."""
+        target = self.target
+        if (target.codegen_backend not in (None, "triton") or target._explicit_placement
+                or module.metadata.get("scope") != "text-decoder"
+                or module.metadata.get("kernel_program_kind") is not None
+                or not is_exact_single_token(module)):
+            return False
+        return any(
+            node.op == "nn.grouped_matmul"
+            and isinstance(weight := module.node_map[node.inputs[1]].type, QuantizedTensorType)
+            and weight.encoding.name == "iq4_xs"
+            for node in module.nodes
+        )
 
     def prepare_ordinary_decode_graph(self, module):
         if not self._supports_pdl_decode(module):

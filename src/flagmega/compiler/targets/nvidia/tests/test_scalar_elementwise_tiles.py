@@ -9,6 +9,7 @@ from flagmega import ir as fm
 from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.compiler.core.codegen.triton.families.selection.loader import portable_triton_implementation_model
+from flagmega.compiler.core.importer.blocks.ffn import encoded_weight
 from flagmega.compiler.targets.nvidia.sm90.target import NvidiaSm90Target
 
 
@@ -42,15 +43,26 @@ def test_unpacked_cast_keeps_scalar_ir_but_emits_parallel_tile(tmp_path):
     assert "tl.range(0, 4096, 1)" not in source
 
 
-@pytest.mark.parametrize(("width", "keep_scalar"), [(64, False), (512, True)])
-def test_sm90_only_avoids_large_tensor_repacks_at_projection_boundaries(width, keep_scalar):
+@pytest.mark.parametrize(
+    ("width", "iq4_experts", "keep_scalar"),
+    [(64, True, False), (512, True, True), (512, False, False)],
+)
+def test_sm90_only_avoids_large_tensor_repacks_for_iq4_expert_decode(width, iq4_experts, keep_scalar):
     class Graph(fm.Module):
         def forward(self):
-            value = self.input("value", fm.tensor_type("float32", (1, width)))
-            weight = self.input("weight", fm.tensor_type("float32", (width, width)))
+            value = self.input("value", fm.tensor_type("float32", (1, 256)))
+            weight = self.input("weight", fm.tensor_type("float32", (width, 256)))
+            residual = self.input("residual", fm.tensor_type("float32", (1, width)))
             projection = fm.F.math.matmul(value, weight, transpose_b=True)
-            result = fm.F.math.add(projection, value, name="residual")
-            self.function("main", (value, weight), (result,))
+            result = fm.F.math.add(projection, residual, name="result")
+            parameters, outputs = (value, weight, residual), (result,)
+            if iq4_experts:
+                bank = self.input("bank", fm.tensor_type("uint8", (2, 32, 136)))
+                route = self.input("route", fm.tensor_type("int32", (1, 1)))
+                expert_weight = encoded_weight(bank, dtype=fm.DType.FLOAT32, encoding="IQ4_XS")
+                outputs += (fm.F.nn.grouped_matmul(value, expert_weight, route),)
+                parameters += (bank, route)
+            self.function("main", parameters, outputs)
 
-    module = Graph(dialect="high_level", stage="imported", entry="main").build()
-    assert NvidiaSm90Target().prefer_scalar_vectorization(module.node_map["residual"], module) is keep_scalar
+    module = Graph(dialect="high_level", stage="imported", entry="main", metadata={"scope": "text-decoder"}).build()
+    assert NvidiaSm90Target().prefer_scalar_vectorization(module.node_map["result"], module) is keep_scalar

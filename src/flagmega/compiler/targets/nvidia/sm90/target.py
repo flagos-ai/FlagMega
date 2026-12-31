@@ -106,6 +106,9 @@ class NvidiaSm90Target(ConfiguredTarget):
             return True
         return super().prefer_scalar_vectorization(node, module)
 
+    def allow_scalar_boundary_repack_avoidance(self, module):
+        return self.execution_domain_policy.supports_iq4_xs_decode(module)
+
     def prepare_distribution_search(self, module):
         return self.execution_domain_policy.prepare_quantized_decode_owners(module)
 

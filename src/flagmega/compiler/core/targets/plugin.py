@@ -277,7 +277,8 @@ class ConfiguredTarget(BaseTargetPlugin):
             nbytes = prod(max_dims) * elem_bytes
         if thresholds.scalar_vectorize_min_bytes is not None and nbytes >= thresholds.scalar_vectorize_min_bytes:
             return True
-        if thresholds.repack_avoid_min_bytes is not None and nbytes >= thresholds.repack_avoid_min_bytes:
+        if (thresholds.repack_avoid_min_bytes is not None and nbytes >= thresholds.repack_avoid_min_bytes
+                and self.allow_scalar_boundary_repack_avoidance(module)):
             def _is_scalar_boundary(other_id: str) -> bool:
                 other = module.node_map.get(other_id)
                 if other is None:
@@ -292,6 +293,10 @@ class ConfiguredTarget(BaseTargetPlugin):
             ):
                 return True
         return False
+
+    def allow_scalar_boundary_repack_avoidance(self, module) -> bool:
+        """Admit boundary repack avoidance for this graph under the target's policy."""
+        return True
 
     def prepare_constant_cse(self, module):
         return module
