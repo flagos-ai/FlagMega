@@ -83,6 +83,17 @@ operands = ["source_ptr", "weights_ptr", "indices_ptr", "output_ptr"]
 kwargs = { EXPERTS = "experts", WIDTH = "width", K = "k", TILE_N = "tile", SOURCE_ROUTE_STRIDE = "source_route_stride", SOURCE_FEATURE_STRIDE = "source_feature_stride", INDICES_STRIDE = "indices_stride", OUTPUT_ROUTE_STRIDE = "output_route_stride", OUTPUT_FEATURE_STRIDE = "output_feature_stride" }
 
 [[template_recipes]]
+path = "kernels/moe/grouped_matmul/platforms/ascend/c220/c220_q4_0_gemv.py.jinja"
+kind = "native_call"
+header = "grouped_matmul/c220_q4_0_gemv platform=ascend architecture=c220"
+module = "flagmega.compiler.ops.moe.codegen.triton.kernels.platforms.ascend.c220.q4_0_grouped"
+symbol = "grouped_q4_0_gemv"
+family = "grouped_matmul"
+variant = "c220_q4_0_gemv"
+operands = ["source_ptr", "weights_ptr", "indices_ptr", "output_ptr"]
+kwargs = { EXPERTS = "experts", ROUTES = "routes", WIDTH = "width", K = "k", TILE_N = "tile", TILES_PER_PROGRAM = "tiles_per_program", SOURCE_ROUTE_STRIDE = "source_route_stride", SOURCE_FEATURE_STRIDE = "source_feature_stride", INDICES_STRIDE = "indices_stride", OUTPUT_ROUTE_STRIDE = "output_route_stride", OUTPUT_FEATURE_STRIDE = "output_feature_stride" }
+
+[[template_recipes]]
 path = "kernels/moe/grouped_matmul/nvfp4_mma.py.jinja"
 kind = "native_call"
 header = "grouped_matmul/nvfp4_mma platform=generic"

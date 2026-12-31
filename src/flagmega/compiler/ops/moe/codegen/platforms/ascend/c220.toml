@@ -3,6 +3,13 @@
 # ascend/c220 implementations and schedule rules for moe operators.
 
 [[implementations]]
+family = "grouped_matmul"
+variant = "c220_q4_0_gemv"
+parameters = { tile_n = 32, compute_num_warps = 1 }
+contract = { kernel_scheme = "q4_0_fp32", weight_encoding = "q4_0", k_alignment = 32, vector_core_work_distribution = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
 id = "tir.routed_bank_gate_up.q4_0_planar_buffered_split_k"
 family = "routed_bank_gate_up"
 variant = "q4_0_planar"

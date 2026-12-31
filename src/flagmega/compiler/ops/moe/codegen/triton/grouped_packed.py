@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Select and bind an unquantized FP32 projection over native IQ4_XS expert banks."""
+"""Select and bind FP32 projections over native packed expert banks."""
 
 from flagmega.compiler.core.codegen.triton.families.selection.core import propose_ragged
 from flagmega.compiler.core.codegen.triton.layout.operand_bindings import _pointer
@@ -9,33 +9,41 @@ from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_executio
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
-def propose_grouped_iq4_xs(node, context, source, parameters):
+def propose_grouped_packed(node, context, source, parameters):
     result = tensor_of(node.type)
     tokens, routes, width = result.shape
     k = source.shape[-1]
     if (
-        tokens.value != 1 or not k.is_fixed or k.fixed_value % 256
+        tokens.value != 1 or not k.is_fixed
         or source.dtype != DType.FLOAT32 or result.dtype != DType.FLOAT32
-        or parameters["encoding"] != "iq4_xs" or parameters["scale_block"] is not None
+        or parameters["scale_block"] is not None
         or effective_execution_mesh(context.module, node) != ExecutionMesh.dynamic()
     ):
         return None
     family = "grouped_matmul"
-    native = context.implementations(family, node=node, kernel_scheme="iq4_xs_fp32")
+    scheme = f"{parameters['encoding']}_fp32"
+    native = tuple(impl for impl in context.implementations(family, node=node, kernel_scheme=scheme)
+                   if k.fixed_value % impl.contract["k_alignment"] == 0)
     if not native:
         return None
-    tile = native[0].parameters["tile_n"]
-    work = tokens * routes.fixed_value * -(-width.fixed_value // tile)
-    return propose_ragged(node, context, family, work, implementations=native, semantic_parameters=parameters)
+    implementation = native[0]
+    width_tiles = -(-width.fixed_value // implementation.parameters["tile_n"])
+    tiles = routes.fixed_value * width_tiles
+    tile_size = 1
+    if implementation.contract.get("vector_core_work_distribution"):
+        tile_size = -(-tiles // context.target.capability.vector_core_num)
+    return propose_ragged(node, context, family, tokens * tiles, tile=tile_size, implementations=native,
+                          semantic_parameters=parameters)
 
 
-def bind_grouped_iq4_xs(parameters, source, weights, indices, result, width, k):
+def bind_grouped_packed(parameters, source, weights, indices, result, routes, width, k):
     source_strides = source["abi"]["scalar_storage_strides"]
     output_strides = result["abi"]["scalar_storage_strides"]
     return {
         "source_ptr": _pointer(source), "weights_ptr": _pointer(weights),
         "indices_ptr": _pointer(indices), "output_ptr": _pointer(result),
         "experts": parameters["experts"], "width": width, "k": k, "tile": parameters["tile_n"],
+        "routes": routes, "tiles_per_program": parameters["task_mapping"]["tile_size"],
         "source_route_stride": source_strides[-2] if len(source_strides) == 3 else 0,
         "source_feature_stride": source_strides[-1],
         "indices_stride": indices["abi"]["scalar_storage_strides"][-1],

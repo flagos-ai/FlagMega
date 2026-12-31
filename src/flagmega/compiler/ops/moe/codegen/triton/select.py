@@ -17,7 +17,7 @@ from flagmega.compiler.core.codegen.triton.layout.operand_bindings import (
     _static_shape,
 )
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
-from flagmega.compiler.ops.moe.codegen.triton.grouped_iq4_xs import bind_grouped_iq4_xs, propose_grouped_iq4_xs
+from flagmega.compiler.ops.moe.codegen.triton.grouped_packed import bind_grouped_packed, propose_grouped_packed
 from flagmega.compiler.ops.tensor.codegen.triton.quantize import quantized_weight_parameters, weight_load
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.errors import CodegenError
@@ -164,7 +164,7 @@ class MoeCandidateProvider:
                     raise CodegenError("Grouped quantized matmul requires a row-major [E, N, K] weight bank.")
                 params.update(quantized_weight_parameters(weights_node))
                 params["experts"] = weights.shape[0].fixed_value
-                if (native := propose_grouped_iq4_xs(node, context, source, params)) is not None:
+                if (native := propose_grouped_packed(node, context, source, params)) is not None:
                     return native
             portable = tuple(
                 impl for impl in context.implementations(family, node=node) if is_portable_variant(impl.variant)
@@ -477,8 +477,8 @@ def grouped_matmul_call(raw):
             }
         return base
     weights = _input(raw, "weights")
-    if variant == "sm90_iq4_xs_gemv":
-        return bind_grouped_iq4_xs(raw["parameters"], source, weights, indices, result, width, k)
+    if variant in ("sm90_iq4_xs_gemv", "c220_q4_0_gemv"):
+        return bind_grouped_packed(raw["parameters"], source, weights, indices, result, routes, width, k)
     if encoding is None:
         experts = _shape(weights)[0]
         coordinates = ("_fm_expert", "_fm_col[:, None]", "_fm_k[None, :]") if transpose else (
