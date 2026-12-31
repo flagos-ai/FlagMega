@@ -32,6 +32,28 @@ def test_read_next_token_reuses_completed_host_copy_until_input_mutation():
     runtime._bank_stream.synchronize.assert_called_once_with()
 
 
+def test_prepare_host_staged_decode_without_an_expert_bank():
+    from flagmega.runtime.host_staged.decode_entry import HostStagedDecodeEntry
+
+    runtime = object.__new__(HostStagedDecodeEntry)
+    runtime._staging_device = False
+    runtime._clear_cuda_graphs = Mock()
+    runtime._clear_step_graphs = Mock()
+    runtime._validate_step = Mock(return_value=0)
+    runtime._stage_rows = Mock(return_value=())
+    runtime._copy_rows = Mock()
+    runtime._binding_values = Mock(return_value={"input": "ids"})
+    runtime._prepare_bound = Mock()
+    runtime._prepare_io_guard = Mock()
+    runtime._compute_ple_split_index = Mock()
+    assert not hasattr(runtime, "_expert_bank")
+
+    runtime.prepare("ids", "state", logits="logits", next_token="token")
+
+    runtime._prepare_bound.assert_called_once_with({"input": "ids"})
+    runtime._clear_step_graphs.assert_not_called()
+
+
 def test_host_lookup_gathers_into_caller_memory(tmp_path, monkeypatch):
     from flagmega.runtime.host_staged.decode_entry import ArtifactHostLookupTable
 

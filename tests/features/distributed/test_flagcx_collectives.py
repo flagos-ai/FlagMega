@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Communication handles are runtime data, independent of the compiled kernel."""
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -16,21 +15,20 @@ pytestmark = pytest.mark.requires_flagcx
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_PROBE_MODULE = 'flagmega.compiler.core.codegen.triton.tests.distribution.test_context_handle_abi'
+_PROBE_MODULE = 'tests.features.distributed.test_flagcx_collectives'
 
 
 def _compile_context(package_path, memory, communication, mode_token):
     import torch
+    from flagmega.abi.programs.contracts import program_source_records
+    from flagmega.runtime.core.loader import _load_program_sources
     from flagmega.runtime.core.tensor_abi import _torch_dtype
     from flagmega.runtime.hal.nvidia.launch import compilation_options
     from flagmega.runtime.backends.triton.prepared import ResourceContract
 
     path = Path(package_path)
     package = json.loads((path / 'codegen.json').read_text())
-    spec = importlib.util.spec_from_file_location('_flagmega_context_cache_probe', path / package['source'])
-    generated = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = generated
-    spec.loader.exec_module(generated)
+    generated = _load_program_sources(path, package, program_source_records(package), "_context_cache_probe")
     values = {}
     for arg in package['runtime_binding']['arguments']:
         values[arg['name']] = torch.empty(256, dtype=_torch_dtype(torch, package['test_argument_dtypes'][arg['name']]),
@@ -71,14 +69,17 @@ def _package(tmp_path):
 
 
 def test_generated_handle_arguments_have_a_runtime_abi(tmp_path):
+    from flagmega.compiler.core.codegen.triton.tests._program_sources import read_program_sources
+
     package = _package(tmp_path)
     assert package.get('device_context_abi') == 'runtime-handles/v2'
     assert 'device_dptr' not in package['signature_arguments']
     assert 'device_mem_ptr' in package['signature_arguments']
     assert 'device_comm_ptr' in package['signature_arguments']
     assert 'device_context_mode' in package['signature_arguments']
-    assert 'device_context_mode: tl.constexpr' in (tmp_path / package['source']).read_text()
-    assert 'device_dptr: tl.constexpr' not in (tmp_path / package['source']).read_text()
+    source = read_program_sources(tmp_path, package)
+    assert 'device_context_mode: tl.constexpr' in source
+    assert 'device_dptr: tl.constexpr' not in source
 
 
 @pytest.mark.gpu

@@ -95,7 +95,7 @@ class TensorTransformCandidateProvider:
             and node.metadata.get("kernel_program_kind") in (None, "ordinary")
             and single_block_type and mesh in (None, ExecutionMesh.fixed((1,)), ExecutionMesh.dynamic())
         )
-        sym_gpu_tiled = single_gpu_mesh and not rows.is_fixed and not corex_g32_diagnostic(context)
+        sym_gpu_tiled = single_gpu_mesh and rows is not None and not rows.is_fixed and not corex_g32_diagnostic(context)
         tiled = rows is not None and all(dim.is_fixed for dim in features) and (
             mesh == ExecutionMesh.dynamic() or sym_gpu_tiled
         )

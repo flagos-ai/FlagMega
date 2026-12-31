@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.compiler.core.codegen.triton.tests._program_sources import read_program_sources
 import ast
 import os
 import subprocess
@@ -11,6 +10,7 @@ import pytest
 
 from flagmega import CompileOptions, Compiler
 from flagmega.compiler.core.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton.tests._program_sources import read_program_sources
 from flagmega.compiler.core.codegen.triton.tests.test_generic_elementwise_package import _module
 
 _FORBIDDEN = ("libdevice", "tle.gpu", "inline_asm_elementwise", "tl.div_rn",
@@ -84,11 +84,11 @@ def test_ascend_generated_hybrid_gguf_package(tmp_path, capsys):
 
 
 def _run_ascend_package(tmp_path, graph, inputs, expected, *, placement=None):
-    import importlib.util
-
     import torch
 
     from flagmega.artifacts import load_artifact, write_artifact
+    from flagmega.runtime import load
+    from flagmega.runtime.programs.execution.call_graph_dispatch import CallGraphDispatch
 
     if not os.environ.get("ASCEND_RT_VISIBLE_DEVICES"):
         pytest.skip("Ascend device visibility must be set for live tests")
@@ -100,23 +100,34 @@ def _run_ascend_package(tmp_path, graph, inputs, expected, *, placement=None):
     manifest, _ = load_artifact(path)
     package = manifest["codegen"]
     assert package["platform"] == "ascend"
-    spec = importlib.util.spec_from_file_location("ascend_kernels", path / package["source"])
-    generated = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(generated)
+    assert all(not kernel["requires_grid_wide_sync"] for kernel in package["kernels"])
     output = [torch.empty_like(value, device="npu:0") for value in expected]
-    pools = package["runtime_binding"]["pools"]
-    runtime_pool = [torch.empty(pool["nbytes"], dtype=torch.uint8, device="npu:0") for pool in pools]
     device_inputs = [value.to("npu:0") for value in inputs]
-    args = device_inputs + output + runtime_pool
-    for kernel in package["kernels"]:
-        assert not kernel["requires_grid_wide_sync"]
-        getattr(generated, kernel["symbol"])[tuple(kernel["grid"])](
-            *args, num_warps=kernel["num_warps"], num_stages=1,
-        )
-    torch.npu.synchronize()
+    with load(path, device="npu:0") as runtime:
+        CallGraphDispatch.prepare(runtime, *device_inputs, *output)
+        CallGraphDispatch.run_into(runtime, *device_inputs, *output)
+        torch.npu.synchronize()
     for actual, reference in zip(output, expected, strict=True):
         torch.testing.assert_close(actual.cpu(), reference, rtol=2e-5, atol=2e-4)
     return device_inputs
+
+
+def _native_projection(n, k, encoding, precision=None):
+    from flagmega import ir
+    from flagmega.compiler.core.importer.blocks.ffn import scaled_projection
+    from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
+
+    block_k = block_elements(encoding)
+
+    class Projection(ir.Module):
+        def forward(self):
+            value = self.input("value", ir.tensor_type("float32", (1, k)))
+            weights = self.input("weight", ir.tensor_type("uint8", (n, k // block_k * BLOCK_BYTES[encoding])))
+            result = scaled_projection(value, weights, None, weight_block_n=1, weight_block_k=block_k,
+                                       weight_encoding=encoding, activation_quantization=precision)
+            self.function("main", (value, weights), (result,))
+
+    return Projection(dialect="high_level", stage="imported", entry="main").build()
 
 
 @pytest.mark.gpu
@@ -126,10 +137,58 @@ def _run_ascend_package(tmp_path, graph, inputs, expected, *, placement=None):
     ("Q5_K", "ggml_q8_1_ds4"),
 ])
 def test_ascend_native_quantized_projection(tmp_path, encoding, precision):
-    from flagmega.compiler.core.codegen.triton.tests.kernels.block_fp8.test_native_q8_1 import _projection
+    import numpy as np
+    import torch
 
-    graph, operands, reference = _projection(encoding, precision)
-    _run_ascend_package(tmp_path, graph, tuple(operands.values()), (reference,))
+    from tests.data.iq4 import packed_rows
+
+    if encoding == "Q5_K":
+        # Zero weight codes isolate the affine minimum correction. Use a different
+        # minimum in every group, including the ones split across header bytes.
+        minima = np.array([1, 3, 5, 7, 23, 41, 53, 63], dtype=np.uint8)
+        packed = np.zeros((32, 176), dtype=np.uint8)
+        packed[:, 2:4] = np.frombuffer(np.float16(0.125).tobytes(), dtype=np.uint8)
+        packed[:, 8:12] = minima[:4] | ((minima[4:] >> 4) << 6)
+        packed[:, 12:16] = (minima[4:] & 15) << 4
+        decoded = np.broadcast_to(np.repeat(-0.125 * minima, 32), (32, 256)).astype(np.float32)
+    else:
+        packed, decoded = packed_rows(encoding, rows=32, blocks=1)
+    activation = np.arange(256, dtype=np.float32).reshape(1, -1) / 37.0 - 2.0
+    activation[:, :32] = 0.0
+    activation[:, 32:35] = [1.0, 0.5 / 127, -0.5 / 127]
+    groups = activation.reshape(-1, 32)
+    maximum = np.max(np.abs(groups), axis=1, keepdims=True)
+    fp32 = precision == "ggml_q8_1_fp32"
+    if fp32 or precision == "ggml_q8_1_ds4":
+        inverse = np.float32(127) / np.where(maximum > 0, maximum, np.float32(1))
+        scales = np.where(maximum > 0, np.float32(1) / inverse, np.float32(0))
+        divided = groups * inverse
+    else:
+        scales = maximum / np.float32(127)
+        divided = groups / np.where(scales > 0, scales, np.float32(1))
+    magnitude = np.abs(divided)
+    integer = np.floor(magnitude)
+    codes = np.copysign(integer + (magnitude - integer >= 0.5), divided)
+    narrow_scales = scales.astype(np.float16).astype(np.float32)
+    if encoding == "Q5_K":
+        sums = codes.sum(axis=1, keepdims=True) * scales
+        narrow_sums = sums.astype(np.float16).astype(np.float32)
+        wide = sums.T @ (-0.125 * minima)
+        narrow = narrow_sums.T @ (-0.125 * minima)
+        implicit = (codes * narrow_scales).sum(axis=1) @ (-0.125 * minima)
+        assert np.max(np.abs(wide - narrow)) > 0.01
+        assert np.max(np.abs(narrow - implicit)) > 0.01
+        expected = np.broadcast_to(wide if fp32 else narrow, (1, 32)).copy().astype(np.float32)
+    else:
+        operand = (codes * (scales if fp32 else narrow_scales)).reshape(1, -1)
+        expected = operand @ decoded.reshape(32, 256).T
+        if fp32:
+            narrow = (codes * narrow_scales).reshape(1, -1) @ decoded.reshape(32, 256).T
+            assert np.max(np.abs(expected - narrow)) > 0.01
+    assert np.max(np.abs(expected - activation @ decoded.reshape(32, 256).T)) > 0.01
+    graph = _native_projection(32, 256, encoding, precision)
+    operands = torch.from_numpy(activation), torch.from_numpy(packed)
+    _run_ascend_package(tmp_path, graph, operands, (torch.from_numpy(expected),))
 
 
 @pytest.mark.gpu
@@ -138,16 +197,14 @@ def test_ascend_native_q6_k_projection(tmp_path):
     import torch
 
     from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
-    from flagmega.compiler.core.codegen.triton.tests.kernels.block_fp8.test_q6_k_dp4a import _projection
-
-    graph = _projection()
+    graph = _native_projection(32, 512, "Q6_K", "ggml_q8_1")
     generator = torch.Generator().manual_seed(621)
     value = torch.randn((1, 512), generator=generator)
     value[:, :32] = 0
     weight = torch.randint(0, 256, (32, 2, 210), dtype=torch.uint8, generator=generator)
     weight[:, 0, 208:210] = torch.tensor([0, 36], dtype=torch.uint8)
     weight[:, 1, 208:210] = torch.tensor([0, 160], dtype=torch.uint8)
-    operands = {"value": value, "weight": weight.reshape(32, 420), "scale": torch.ones((32, 2))}
+    operands = {"value": value, "weight": weight.reshape(32, 420)}
     reference = TorchEvaluator(DictWeightResolver({})).run(graph, operands)
     _run_ascend_package(tmp_path, graph, tuple(operands.values()), reference)
 
@@ -179,13 +236,9 @@ def test_ascend_iq4_nl(tmp_path, operator):
         inputs = torch.tensor([1], dtype=torch.int32), torch.from_numpy(weights)
         reference = decoded[1:2]
     else:
-        graph = primitive_module(
-            ir.get_definition("math.block_scaled_matmul"),
-            (ir.tensor_type("float32", (1, 32)), weight_type, ir.tensor_type("float32", (2, 1))),
-            weight_encoding="IQ4_NL", weight_block_n=1, weight_block_k=32,
-        )
+        graph = _native_projection(2, 32, "IQ4_NL")
         value = torch.arange(32, dtype=torch.float32)[None, :] / 32
-        inputs = value, torch.from_numpy(weights), torch.ones((2, 1))
+        inputs = value, torch.from_numpy(weights)
         reference = value @ decoded.T
     _run_ascend_package(tmp_path, graph, inputs, (reference,))
 
@@ -195,12 +248,14 @@ def test_ascend_iq4_nl(tmp_path, operator):
 def test_ascend_routing_matches_reference(tmp_path):
     import torch
 
-    from flagmega.compiler.core.codegen.triton.tests.kernels.test_dense_routing_kernels import _routing
+    from flagmega import ir
+    from flagmega.ir.ops.tests.primitive_helpers import primitive_module
 
-    graph = _routing(256, k=8, scoring="softmax", normalize=True)
+    graph = primitive_module(ir.get_definition("nn.moe_route"), (ir.tensor_type("float32", (1, 256)),),
+                             topk=8, score_fn="softmax", normalize=True)
     logits = torch.linspace(-1, 1, 256)[None, :]
     probabilities, indices = logits.softmax(dim=-1).topk(8)
-    _run_ascend_package(tmp_path, graph, (logits,), (probabilities / probabilities.sum(-1, keepdim=True), indices))
+    _run_ascend_package(tmp_path, graph, (logits,), (indices.int(), probabilities / probabilities.sum(-1, keepdim=True)))
 
 
 @pytest.mark.gpu
@@ -224,8 +279,8 @@ def test_ascend_dsa_attention_matches_reference(tmp_path, head_dim, width, round
             topk = self.input("topk", ir.tensor_type("int32", (1, width)), id="topk")
             state = self.input("state", config.ref_type, id="state")
             layer = ir.F.builtin.scalar_const(ir.tensor_type("int32", ()), 0)
-            result = ir.F.nn.dsa_paged_attention(
-                query, topk, state, layer, scale=0.25, layout=("seq", "head", "dim"), hidden_size=2 * head_dim,
+            result = ir.F.nn.paged_attention(
+                query, state, layer, topk, scale=0.25, layout=("seq", "head", "dim"), hidden_size=2 * head_dim,
                 probability_rounding=rounding,
             )
             self.function("main", (query, topk, state), (result,))
@@ -262,8 +317,8 @@ def test_ascend_qsa_ranking_matches_reference(tmp_path):
             state = self.input("state", config.ref_type, id="state")
             norm = self.input("norm", ir.tensor_type("bfloat16", (32,)), id="norm")
             layer = ir.F.builtin.scalar_const(ir.tensor_type("int32", ()), 0)
-            result = ir.F.nn.qsa_indexer(query, state, layer, norm, compress_ratio=4, token_budget=8,
-                                         rotary_dim=16, theta=1e7, epsilon=1e-6)
+            result = ir.F.nn.sparse_index_select(query, state, layer, norm, pool_size=4, topk=8, tail=True,
+                                                 rotary_dim=16, theta=1e7, epsilon=1e-6)
             self.function("main", (query, state, norm), (result,))
 
     graph = Indexer(dialect="high_level", stage="imported", entry="main").build()
@@ -307,9 +362,7 @@ def test_ascend_greedy_sample_matches_reference(tmp_path, has_nan):
 def test_ascend_small_block_projection_masks_row_and_block_tails(tmp_path, encoding):
     import torch
 
-    from flagmega import ir
     from flagmega.ir.formats.quantized import BLOCK_BYTES, decode_native_rows
-    from flagmega.ir.ops.tests.primitive_helpers import primitive_module
 
     n, k = 65, 96
     generator = torch.Generator().manual_seed(42)
@@ -319,14 +372,8 @@ def test_ascend_small_block_projection_masks_row_and_block_tails(tmp_path, encod
     packed[..., :2] = scales[..., None].view(torch.uint8)
     packed = packed.flatten(1)
     reference = activation @ decode_native_rows(packed, encoding, logical_k=k).T
-    scale = torch.ones((n, k // 32))
-    graph = primitive_module(
-        ir.get_definition("math.block_scaled_matmul"),
-        tuple(ir.tensor_type(dtype, tensor.shape)
-              for dtype, tensor in zip(("float32", "uint8", "float32"), (activation, packed, scale), strict=True)),
-        weight_encoding=encoding, weight_block_n=1, weight_block_k=32, output_data_type="float32",
-    )
-    _run_ascend_package(tmp_path, graph, (activation, packed, scale), (reference,))
+    graph = _native_projection(n, k, encoding)
+    _run_ascend_package(tmp_path, graph, (activation, packed), (reference,))
 
 
 def test_ascend_packed_embedding_partitions_wide_byte_rows(tmp_path):

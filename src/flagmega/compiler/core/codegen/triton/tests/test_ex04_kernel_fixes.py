@@ -1224,8 +1224,10 @@ def test_symbolic_fused_hyper_inject_and_reduce_scale_cast_gpu_parity(tmp_path):
     from flagmega.ir.types.dim_expr import dim
     from flagmega.runtime import load
 
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA required")
+    from tests.devices import nvidia_capability
+
+    if nvidia_capability() != (12, 0):
+        pytest.skip("requires NVIDIA SM120")
     tokens = dim("tokens", minimum=1, maximum=16)
 
     class FusedGpu(Module):

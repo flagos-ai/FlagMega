@@ -183,9 +183,10 @@ def test_exclusive_cache_update_rendezvous_then_latent_attention(tmp_path, sched
     # Bound the child lifetime: the regression was a device barrier deadlock.
     result = subprocess.run(
         [
-            sys.executable, "-m", "flagmega.compiler.core.codegen.triton.tests.distribution.test_grid_rendezvous_participation",
-            str(tmp_path), schedule
+            sys.executable, "-c", "import runpy, sys; runpy.run_path(sys.argv.pop(1), run_name='__main__')",
+            str(Path(__file__).resolve()), str(tmp_path), schedule
         ],
+        cwd=Path(__file__).resolve().parents[8],
         env=dict(os.environ, OMP_NUM_THREADS="4", MKL_NUM_THREADS="4"),
         capture_output=True,
         text=True,
