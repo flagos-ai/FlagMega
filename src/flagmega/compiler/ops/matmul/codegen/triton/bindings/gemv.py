@@ -233,6 +233,7 @@ def _dense_matmul_mma_call(raw) -> dict[str, object]:
         # tile up to the next power of two; m_mask (< m_active_extent) drops the
         # padding rows on load and store, so results are unaffected.
         "local_m_padded": local_m_padded,
+        "ordered_mma": raw["semantic_attrs"].get("reduction_order") == "mma_k16",
         "block_m": block_m,
         "local_k_capacity": local_k,
         "local_n_capacity": local_n,

@@ -87,7 +87,8 @@ def _propose_logical(
             return False
         if implementation.variant in ("mma", "mma_scalar") and (
                 node.attrs.get("transpose_a")
-                or (_local_leading_rows(context.module.node_map[node.inputs[0]].type) or 1) <= 1
+                or (not implementation.facts.get("ordered_mma_accumulation", False)
+                    and (_local_leading_rows(context.module.node_map[node.inputs[0]].type) or 1) <= 1)
                 or _scalar_dtype(input_type) not in (DType.BFLOAT16, DType.FLOAT16)
                 or _scalar_dtype(input_type) != _scalar_dtype(rhs_type)):
             return False

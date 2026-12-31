@@ -75,6 +75,9 @@ def _supports_reduction_order(implementation, attrs):
     from flagmega.ir.ops.math.matmul import SPLIT_K4_REDUCTION_ORDER
 
     order = attrs.get("reduction_order", "relaxed")
+    required_order = implementation.contract.get("required_reduction_order")
+    if required_order is not None and order != required_order:
+        return False
     split_k4 = implementation.facts.get("split_k4_ordered_mma_accumulation", False)
     split_mode = implementation.parameters.get("accumulation_mode") == "split_k4_mma"
     if split_k4 or split_mode:
