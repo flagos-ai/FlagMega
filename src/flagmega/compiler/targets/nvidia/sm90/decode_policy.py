@@ -41,7 +41,9 @@ class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
                 or module.metadata.get("numerical_contract") is not None
                 or module.metadata.get(BINDING_KEY, {}).get("is_static_point") is not True):
             return False
-        # Explicit numerical profiles may require intermediates with distinct buffer owners.
+        # Head-wise normalization requires a separate distribution contract.
+        if any(node.op == "nn.rms_norm" and logical_type(node.type).rank > 2 for node in module.nodes):
+            return False
         attentions = tuple(node for node in module.nodes if node.op == "nn.paged_attention")
         if not attentions or not any(node.op == "nn.greedy_sample" for node in module.nodes):
             return False

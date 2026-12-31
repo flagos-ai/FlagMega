@@ -124,7 +124,7 @@ def test_nvfp4_dispatches_sm120_mma_and_gemv_and_sm90_local(tmp_path):
     )
 
 
-def test_iq4_xs_dispatches_nvidia_dp4a_on_sm120_and_local_on_sm90(tmp_path):
+def test_iq4_xs_dispatches_dp4a_on_sm120_and_native_projection_on_sm90(tmp_path):
     n, k = 256, 256
     # IQ4_XS stores 136 bytes per 256-element superblock.
     class Iq4Model(Module):
@@ -147,8 +147,8 @@ def test_iq4_xs_dispatches_nvidia_dp4a_on_sm120_and_local_on_sm90(tmp_path):
     assert "# flagmega-kernel: quantized_matmul/nvidia_dp4a" in _compile_source(
         mod, "nvidia-sm120", tmp_path / "sm120_dp4a"
     )
-    assert "# flagmega-kernel: quantized_matmul/portable" in _compile_source(
-        mod, "nvidia-sm90", tmp_path / "sm90_dp4a"
+    assert "# flagmega-kernel: quantized_matmul/sm90_native_projection" in _compile_source(
+        mod, "nvidia-sm90", tmp_path / "sm90_native"
     )
 
 

@@ -53,8 +53,9 @@ def test_native_quantized_projection_covers_each_output_tile(topology, rows, wid
     params = candidate.parameters
     recipe = TaskLaunchRecipe.from_data(params["task_mapping"])
     assert params["encoding"] == encoding.lower()
+    assert params["variant"] == "sm90_native_projection"
     assert recipe.program_kind.value == "ordinary"
-    assert recipe.work_size * params["tile_n"] == rows
+    assert recipe.work_size * params["gemv_tile_n"] == rows
     assert recipe.tile_size == 1
 
 
