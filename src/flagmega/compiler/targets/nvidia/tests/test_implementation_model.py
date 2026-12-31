@@ -79,6 +79,7 @@ def test_sm90_dense_gemv_tiles_bf16_cooperative_decode(rows, dtype, distributed,
         assert selected.id == candidate_id
         assert selected.parameters["tile_n"] == 8
         assert selected.parameters["block_k"] == 128
+        assert selected.parameters["reduction_pipeline_stages"] == 2
 
 
 def test_selected_tir_records_and_revalidates_the_concrete_implementation_model():

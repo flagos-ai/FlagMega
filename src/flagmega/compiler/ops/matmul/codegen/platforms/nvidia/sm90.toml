@@ -7,7 +7,7 @@ family = "dense_matmul"
 variant = "gemv"
 priority = 85
 # Reuse each activation load across output channels and keep the K128 fold.
-parameters = { block_k = 128, tile_n = 8 }
+parameters = { block_k = 128, tile_n = 8, reduction_pipeline_stages = 2 }
 contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, transpose_b = true }
 facts = { required_codegen_backend = "triton" }
 
