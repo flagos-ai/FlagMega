@@ -28,7 +28,7 @@ def test_sm90_singleton_qkv_cache_regions_keep_ref_identity(advance, tmp_path):
             wk = self.input("wk", ir.tensor_type(dtype, (kv_heads * head_dim, width)))
             wv = self.input("wv", ir.tensor_type(dtype, (kv_heads * head_dim, width)))
             table = self.input("rope", ir.tensor_type(ir.DType.FLOAT32, (batch.tokens, 2, head_dim // 2)))
-            state = self.input("state", state_config.ref_type)
+            state = self.input("state", state_config.ref_type, id="state")
             layer = self.input("layer", ir.tensor_type(ir.DType.INT32, ()))
             no_advance = ir.F.builtin.scalar_const(ir.tensor_type(ir.DType.BOOL, ()), False)
             advance_value = ir.F.builtin.scalar_const(ir.tensor_type(ir.DType.BOOL, ()), advance)
