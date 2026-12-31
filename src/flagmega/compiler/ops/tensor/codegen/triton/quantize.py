@@ -74,8 +74,9 @@ def weight_load(raw, formal, width, k, *, expert=None, affine_minimum=False):
         else:
             decoded = f"({decoded}) * {NVFP4_GLOBAL_SCALE!r}"
     else:
-        value = f"tl.load({_address(codes, dims)}, _fm_live, 0)"
         dtype = codes["abi"]["scalar_dtype"]
+        padding = "0.0" if dtype == DType.FLOAT8_E4M3FN else "0"
+        value = f"tl.load({_address(codes, dims)}, _fm_live, {padding})"
         if dtype == "uint8":
             value += ".to(tl.int8, bitcast=True)"
         decoded, helper = f"{value}.to(tl.float32) * {scale}.to(tl.float32)", ""
