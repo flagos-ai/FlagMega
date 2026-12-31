@@ -67,11 +67,12 @@ def test_ascend_generated_package_excludes_gpu_intrinsics(tmp_path, op):
 
 
 @pytest.mark.full_model
-def test_ascend_generated_hybrid_gguf_package(tmp_path, capsys):
+@pytest.mark.parametrize("mixed_k32", [False, True])
+def test_ascend_generated_hybrid_gguf_package(tmp_path, capsys, mixed_k32):
     from flagmega.cli import main
     from flagmega.compiler.core.importer.tests.test_qwen4_gguf import build_split_checkpoint
 
-    shards, _, _ = build_split_checkpoint(tmp_path, finite_weights=True)
+    shards, _, _ = build_split_checkpoint(tmp_path, finite_weights=True, mixed_k32=mixed_k32)
     path = tmp_path / "artifact"
     assert main(["compile", "--model", str(shards[0]), "--full-model",
                  "--target", "ascend-910", "--emit-executable", "--no-rdata-cache",
@@ -81,6 +82,9 @@ def test_ascend_generated_hybrid_gguf_package(tmp_path, capsys):
     ast.parse(source)
     for forbidden in _FORBIDDEN:
         assert forbidden not in source
+    if mixed_k32:
+        assert "_flagmega_fp8_roundtrip(_fm_units)" in source
+        assert ".to(tl.float8e4nv)" not in source
 
 
 def _run_ascend_package(tmp_path, graph, inputs, expected, *, placement=None):
@@ -358,8 +362,12 @@ def test_ascend_greedy_sample_matches_reference(tmp_path, has_nan):
 
 @pytest.mark.gpu
 @pytest.mark.ascend
-@pytest.mark.parametrize("encoding", ["Q4_0", "Q8_0"])
-def test_ascend_small_block_projection_masks_row_and_block_tails(tmp_path, encoding):
+@pytest.mark.parametrize(("encoding", "precision"), [
+    ("Q4_0", None),
+    ("Q8_0", None),
+    ("Q4_0", "dynamic_fp8"),
+])
+def test_ascend_small_block_projection_masks_row_and_block_tails(tmp_path, encoding, precision):
     import torch
 
     from flagmega.ir.formats.quantized import BLOCK_BYTES, decode_native_rows
@@ -371,8 +379,15 @@ def test_ascend_small_block_projection_masks_row_and_block_tails(tmp_path, encod
     scales = torch.randn((n, k // 32), generator=generator).half() / 32
     packed[..., :2] = scales[..., None].view(torch.uint8)
     packed = packed.flatten(1)
-    reference = activation @ decode_native_rows(packed, encoding, logical_k=k).T
-    graph = _native_projection(n, k, encoding)
+    operand = activation
+    if precision == "dynamic_fp8":
+        groups = activation.reshape(-1, 32)
+        maximum = groups.abs().amax(dim=-1, keepdim=True)
+        scale = torch.where(maximum > 0, maximum / 448.0, 1.0)
+        rounded = (groups / scale).clamp(-448.0, 448.0).to(torch.float8_e4m3fn).float()
+        operand = (rounded * scale).reshape_as(activation)
+    reference = operand @ decode_native_rows(packed, encoding, logical_k=k).T
+    graph = _native_projection(n, k, encoding, precision)
     _run_ascend_package(tmp_path, graph, (activation, packed), (reference,))
 
 

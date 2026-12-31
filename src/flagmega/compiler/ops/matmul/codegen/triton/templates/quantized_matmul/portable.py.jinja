@@ -13,6 +13,13 @@ _flagmega_fp16_roundtrip({{ value }})
 ({{ value }}).to(tl.float16).to(tl.float32)
 {%- endif %}
 {%- endmacro %}
+{% macro fp8_roundtrip(value) -%}
+{% if triton_software_fp8_roundtrip | default(false) -%}
+_flagmega_fp8_roundtrip({{ value }})
+{%- else -%}
+({{ value }}).to(tl.float8e4nv).to(tl.float32)
+{%- endif -%}
+{%- endmacro %}
 {% set stored_half_modes = ("ggml_q8_1", "ggml_q8_1_ds4", "q8_1_rne") %}
 {% if triton_software_fp16_roundtrip | default(false) and render_calls | selectattr("mode", "defined") | selectattr("mode", "in", stored_half_modes) | list %}
 @triton.jit
@@ -30,6 +37,24 @@ def _flagmega_fp16_roundtrip(value):
     nearest = lower + ((delta > 0.5) | ((delta == 0.5) & ((lower.to(tl.int32) & 1) != 0)))
     subnormal_bits = (nearest * 5.960464477539063e-08).to(tl.int32, bitcast=True)
     payload = tl.where(subnormal, subnormal_bits, rounded)
+    result = ((bits & -2147483648) | payload).to(tl.float32, bitcast=True)
+    return tl.where(magnitude > 0x7f800000, value, result)
+{% endif %}
+{% if triton_software_fp8_roundtrip | default(false) and render_calls | selectattr("mode", "defined") | selectattr("mode", "equalto", "dynamic_fp8") | list %}
+@triton.jit
+def _flagmega_fp8_roundtrip(value):
+    # The input is clamped to the finite E4M3FN range. Round normals to
+    # three fraction bits and subnormals to multiples of 2**-9.
+    bits = value.to(tl.int32, bitcast=True)
+    magnitude = bits & 0x7fffffff
+    normal_bits = (magnitude + 0x7ffff + ((magnitude >> 20) & 1)) & 0x7ff00000
+    subnormal = magnitude < 0x3c800000
+    units = tl.where(subnormal, magnitude.to(tl.float32, bitcast=True), 0.0) * 512.0
+    lower = tl.floor(units)
+    delta = units - lower
+    nearest = lower + ((delta > 0.5) | ((delta == 0.5) & ((lower.to(tl.int32) & 1) != 0)))
+    subnormal_bits = (nearest * 0.001953125).to(tl.int32, bitcast=True)
+    payload = tl.where(subnormal, subnormal_bits, normal_bits)
     result = ((bits & -2147483648) | payload).to(tl.float32, bitcast=True)
     return tl.where(magnitude > 0x7f800000, value, result)
 {% endif %}
@@ -55,7 +80,8 @@ def {{ call.symbol }}({{ call.signature }}):
 {% elif call.mode == "dynamic_fp8" %}
             _fm_max = tl.max(tl.abs(_fm_x), 0)
             _fm_scale = tl.where(_fm_max > 0, {{ divide("_fm_max", "448.0") }}, 1.0)
-            _fm_x = tl.clamp({{ divide("_fm_x", "_fm_scale") }}, -448.0, 448.0).to(tl.float8e4nv).to(tl.float32) * _fm_scale
+            _fm_units = tl.clamp({{ divide("_fm_x", "_fm_scale") }}, -448.0, 448.0)
+            _fm_x = {{ fp8_roundtrip("_fm_units") }} * _fm_scale
 {% elif call.mode != "none" %}
             _fm_max = tl.max(tl.abs(_fm_x), 0)
             _fm_limit = {{ 32767.0 if call.mode == "int16_block32" else 127.0 }}

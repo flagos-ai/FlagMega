@@ -161,6 +161,7 @@ def _target_template_context(context: Mapping[str, object]) -> dict[str, object]
             triton_avoid_u16_pointer_load=True,
             triton_supports_int64_sort=False,
             triton_software_fp16_roundtrip=True,
+            triton_software_fp8_roundtrip=True,
             greedy_tiled_single_owner=True,
             greedy_header_suffix=header,
         )
