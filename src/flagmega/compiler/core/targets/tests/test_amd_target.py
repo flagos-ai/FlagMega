@@ -64,14 +64,15 @@ def test_amd_bf16_matmul_reaches_propose_tir(target_name):
                                   f"capability-supported candidate")
 
 
-def test_gfx1100_groups_scalar_gemv_outputs():
+def test_gfx1100_scalar_gemv_uses_wide_reduction_tiles():
     compiler = Compiler(CompileOptions(target="amd-gfx1100", placement=fm.Placement((1,), "x", "b")))
     module = compiler.compile(_bf16_matmul_module(), stop_after=_PROPOSE_TIR_STAGE).module
     point = next(point for point in module.selection_points if point.id == "tir.projection")
     selected = next(candidate for candidate in point.candidates
                     if candidate.id == module.selection_map[point.id].candidate_id)
     assert selected.id == "tir.dense_matmul.scalar_gemv"
-    assert selected.parameters["tile_n"] == 4
+    assert selected.parameters["block_k"] == 512
+    assert selected.parameters["tile_n"] == 1
 
 
 def test_cooperative_warp_cap_applies_to_a_supplied_implementation_model():

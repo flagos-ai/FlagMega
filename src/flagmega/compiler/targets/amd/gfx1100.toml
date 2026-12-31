@@ -61,5 +61,5 @@ cooperative_single_token = true
 cooperative_single_token = true
 
 [catalog.override_parameters."tir.dense_matmul.scalar_gemv"]
-# Issue four independent output rows per workgroup tile using scalar storage.
-tile_n = 4
+# Amortize the scalar GEMV loop over vector loads along the contiguous K axis.
+block_k = 512
