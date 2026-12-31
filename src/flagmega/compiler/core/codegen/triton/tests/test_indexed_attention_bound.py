@@ -64,7 +64,21 @@ def test_trims_after_actual_last_visible_index(tmp_path, platform, architecture,
         page_width=2, sequences=1, heads=1, query_heads=2, layer=0, layers=1,
         online=False, is_ragged_state=False, quantized_cache=False, scale=0.125, query_dtype="tl.float32",
     )
-    source = ["import torch\nimport triton\nimport triton.language as tl\n"]
+    source = [dedent("""
+        import torch
+        import triton
+        import triton.language as tl
+        from triton.runtime import interpreter
+
+        original_patch_lang_tensor = interpreter._patch_lang_tensor
+
+        def patch_lang_tensor(tensor, *args, **kwargs):
+            original_patch_lang_tensor(tensor, *args, **kwargs)
+            # NumPy 2.4 requires explicit extraction from the interpreter's one-element arrays.
+            tensor.__index__ = lambda value: int(value.handle.data.item())
+
+        interpreter._patch_lang_tensor = patch_lang_tensor
+    """)]
     if platform == "nvidia":
         pytest.importorskip("triton.experimental.tle.language")
         source.append("import triton.experimental.tle.language as tle\ntle.gpu.set_layout = lambda value, layout: value\n")
