@@ -10,12 +10,13 @@ from typing import TYPE_CHECKING
 
 from flagmega.compiler.core.codegen.triton.families.microkernel.core import register_triton_microkernel_provider
 from flagmega.compiler.core.codegen.triton.families.selection.core import register_triton_candidate_provider
+from flagmega.compiler.ops.attention.codegen.triton.decode_tasks import (
+    prepare_cooperative_decode,
+    propose_decode_tasks,
+)
 from flagmega.errors import CodegenError
 from flagmega.ir import Candidate, DType, Node, RefType
-from flagmega.ir.schemas.execution_mesh import (
-    ExecutionMesh,
-    effective_execution_mesh,
-)
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
 from flagmega.ir.schemas.paged_attention_layout import direct_paged_attention_supported
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, paged_attention_state_config_from_type
 from flagmega.ir.schemas.states.speculative_verify import MAX_SMALL_T, is_transactional_verify
@@ -48,6 +49,8 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         'nn.update_paged_attention_kv_cache',
     })
 
+    prepare_distribution_domains = staticmethod(prepare_cooperative_decode)
+
     def propose(
         self,
         node: Node,
@@ -67,7 +70,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         if context is not None and node.op == "nn.rotary_embedding":
             source = context.module.node_map[node.inputs[1]].type
             if not isinstance(source, RefType):
-                return propose_ragged(node, context, "rotary_positions", tensor_of(source).shape[0])
+                return propose_decode_tasks(node, context, "rotary_positions", tensor_of(source).shape[0])
         if node.op == "nn.rope":
             if context is None:
                 return None
@@ -82,7 +85,8 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         if context is not None and node.op == "nn.update_paged_attention_kv_cache":
             state = context.module.node_map[node.inputs[1]].type
             if is_ragged_paged_type(state):
-                return propose_ragged(node, context, "ragged_kv_update", dict(state.fields)["slot_mapping"].shape[0])
+                tokens = dict(state.fields)["slot_mapping"].shape[0]
+                return propose_decode_tasks(node, context, "ragged_kv_update", tokens)
         semantic_params = (
             {"transactional_verify": True}
             if context is not None
@@ -97,8 +101,6 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
 
 
 def _propose_paged_attention(node, context):
-    from flagmega.compiler.core.codegen.triton.families.selection.core import propose_ragged
-
     if context is None or not direct_paged_attention_supported(node, context.module):
         return None
     if context.codegen_backend == "cpp":
@@ -115,7 +117,6 @@ def _propose_paged_attention(node, context):
         impl for impl in context.implementations("ragged_paged_attention", node=node)
         if impl.variant in ("portable", "local")
     )
-    work = query.shape[seq] * query.shape[head].fixed_value
     params = {}
     hardware = getattr(context.target, "hardware", None)
     if hardware is not None and candidates:
@@ -134,9 +135,9 @@ def _propose_paged_attention(node, context):
         )
         if rule is not None and rule.candidate.tile_n > 0:
             params["tile_kv"] = int(rule.candidate.tile_n)
-    return propose_ragged(
-        node, context, "ragged_paged_attention", work,
-        implementations=candidates, semantic_parameters=params,
+    return propose_decode_tasks(
+        node, context, "ragged_paged_attention", query.shape[seq], heads=query.shape[head].fixed_value,
+        implementations=candidates, parameters=params,
     )
 
 

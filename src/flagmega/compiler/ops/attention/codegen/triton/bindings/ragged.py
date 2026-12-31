@@ -56,6 +56,8 @@ def rotary_positions_call(raw):
     cache = raw["inputs"][2].get("buffers", ()) if len(raw["inputs"]) > 2 else ()
     table = _input(raw, "cache") if cache else None
     return {
+        **({"cooperative_guard": "(tl.program_id(0) == 0) & (tl.program_id(1) == 0) & (tl.program_id(2) == 0)"}
+           if raw.get("parameters", {}).get("cooperative_single_token") else {}),
         "positions": _pointer(positions),
         "cos": _pointer(_output(raw, "result_0")),
         "sin": _pointer(_output(raw, "result_1")),
@@ -94,6 +96,7 @@ def ragged_kv_update_call(raw):
     pair = raw["semantic_op"] == "nn.update_paged_attention_kv_cache_pair"
     return {
         **result, "chunk": _pointer(slots), "tile": min(256, _next_power_of_two(width * heads)),
+        "cooperative_single_token": raw.get("parameters", {}).get("cooperative_single_token", False),
         "key": pair or attrs["cache_kind"] == "key", "value": pair or attrs["cache_kind"] == "value",
         "key_offset": _attention_offset(raw, slots, "token", "head", "dim"),
         "value_offset": _attention_offset(
@@ -155,6 +158,7 @@ def ragged_paged_attention_call(raw):
     flash_head_expr = "q_heads[:, None]" if gqa_q_tok else "head"
     return {
         **result,
+        "cooperative_single_token": params.get("cooperative_single_token", False),
         "quantized_cache": _input(raw, "state")["abi"]["scalar_dtype"] == "uint8",
         "query": _pointer(query), "output": _pointer(output), "query_heads": heads,
         "gqa_group": gqa_group, "gqa_q_tok": gqa_q_tok,

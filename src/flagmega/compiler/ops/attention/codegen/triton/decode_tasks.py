@@ -1,0 +1,79 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Launch selection for single-token paged attention tasks."""
+
+from dataclasses import replace
+
+from flagmega.compiler.core.codegen.triton.families.selection.core import TritonCandidateProposal, propose_ragged
+from flagmega.ir import RefType, get_definition
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh, with_execution_mesh
+from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
+from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
+from flagmega.ir.types.distributed_inference import tensor_of
+
+_COOPERATIVE_FAMILIES = {
+    "nn.rotary_embedding": "rotary_positions",
+    "nn.update_paged_attention_kv_cache": "ragged_kv_update",
+    "nn.paged_attention": "ragged_paged_attention",
+}
+
+
+def prepare_cooperative_decode(module, catalog):
+    """Reserve the target's persistent grid before ordinary task domains are assigned."""
+    if module.metadata.get("kernel_program_kind") is not None or is_transactional_verify(module.metadata):
+        return module
+    families = {
+        op for op, family in _COOPERATIVE_FAMILIES.items()
+        if catalog.find(family, cooperative_single_token=True)
+    }
+    nodes = tuple(
+        with_execution_mesh(
+            replace(node, metadata={
+                **node.metadata, "kernel_program_kind": "persistent", "cooperative_single_token": True,
+            }),
+            ExecutionMesh.dynamic(),
+        )
+        if (
+            node.op in families
+            and node.metadata.get("kernel_program_kind") is None
+            and effective_execution_mesh(module, node) is None
+            and _is_single_token_task(node, module)
+        )
+        else node
+        for node in module.nodes
+    )
+    return replace(module, nodes=nodes) if nodes != module.nodes else module
+
+
+def _is_single_token_task(node, module):
+    if not get_definition(node.op).supports_standalone_task_domain(node, module):
+        return False
+    state = module.node_map[node.inputs[1]].type
+    if node.op == "nn.rotary_embedding":
+        return not isinstance(state, RefType) and tensor_of(state).shape[0].value == 1
+    if not is_ragged_paged_type(state):
+        return False
+    if node.op == "nn.update_paged_attention_kv_cache":
+        return dict(state.fields)["slot_mapping"].shape[0].value == 1
+    query = tensor_of(module.node_map[node.inputs[0]].type)
+    return query.shape[node.attrs["layout"].index("seq")].value == 1
+
+
+def propose_decode_tasks(node, context, family, tokens, *, heads=1, implementations=None, parameters=None):
+    """Keep eligible single-token tasks in the target's main decode grid."""
+
+    if (
+        tokens.is_fixed and tokens.fixed_value == 1
+        and node.metadata.get("cooperative_single_token") is True
+        and (cooperative := context.implementations(family, node=node, cooperative_single_token=True))
+    ):
+        selected = context.configure_implementation(
+            cooperative[0],
+            semantic_parameters={**(parameters or {}), "cooperative_single_token": True},
+            facts={"requires": ("cooperative_grid", "grid_sync"), "uses_entry_grid": True},
+        )
+        return TritonCandidateProposal((selected,), selected.id)
+    return propose_ragged(
+        node, context, family, tokens * heads,
+        implementations=implementations, semantic_parameters=parameters,
+    )

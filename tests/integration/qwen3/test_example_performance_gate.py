@@ -57,6 +57,17 @@ def test_build_performance_artifact_selects_single_token_decode(tmp_path, monkey
     assert isinstance(load(artifact), GeneratedTirPagedAttentionModelModule)
 
 
+def test_amd_gfx1100_single_token_decode_uses_one_cooperative_launch(tmp_path, monkeypatch):
+    build_artifact = producer["build_artifact"]
+    monkeypatch.setitem(build_artifact.__globals__, "MODEL_CONFIG", config())
+
+    artifact = tmp_path / "artifact"
+    build_artifact(artifact, "amd-gfx1100")
+    report = json.loads(producer["run_cli"]("query", "artifact", artifact, "--json", capture=True))
+
+    assert report["result"]["launches"] == 1
+
+
 def test_gate_measures_only_the_candidate(tmp_path, monkeypatch, capsys):
     run_gate = gate["run_gate"]
     namespace = run_gate.__globals__

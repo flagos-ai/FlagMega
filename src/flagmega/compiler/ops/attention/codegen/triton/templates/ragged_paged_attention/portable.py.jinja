@@ -32,11 +32,7 @@
         value = value.to(tl.float32)
 {% endif %}
 {% endmacro %}
-{% for call in render_calls | default([]) %}
-{% if call.family == "ragged_paged_attention" and call.variant == "portable" %}
-{{ entry.kernel_decorator(call) }}
-def {{ call.symbol }}({{ call.signature }}):
-    task = tl.program_id(0)
+{% macro attend(call) %}
     token = task // {{ call.query_heads }}
     head = task % {{ call.query_heads }}
     kv_head = head // {{ call.query_heads // call.heads }}
@@ -111,6 +107,20 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endif %}
     tl.store({{ call.output }} + ({{ call.output_offset }}), accumulator, dim < {{ call.width }})
 
+{% endmacro %}
+{% for call in render_calls | default([]) %}
+{% if call.family == "ragged_paged_attention" and call.variant == "portable" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{% if call.cooperative_single_token | default(false) %}
+    blocks_xy = tl.num_programs(0) * tl.num_programs(1)
+    block = tl.program_id(0) + tl.num_programs(0) * tl.program_id(1) + blocks_xy * tl.program_id(2)
+    for task in tl.range(block, {{ call.query_heads }}, blocks_xy * tl.num_programs(2)):
+{{ attend(call) | indent(4, true) }}
+{% else %}
+    task = tl.program_id(0)
+{{ attend(call) }}
+{% endif %}
 
 {% endif %}
 {% endfor %}

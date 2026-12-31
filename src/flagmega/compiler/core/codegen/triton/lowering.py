@@ -193,6 +193,11 @@ class TritonTirLoweringPolicy:
                     "output_type": lowered_output_type,
                 }
             launch_metadata: dict[str, object] = {}
+            node_metadata = dict(node.metadata)
+            if facts.get("uses_entry_grid"):
+                # The selected distribution above retains the chip-wide data domain.
+                # Execute the call in the entry grid with that same operand ABI.
+                node_metadata.pop("execution_mesh", None)
             launch_point_id = f"launch.{selection_owner}"
             if launch_point_id in selection_points:
                 launch_metadata = _apply_launch_geometry(
@@ -228,7 +233,7 @@ class TritonTirLoweringPolicy:
                 type=lowered_output_type,
                 attrs=dispatch_attrs,
                 metadata={
-                    **dict(node.metadata),
+                    **node_metadata,
                     "lowered_from": semantic_op,
                     **launch_metadata,
                 },
