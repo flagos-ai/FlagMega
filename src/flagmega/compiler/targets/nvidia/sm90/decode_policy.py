@@ -32,8 +32,10 @@ class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
         if (target.codegen_backend not in (None, "triton")
                 or not target.capability.supports_pdl or target._explicit_placement
                 or target.capability.compute_capability[0] < 9
+                or module.metadata.get("numerical_contract") is not None
                 or module.metadata.get(BINDING_KEY, {}).get("is_static_point") is not True):
             return False
+        # Explicit numerical profiles may require intermediates with distinct buffer owners.
         attentions = tuple(node for node in module.nodes if node.op == "nn.paged_attention")
         if not attentions or not any(node.op == "nn.greedy_sample" for node in module.nodes):
             return False
