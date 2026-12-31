@@ -12,7 +12,12 @@ tl.store({{ call.result }} + ({{ entry.vector_offset(input.output_offset, "_fm_o
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-{% if call.tile_task | default(false) %}
+{% if tile_grid_stride | default(false) %}
+{% for input in call.entries %}
+    for _fm_start in tl.range(tl.program_id(0) * {{ call.tile }}, {{ input.active_elements | default(input.capacity) }}, tl.num_programs(0) * {{ call.tile }}):
+{{ copy_tile(input, call) | indent(8, true) }}
+{% endfor %}
+{% elif call.tile_task | default(false) %}
     _fm_start = tl.program_id(0) * {{ call.tile }}
 {% for input in call.entries %}
 {{ copy_tile(input, call) | indent(4, true) }}
@@ -23,11 +28,6 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ "if" if loop.first else "elif" }} _fm_tile < {{ input.tile_end }}:
             _fm_start = (_fm_tile - {{ input.tile_start }}) * {{ call.tile }}
 {{ copy_tile(input, call) | indent(12, true) }}
-{% endfor %}
-{% elif tile_grid_stride | default(false) %}
-{% for input in call.entries %}
-    for _fm_start in tl.range(tl.program_id(0) * {{ call.tile }}, {{ input.active_elements | default(input.capacity) }}, tl.num_programs(0) * {{ call.tile }}):
-{{ copy_tile(input, call) | indent(8, true) }}
 {% endfor %}
 {% else %}
 {% for input in call.entries %}

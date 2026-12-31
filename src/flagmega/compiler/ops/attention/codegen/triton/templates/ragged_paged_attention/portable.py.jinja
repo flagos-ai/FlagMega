@@ -41,7 +41,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% else %}
     task = tl.program_id(0)
 {% endif %}
-{% filter indent(8 if tile_grid_stride | default(false) else 4, true) %}
+{% filter indent(4 if tile_grid_stride | default(false) else 0, true) %}
     token = task // {{ call.query_heads }}
     head = task % {{ call.query_heads }}
     kv_head = head // {{ call.query_heads // call.heads }}

@@ -331,7 +331,7 @@ class HardwareModel:
     @property
     def sram_capacity_bytes(self) -> int:
         return next((tier.capacity_bytes for tier in self.memory_hierarchy
-                     if tier.name in {"sram", "smem", "lds", "vtcm", "tcm", "ub", "l2"}), 0)
+                     if tier.name in {"sram", "smem", "spm", "lds", "vtcm", "tcm", "ub", "l2"}), 0)
 
     def peak_tflops_for(self, dtype: object) -> float:
         return self.compute.peak_tflops.get(_rate_dtype(dtype), 0.0)
