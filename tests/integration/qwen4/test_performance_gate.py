@@ -3,7 +3,6 @@
 
 import json
 from math import prod
-from pathlib import Path
 from types import SimpleNamespace
 
 import gguf
@@ -126,6 +125,9 @@ def test_gate_checks_numerics_before_timing(tmp_path, monkeypatch, numerics_pass
             if not numerics_pass:
                 raise RuntimeError("numerical check failed")
             return gate.CONTEXT + gate.STEPS
+        if mode == "profile":
+            assert json.loads(result.read_text())["candidate_median_ms_per_token"] == latency
+            return {"host_graphs": 2}
         return latency
 
     monkeypatch.setattr(gate, "build_artifact", build_artifact)
@@ -138,7 +140,10 @@ def test_gate_checks_numerics_before_timing(tmp_path, monkeypatch, numerics_pass
             gate.run_gate(args, tmp_path)
     else:
         gate.run_gate(args, tmp_path)
-    assert commands == ["build and verify", "check", *(["measure"] * gate.SAMPLES if numerics_pass else [])]
+    assert commands == [
+        "build and verify", "check", *(["measure"] * gate.SAMPLES if numerics_pass else []),
+        *(["profile"] if target == "nvidia-sm90" and error is SystemExit else []),
+    ]
     if numerics_pass:
         assert "tree-head" in summary.read_text()
         report = json.loads(result.read_text())
