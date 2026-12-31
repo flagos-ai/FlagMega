@@ -1386,6 +1386,17 @@ def test_gpu_clock_bank_resolve_and_stage_promotion(tmp_path):
     assert int(offsets_d[base + 4].item()) == 3  # exactly 3 misses total across steps 1+2
     assert int(offsets_d[base + 3].item()) == 9  # 5 hits in step 1 + 4 hits in step 2
 
+    # With no resident slot, only the first token can use the staging buffer.
+    misses = torch.full((2, routes), -1, dtype=torch.int64, device="cuda")
+    misses[0, 2] = 9 * slot_bytes
+    misses[1, 0] = 11 * slot_bytes
+    slots = torch.full_like(misses, -1)
+    stage_d.zero_()
+    mod_stg._test_clock_stage[(routes * 8,)](cold_d, misses, slots, res_d, stage_d, 2, num_warps=4)
+    expected_stage = torch.zeros_like(stage_d)
+    expected_stage[2 * slot_bytes : 3 * slot_bytes] = cold_d[9 * slot_bytes : 10 * slot_bytes]
+    torch.testing.assert_close(stage_d, expected_stage, rtol=0, atol=0)
+
 
 def test_vocab_shortlist_from_file_handles_comments_and_whitespace(tmp_path):
     from flagmega.serving.speculative.vocab_map import VocabShortlist
