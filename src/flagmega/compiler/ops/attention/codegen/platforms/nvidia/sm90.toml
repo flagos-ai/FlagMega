@@ -1,0 +1,31 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Hopper attention implementations.
+
+[[implementations]]
+family = "paged_sparse_index_select"
+variant = "ranked"
+requires = ["ptx"]
+standalone_tasks = true
+parameters = { tile_p = 2, compute_num_warps = 4 }
+contract = { max_groups = 2048 }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "indexed"
+requires = ["ptx"]
+standalone_tasks = true
+parameters = { tile_kv = 16, compute_num_warps = 4 }
+contract = { kernel_scheme = "indexed_simt" }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "indexed_mma"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+parameters = { tile_kv = 64, compute_num_warps = 8 }
+contract = { kernel_scheme = "indexed_mma" }
+facts = { required_codegen_backend = "triton" }

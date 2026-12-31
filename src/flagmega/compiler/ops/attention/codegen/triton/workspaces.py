@@ -7,6 +7,7 @@ from __future__ import annotations
 from flagmega.compiler.core.codegen.triton.families.selection.workspaces import (
     register_workspace_calculator,
 )
+from flagmega.compiler.core.codegen.triton.layout.operand_bindings import _next_power_of_two
 from flagmega.ir import DType
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.types.distributed_inference import tensor_of
@@ -14,13 +15,16 @@ from flagmega.ir.types.distributed_inference import tensor_of
 
 @register_workspace_calculator("paged_sparse_index_select")
 def _reserve_paged_sparse_index_workspaces(*, variant, module, node, workspace, **_):
-    if variant != "sm120_parallel":
+    if variant not in ("sm120_parallel", "ranked"):
         return
     query = tensor_of(module.node_map[node.inputs[0]].type)
     config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)
     pool = int(node.attrs["pool_size"])
     m_max = query.shape[0].fixed_value if query.shape[0].is_fixed else (query.shape[0].maximum or 1)
-    workspace("sparse_rank_keys", DType.INT64, (m_max, config.max_sequence_length // pool), 128)
+    groups = config.max_sequence_length // pool
+    if variant == "ranked":
+        groups = _next_power_of_two(groups)
+    workspace("sparse_rank_keys", DType.INT64, (m_max, groups), 128)
 
 
 @register_workspace_calculator("ragged_paged_attention")

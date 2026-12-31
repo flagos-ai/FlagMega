@@ -1,0 +1,125 @@
+# flagmega-kernel: paged_sparse_index_select/ranked platform=nvidia arch=sm90
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "paged_sparse_index_select" and call.variant == "ranked" %}
+{% set name = call.symbol %}
+{% if num_warps == 8 %}
+{{ name }}__score_layout = tl.constexpr(tle.gpu.BlockEncoding([1, 1, 2], [1, 1, 32], [2, 2, 2], [2, 1, 0]))
+{% else %}
+{{ name }}__score_layout = tl.constexpr(tle.gpu.BlockEncoding([1, 1, 8], [2, 1, 16], [1, 4, 1], [2, 0, 1]))
+{% endif %}
+{{ name }}__key_layout = tl.constexpr(tle.gpu.SlicedEncoding(1, {{ name }}__score_layout.value))
+{{ name }}__key_group_layout = tl.constexpr(tle.gpu.SlicedEncoding(1, {{ name }}__key_layout.value))
+{{ name }}__key_dim_layout = tl.constexpr(tle.gpu.SlicedEncoding(0, {{ name }}__key_layout.value))
+{{ name }}__query_layout = tl.constexpr(tle.gpu.SlicedEncoding(0, {{ name }}__score_layout.value))
+{{ name }}__query_head_layout = tl.constexpr(tle.gpu.SlicedEncoding(1, {{ name }}__query_layout.value))
+{{ name }}__query_dim_layout = tl.constexpr(tle.gpu.SlicedEncoding(0, {{ name }}__query_layout.value))
+{{ name }}__page_layout = tl.constexpr(tle.gpu.SlicedEncoding(2, {{ name }}__score_layout.value))
+{{ name }}__page_group_layout = tl.constexpr(tle.gpu.SlicedEncoding(1, {{ name }}__page_layout.value))
+{{ name }}__page_token_layout = tl.constexpr(tle.gpu.SlicedEncoding(0, {{ name }}__page_layout.value))
+{{ name }}__emit_layout = tl.constexpr(tle.gpu.BlockEncoding([1], [32], [{{ num_warps }}], [0]))
+
+@triton.jit(noinline=True)
+def {{ name }}__score(query_ptr, cache, pages, layer, norm, rank_keys, n_groups):
+    dims = tl.arange(0, {{ call.tile_d }})
+    group_offsets = tl.arange(0, {{ call.tile_p }})
+    query_dim = tle.gpu.set_layout(dims, {{ name }}__query_dim_layout)
+    dim = tle.gpu.set_layout(dims, {{ name }}__key_dim_layout)
+    head = tle.gpu.set_layout(tl.arange(0, {{ call.heads_pad }}), {{ name }}__query_head_layout)
+    key_groups = tle.gpu.set_layout(group_offsets, {{ name }}__key_group_layout)
+    page_groups = tle.gpu.set_layout(group_offsets, {{ name }}__page_group_layout)
+    roped = dim < {{ call.rotary }}
+    partner = tl.where(roped, (dim + {{ call.rotary // 2 }}) % {{ call.rotary }}, dim)
+    scale = 1.0 + tl.load(norm + dim, dim < {{ call.width }}, other=0.0).to(tl.float32)
+    partner_scale = 1.0 + tl.load(norm + partner, dim < {{ call.width }}, other=0.0).to(tl.float32)
+    frequency = tl.exp2(-{{ call.log2_theta }} * (dim % {{ call.rotary // 2 }}) / {{ call.rotary // 2 }})
+    query = tl.load(query_ptr + head[:, None] * {{ call.query_strides[1] }} + query_dim[None, :],
+                    (head[:, None] < {{ call.heads }}) & (query_dim[None, :] < {{ call.width }}),
+                    other=0.0).to(tl.float32)
+    query = tle.gpu.set_layout(query, {{ name }}__query_layout)
+{% if not call.pooled %}
+    token = tle.gpu.set_layout(tl.arange(0, {{ call.pool }}), {{ name }}__page_token_layout)
+{% endif %}
+    for start in tl.range(0, n_groups, {{ call.tile_p }}):
+        group = start + key_groups
+        first = group * {{ call.pool }}
+{% if call.pooled %}
+        page = tl.load(pages + first // {{ call.block }}, group < n_groups, other=0).to(tl.int64)
+        base = (page * {{ call.cache_strides[0] }} + layer * {{ call.cache_strides[1] }}
+                + ((first % {{ call.block }}) // {{ call.pool }}) * {{ call.cache_strides[3] }})
+        valid = (group[:, None] < n_groups) & (dim[None, :] < {{ call.width }})
+        pooled = tl.load(cache + base[:, None] + dim[None, :], valid, other=0.0).to(tl.float32)
+        paired = tl.load(cache + base[:, None] + partner[None, :], valid, other=0.0).to(tl.float32)
+        pooled = tle.gpu.set_layout(pooled, {{ name }}__key_layout)
+        paired = tle.gpu.set_layout(paired, {{ name }}__key_layout)
+{% else %}
+        positions = (start + page_groups[:, None]) * {{ call.pool }} + token[None, :]
+        valid_token = ((start + page_groups[:, None]) < n_groups) & (token[None, :] < {{ call.pool }})
+        page = tl.load(pages + positions // {{ call.block }}, valid_token, other=0).to(tl.int64)
+        page = tle.gpu.set_layout(page, {{ name }}__page_layout)
+        base = (page * {{ call.cache_strides[0] }} + layer * {{ call.cache_strides[1] }}
+                + (positions % {{ call.block }}) * {{ call.cache_strides[3] }})
+        valid = valid_token[:, :, None] & (dim[None, None, :] < {{ call.width }})
+        keys = tl.load(cache + base[:, :, None] + dim[None, None, :], valid, other=0.0).to(tl.float32)
+        partners = tl.load(cache + base[:, :, None] + partner[None, None, :], valid, other=0.0).to(tl.float32)
+        keys = tle.gpu.set_layout(keys, {{ name }}__score_layout)
+        partners = tle.gpu.set_layout(partners, {{ name }}__score_layout)
+        pooled = (tl.sum(keys, 1) / {{ call.pool }}).to({{ call.dtype }}).to(tl.float32)
+        paired = (tl.sum(partners, 1) / {{ call.pool }}).to({{ call.dtype }}).to(tl.float32)
+{% endif %}
+        rms = tl.rsqrt(tl.sum(pooled * pooled, 1) / {{ call.width }} + {{ call.epsilon }})
+        key = (pooled * rms[:, None] * scale[None, :]).to({{ call.dtype }}).to(tl.float32)
+        paired = (paired * rms[:, None] * partner_scale[None, :]).to({{ call.dtype }}).to(tl.float32)
+        angle = first[:, None].to(tl.float32) * frequency[None, :]
+        signed_pair = tl.where(dim[None, :] < {{ call.rotary // 2 }}, -paired, paired)
+        rotated = key * libdevice.cos(angle) + signed_pair * libdevice.sin(angle)
+        key = tl.where(roped[None, :], rotated, key).to({{ call.dtype }}).to(tl.float32)
+        scores = tl.sum(query[None, :, :] * key[:, None, :], 2)
+        score = tl.sum(tl.maximum(scores, 0.0), 1) * {{ call.score_scale }}
+        high = score.to(tl.uint32, bitcast=True).to(tl.int64) << 32
+        score_group = start + page_groups
+        packed = high | ({{ call.group_tile }} - score_group).to(tl.int64)
+        tl.store(rank_keys + score_group, packed, score_group < n_groups)
+
+@triton.jit(noinline=True)
+def {{ name }}__sort(rank_keys, n_groups):
+    groups = tl.arange(0, {{ call.group_tile }})
+    ranked = tl.sort(tl.load(rank_keys + groups, groups < n_groups, other=0), descending=True)
+{% if call.selection_order == "index" %}
+    ranks = tl.arange(0, {{ call.k_pad }})
+    winner = tl.gather(ranked, ranks, 0).to(tl.uint32)
+    winner = tl.sort(tl.where(ranks < {{ call.k_groups }}, winner, 0), descending=True)
+    tl.store(rank_keys + ranks, winner.to(tl.int64), ranks < {{ call.k_groups }})
+{% else %}
+    tl.store(rank_keys + groups, ranked, groups < {{ call.k_groups }})
+{% endif %}
+
+@triton.jit(noinline=True)
+def {{ name }}__emit(rank_keys, result, length, n_groups):
+    ranks = tle.gpu.set_layout(tl.arange(0, {{ call.k_pad }}), {{ name }}__emit_layout)
+    ranked = tl.load(rank_keys + ranks, ranks < {{ call.k_groups }}, other=0)
+    winner = {{ call.group_tile }} - ranked.to(tl.uint32).to(tl.int32)
+    for offset in tl.static_range({{ call.pool }}):
+        tl.store(result + ranks * {{ call.pool }} + offset, winner * {{ call.pool }} + offset,
+                 ranks < {{ call.k_groups }})
+    offsets = tl.arange(0, {{ call.pool }})
+    tail = n_groups * {{ call.pool }} + offsets
+    tl.store(result + {{ call.budget }} + offsets, tl.where(tail < length, tail, -1),
+             offsets < {{ call.pool - 1 }})
+
+{{ entry.kernel_decorator(call) }}
+def {{ name }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    length = tl.load({{ call.slots }}).to(tl.int32) + 1
+    n_groups = length // {{ call.pool }}
+    if n_groups * {{ call.pool }} > {{ call.budget }}:
+        {{ name }}__score({{ call.query }}, {{ call.cache }}, {{ call.pages }}, {{ call.layer }},
+                          {{ call.norm }}, {{ call.rank_keys }}, n_groups)
+        tl.debug_barrier()
+        {{ name }}__sort({{ call.rank_keys }}, n_groups)
+        tl.debug_barrier()
+        {{ name }}__emit({{ call.rank_keys }}, {{ call.result }}, length, n_groups)
+    else:
+        offsets = tl.arange(0, {{ call.tile_out }})
+        tl.store({{ call.result }} + offsets, tl.where(offsets < length, offsets, -1),
+                 offsets < {{ call.budget + call.pool - 1 }})
+{% endfor %}

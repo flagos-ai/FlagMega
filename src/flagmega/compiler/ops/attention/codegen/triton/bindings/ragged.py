@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bind one-owner ragged kernels to bufferized scalar storage."""
 
-from math import log2
+from math import e, log2
 
 from flagmega.compiler.core.codegen.triton.families.bindings.common import (
     _buffer,
@@ -115,7 +115,8 @@ def ragged_paged_attention_call(raw):
     heads = _shape(query)[attrs["layout"].index("head")]
     has_indices = any(field["formal"] == "indices" and field["buffers"] for field in raw["inputs"])
     indices = _input(raw, "indices") if has_indices else None
-    online = indices is None and attrs.get("probability_rounding") == "online_bf16"
+    indexed_layout = raw.get("variant") in ("indexed", "indexed_mma")
+    online = (indices is None or indexed_layout) and attrs.get("probability_rounding") == "online_bf16"
     params = raw.get("parameters", {})
     block_size = attrs["softmax_block_size"] if online else int(params.get("tile_kv", 32))
     if _input(raw, "state")["abi"]["scalar_dtype"] == "uint8":
@@ -178,6 +179,11 @@ def ragged_paged_attention_call(raw):
         "index_offset": emit_local_scalar_offset(indices["abi"], ("token", "begin + row")) if indices else None,
         "query_offset": _attention_offset(raw, query, "token", "head", "dim"),
         "output_offset": _attention_offset(raw, output, "token", "head", "dim"),
+        **({
+            "mma_query_offset": _attention_offset(raw, query, "0", "head[:, None]", "reduction[None, :]"),
+            "mma_output_offset": _attention_offset(raw, output, "0", "head[:, None]", "dim[None, :]"),
+            "scale_log2": repr(float(attrs["scale"]) * log2(e)),
+        } if raw.get("variant") == "indexed_mma" else {}),
         "flash_query_offset": _attention_offset(raw, query, "q_rows[:, None]", flash_head_expr, "dim[None, :]"),
         "flash_output_offset": _attention_offset(raw, output, "q_rows[:, None]", flash_head_expr, "dim[None, :]"),
         **gqa_decode_extra,

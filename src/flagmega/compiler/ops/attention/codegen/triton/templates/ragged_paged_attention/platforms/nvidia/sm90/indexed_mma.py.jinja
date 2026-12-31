@@ -1,0 +1,70 @@
+# flagmega-kernel: ragged_paged_attention/indexed_mma platform=nvidia arch=sm90
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "ragged_paged_attention" and call.variant == "indexed_mma" %}
+{% set name = call.symbol %}
+{{ name }}__mma_layout = tl.constexpr(tle.gpu.MmaEncoding([2, 0], [1, {{ num_warps }}], [16, 8]))
+{{ name }}__lhs_layout = tl.constexpr(tle.gpu.DotOperandEncoding(0, {{ name }}__mma_layout, 2))
+{{ name }}__rhs_layout = tl.constexpr(tle.gpu.DotOperandEncoding(1, {{ name }}__mma_layout, 2))
+{{ name }}__row_layout = tl.constexpr(tle.gpu.SlicedEncoding(1, {{ name }}__mma_layout))
+{{ name }}__column_layout = tl.constexpr(tle.gpu.SlicedEncoding(0, {{ name }}__mma_layout))
+
+@triton.jit(noinline=True)
+def {{ name }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    token = 0
+{% if call.is_ragged_state %}
+    prefix = tl.load({{ call.lengths }}) - tl.load({{ call.offsets }} + 1) + 1
+{% else %}
+    prefix = tl.load({{ call.slots }}).to(tl.int32) + 1
+{% endif %}
+    row = tl.arange(0, 64)
+    lanes = tl.arange(0, 16)
+    dim = tl.arange(0, {{ call.tile_d }})
+    for head_start in tl.range(0, {{ call.query_heads }}, 16):
+        head = head_start + tl.arange(0, 16)
+        maximum = tle.gpu.set_layout(tl.full((16,), -float("inf"), tl.float32), {{ name }}__row_layout)
+        denominator = tle.gpu.set_layout(tl.zeros((16,), tl.float32), {{ name }}__row_layout)
+        accumulator = tle.gpu.set_layout(tl.zeros((16, {{ call.tile_d }}), tl.float32), {{ name }}__mma_layout)
+        for begin in tl.range(0, {{ call.index_width }}, 64):
+            slot = begin + row
+            logical_position = tl.load({{ call.indices }} + ({{ call.index_offset }}), slot < {{ call.index_width }}, other=-1)
+            visible = (logical_position >= 0) & (logical_position < prefix)
+            if tl.sum(visible.to(tl.int32), 0) > 0:
+                page = tl.load({{ call.pages }} + logical_position // {{ call.block }}, visible, other=0).to(tl.int64)
+                plane = (page * {{ call.layers }} + {{ call.layer }}) * {{ 2 * call.block * call.width }}
+                base = plane + (logical_position % {{ call.block }}) * {{ call.width }}
+                score = tle.gpu.set_layout(tl.zeros((16, 64), tl.float32), {{ name }}__mma_layout)
+                for k_start in tl.range(0, {{ call.width }}, 16):
+                    reduction = k_start + lanes
+                    query_block = tl.load({{ call.query }} + ({{ call.mma_query_offset }}),
+                                          (head[:, None] < {{ call.query_heads }}) & (reduction[None, :] < {{ call.width }}),
+                                          other=0.0)
+                    key = tl.load({{ call.cache }} + base[None, :] + reduction[:, None],
+                                  visible[None, :] & (reduction[:, None] < {{ call.width }}), other=0.0)
+                    score = tl.dot(tle.gpu.set_layout(query_block, {{ name }}__lhs_layout),
+                                   tle.gpu.set_layout(key, {{ name }}__rhs_layout), score)
+                score = tl.where(visible[None, :], score, -float("inf"))
+                updated = tl.maximum(maximum, tl.max(score, 1))
+                previous = tl.exp2((maximum - updated) * {{ call.scale_log2 }})
+                # Keep the prescribed round-before-subtract boundary when fusing the exponent.
+                scaled_maximum = tl.inline_asm_elementwise("mul.rn.f32 $0, $1, $2;", constraints="=f,f,f",
+                    args=[updated, {{ call.scale_log2 }}], dtype=tl.float32, is_pure=True, pack=1)
+                probability = tl.exp2(tl.fma(score, {{ call.scale_log2 }}, -scaled_maximum[:, None]))
+                denominator = tl.fma(denominator, previous, tl.sum(probability, 1))
+                rounded = probability.to(tl.bfloat16)
+                accumulator *= previous[:, None]
+                # Keep each K16 value fragment live only for its Tensor Core update.
+                for pv_start in tl.range(0, 64, 16, num_stages=1):
+                    fragment = tle.gpu.set_layout(pv_start + lanes, {{ name }}__column_layout)
+                    pv_base = tle.gpu.set_layout(tl.gather(base, fragment, 0), {{ name }}__row_layout)
+                    pv_valid = tle.gpu.set_layout(tl.gather(visible, fragment, 0), {{ name }}__row_layout)
+                    weights = tl.gather(rounded, tl.broadcast_to(fragment[None, :], (16, 16)), 1)
+                    values = tl.load({{ call.cache }} + pv_base[:, None] + {{ call.block * call.width }} + dim[None, :],
+                                     pv_valid[:, None] & (dim[None, :] < {{ call.width }}), other=0.0)
+                    accumulator = tl.dot(tle.gpu.set_layout(weights, {{ name }}__lhs_layout),
+                                         tle.gpu.set_layout(values, {{ name }}__rhs_layout), accumulator)
+                maximum = updated
+        tl.store({{ call.output }} + ({{ call.mma_output_offset }}),
+                 accumulator / tl.maximum(denominator, 1e-20)[:, None],
+                 (head[:, None] < {{ call.query_heads }}) & (dim[None, :] < {{ call.width }}))
+{% endfor %}

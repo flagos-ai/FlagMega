@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Top-k selection over explicit block keys and paged key histories."""
 
+from math import log2
+
 from flagmega.compiler.core.codegen.triton.families.bindings.common import register_builtin_family_encoder
 from flagmega.compiler.core.codegen.triton.families.selection.core import register_triton_candidate_provider
 from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
@@ -18,9 +20,44 @@ from flagmega.compiler.core.codegen.triton.layout.operand_bindings import (
 )
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.contracts.schedule_solver import ScheduleProblem
-from flagmega.ir import RefType, type_from_data
+from flagmega.ir import DType, DistributedType, RefType, type_from_data
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
-from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
+
+
+def _has_complete_tile(value_type):
+    return not isinstance(value_type, DistributedType) or all_broadcast(value_type)
+
+
+def propose_indexed_paged_attention(node, context, query, seq_axis, head_axis):
+    from flagmega.compiler.core.codegen.triton.families.selection.core import propose_ragged
+
+    if (len(node.inputs) != 4 or query.shape[seq_axis].value != 1
+            or node.attrs.get("softmax_traversal") == "reverse"):
+        return None
+    query_type, index_type = (context.module.node_map[node.inputs[i]].type for i in (0, 3))
+    if not _has_complete_tile(query_type) or not _has_complete_tile(index_type):
+        return None
+    state = paged_attention_state_config_from_type(context.module.node_map[node.inputs[1]].type)
+    if state.num_seqs is not None and state.num_seqs.value != 1:
+        return None
+    if state.kv_quant is not None or state.head_dim > 256:
+        return None
+    indices = tensor_of(index_type)
+    if not indices.shape[1].is_fixed:
+        return None
+    heads = query.shape[head_axis].fixed_value
+    online = node.attrs.get("probability_rounding") == "online_bf16"
+    block = node.attrs.get("softmax_block_size", 64)
+    mma = online and block == 64 and state.cache_dtype is DType.BFLOAT16 and state.num_kv_heads == 1
+    candidates = context.implementations("ragged_paged_attention", node=node)
+    for scheme, work in (("indexed_mma", 1), ("indexed_simt", heads)):
+        if scheme == "indexed_mma" and not mma:
+            continue
+        impl = next((candidate for candidate in candidates if candidate.contract.get("kernel_scheme") == scheme), None)
+        if impl is not None:
+            return propose_ragged(node, context, "ragged_paged_attention", work, implementations=(impl,))
+    return None
 
 
 @register_triton_candidate_provider
@@ -31,7 +68,8 @@ class SparseIndexCandidateProvider:
         from flagmega.compiler.core.codegen.triton.families.selection.core import _proposal, propose_ragged
 
         key_type = context.module.node_map[node.inputs[1]].type
-        query = tensor_of(context.module.node_map[node.inputs[0]].type)
+        query_type = context.module.node_map[node.inputs[0]].type
+        query = tensor_of(query_type)
         if isinstance(key_type, RefType):
             if key_type.name != "paged_attention_kv_cache":
                 return None
@@ -51,6 +89,17 @@ class SparseIndexCandidateProvider:
             m_max = m_dim.fixed_value if m_dim.is_fixed else (m_dim.maximum or 1)
             if hardware is not None and context.codegen_backend in (None, "triton"):
                 candidates = context.implementations("paged_sparse_index_select", node=node)
+                ranked = next((impl for impl in candidates if impl.variant == "ranked"), None)
+                if (
+                    ranked is not None and m_dim.is_fixed and m_max == 1
+                    and _has_complete_tile(query_type)
+                    and query.shape[1].fixed_value == node.attrs["pool_size"] == 4
+                    and config.head_dim == 128
+                    and node.attrs["topk"] // 4 < config.max_sequence_length // 4 <= ranked.contract["max_groups"]
+                    and not params.get("transactional_verify")
+                ):
+                    return propose_ragged(node, context, "paged_sparse_index_select", m_dim,
+                                          implementations=(ranked,))
                 problem = ScheduleProblem(
                     "attention", m=m_max, n=int(node.attrs["topk"]), k=config.head_dim,
                     dtype=query.dtype, fusion_role="paged_sparse_index",
@@ -147,5 +196,13 @@ def paged_sparse_index_select_call(raw):
                 ("score", (score_ctas, m_cap, 1), warps, None),
                 ("topk", (m_cap, 1, 1), 4, None),
             ),
+        )
+    if raw.get("variant") == "ranked":
+        call.update(
+            group_tile=_next_power_of_two(config.max_sequence_length // ratio),
+            rank_keys=_pointer(_buffer(raw, "workspaces", "sparse_rank_keys")),
+            selection_order=attrs.get("selection_order", "score"),
+            log2_theta=log2(attrs["theta"]),
+            score_scale=width**-0.5,
         )
     return call

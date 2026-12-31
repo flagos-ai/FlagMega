@@ -112,16 +112,16 @@ def test_simt_paged_attention(tmp_path, rounding):
     result = torch.full_like(query, float("nan"))
     scale = dim**-0.5
     call = dict(
-        family="dsa_paged_attention", variant="decode", decode_schedule="simt",
+        family="ragged_paged_attention", variant="indexed",
         signature="query, cache, table, topk, position, result",
-        query="query", kv_cache="cache", block_table="table", topk="topk", slot_mapping="position", result="result",
-        head_dim=dim, token_tile=tile, topk_width=width, topk_stride=1, block_size=page_size,
-        cache_strides=(2 * page_size * dim, 0, page_size * dim, dim, dim), layer_id=0,
-        head_sharded=False, num_query_heads=2, num_kv_heads=1, query_head_stride=dim, query_dim_stride=1,
-        result_head_stride=dim, result_dim_stride=1, writer_active="True", probability_rounding=rounding,
-        query_value_type="tl.bfloat16", scale=scale,
+        query="query", cache="cache", pages="table", indices="topk", slots="position", output="result",
+        width=dim, tile_d=dim, tile_kv=tile, index_width=width, block=page_size, layer=0,
+        query_heads=2, heads=1, layers=1, query_offset=f"head * {dim} + dim",
+        output_offset=f"head * {dim} + dim", index_offset="begin + row", is_ragged_state=False,
+        online=rounding == "online_bf16", softmax_block=tile, query_dtype="tl.bfloat16", scale=scale,
     )
-    ttgir = launch(tmp_path, "attention/dsa_paged_attention/decode", call, (query, cache, table, topk, position, result))
+    ttgir = launch(tmp_path, "attention/ragged_paged_attention/platforms/nvidia/sm90/indexed",
+                   call, (query, cache, table, topk, position, result))
     tokens = topk[(topk >= 0) & (topk <= position)]
     pages = table[tokens // page_size]
     keys, values = (cache[pages, i, tokens % page_size].float() for i in range(2))
@@ -154,21 +154,22 @@ def test_qsa_ranking(tmp_path, warps, budget, length, pages):
         query.zero_()
     table = torch.arange(pages - 1, -1, -1, dtype=torch.int32, device="cuda")
     group_tile = pages * page_size // ratio
-    rank_keys = torch.zeros((group_tile,), dtype=torch.uint64, device="cuda")
+    rank_keys = torch.empty((group_tile,), dtype=torch.int64, device="cuda")
     position = torch.tensor([length - 1], dtype=torch.int32, device="cuda")
     result = torch.full((budget + ratio - 1,), -99, dtype=torch.int32, device="cuda")
     call = dict(
-        family="qsa_indexer", variant="decode", can_rank=True,
+        family="paged_sparse_index_select", variant="ranked",
         signature="query, cache, table, norm, rank_keys, position, result",
-        query="query", cache="cache", table="table", layer=0, norm="norm", rank_keys="rank_keys",
-        position="position", result="result", writer_active="True", page_size=page_size,
-        cache_strides=(page_size * dim, 0, 0, dim), heads=heads, dim=dim, ratio=ratio, budget=budget,
-        width=budget + ratio - 1, score_tile=2, winner_tile=1 << (budget // ratio - 1).bit_length(),
-        group_tile=group_tile, output_tile=1 << (budget + ratio - 2).bit_length(),
-        ratio_tile=ratio, head_tile=heads, dim_tile=dim, rotary_half=32, log2_theta=13.287712379549449,
-        epsilon=1e-6, scale=dim**-0.5,
+        query="query", cache="cache", pages="table", layer=0, norm="norm", rank_keys="rank_keys",
+        slots="position", result="result", block=page_size,
+        cache_strides=(page_size * dim, 0, 0, dim), query_strides=(heads * dim, dim, 1),
+        heads=heads, heads_pad=heads, width=dim, pool=ratio, budget=budget, pooled=False,
+        tile_p=2, k_pad=1 << (budget // ratio - 1).bit_length(), k_groups=budget // ratio,
+        group_tile=group_tile, tile_out=1 << (budget + ratio - 2).bit_length(),
+        tile_d=dim, rotary=64, log2_theta=13.287712379549449,
+        epsilon=1e-6, score_scale=dim**-0.5, dtype="tl.bfloat16", selection_order="score",
     )
-    ttgir = launch(tmp_path, "attention/qsa_indexer/decode", call,
+    ttgir = launch(tmp_path, "attention/paged_sparse_index_select/platforms/nvidia/sm90/ranked", call,
                    (query, cache, table, norm, rank_keys, position, result), warps=warps)
     complete = length // ratio
     keys = cache[table].reshape(-1, dim)[:complete * ratio]

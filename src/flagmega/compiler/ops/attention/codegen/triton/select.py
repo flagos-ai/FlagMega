@@ -14,6 +14,7 @@ from flagmega.compiler.ops.attention.codegen.triton.decode_tasks import (
     prepare_cooperative_decode,
     propose_decode_tasks,
 )
+from flagmega.compiler.ops.attention.codegen.triton.sparse_attention import propose_indexed_paged_attention
 from flagmega.errors import CodegenError
 from flagmega.ir import Candidate, DType, Node, RefType
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
@@ -107,8 +108,9 @@ def _propose_paged_attention(node, context):
         return _native_paged_attention(node, context)
     query = tensor_of(context.module.node_map[node.inputs[0]].type)
     seq, head = (node.attrs["layout"].index(axis) for axis in ("seq", "head"))
-    gqa_decode = _propose_gqa_decode_paged_attention(node, context, query, seq, head)
-    if gqa_decode is not None:
+    if (indexed := propose_indexed_paged_attention(node, context, query, seq, head)) is not None:
+        return indexed
+    if (gqa_decode := _propose_gqa_decode_paged_attention(node, context, query, seq, head)) is not None:
         return gqa_decode
     flash = _propose_flash_paged_attention(node, context, query, seq, head)
     if flash is not None:

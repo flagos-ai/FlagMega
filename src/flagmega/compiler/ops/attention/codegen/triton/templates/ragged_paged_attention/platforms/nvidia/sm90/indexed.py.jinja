@@ -1,0 +1,89 @@
+# flagmega-kernel: ragged_paged_attention/indexed platform=nvidia arch=sm90
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% macro scores(call, step) %}
+            slot = start + row
+            logical_position = tl.load({{ call.indices }} + ({{ call.index_offset }}),
+                                       (row < {{ step }}) & (slot < {{ call.index_width }}), other=-1)
+            visible = (row < {{ step }}) & (logical_position >= 0) & (logical_position < prefix)
+            page = tl.load({{ call.pages }} + logical_position // {{ call.block }}, visible, other=0).to(tl.int64)
+            plane = (page * {{ call.layers }} + {{ call.layer }}) * {{ 2 * call.block * call.heads * call.width }}
+            base = plane + ((logical_position % {{ call.block }}) * {{ call.heads }} + kv_head) * {{ call.width }}
+            mask = visible[:, None] & (dim[None, :] < {{ call.width }})
+            addresses = base[:, None] + dim[None, :]
+            key = tle.gpu.set_layout(tl.load({{ call.cache }} + addresses, mask, other=0.0),
+                                     {{ call.symbol }}__tile_layout).to(tl.float32)
+            score = tl.where(visible, tl.sum(key * query_value[None, :], 1) * {{ call.scale }}, -float("inf"))
+{% endmacro %}
+{% macro values(call) -%}
+tle.gpu.set_layout(
+                tl.load({{ call.cache }} + addresses + {{ call.block * call.heads * call.width }}, mask, other=0.0),
+                {{ call.symbol }}__tile_layout).to(tl.float32)
+{%- endmacro %}
+{% for call in render_calls if call.family == "ragged_paged_attention" and call.variant == "indexed" %}
+{% set name = call.symbol %}
+{% set step = call.softmax_block if call.online else call.tile_kv %}
+{% set threads_d = [32, call.tile_d] | min %}
+{% set threads_t = 32 // threads_d %}
+{% set warps_t = [num_warps, [1, call.tile_kv // threads_t] | max] | min %}
+{% set warps_d = num_warps // warps_t %}
+{% set size_t = [1, call.tile_kv // (threads_t * warps_t)] | max %}
+{% set size_d = [1, call.tile_d // (threads_d * warps_d)] | max %}
+{{ name }}__tile_layout = tl.constexpr(tle.gpu.BlockEncoding(
+    [{{ size_t }}, {{ size_d }}], [{{ threads_t }}, {{ threads_d }}], [{{ warps_t }}, {{ warps_d }}], [1, 0]))
+{{ name }}__dim_layout = tl.constexpr(tle.gpu.SlicedEncoding(0, {{ name }}__tile_layout.value))
+{{ name }}__row_layout = tl.constexpr(tle.gpu.SlicedEncoding(1, {{ name }}__tile_layout.value))
+
+@triton.jit(noinline=True)
+def {{ name }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    token = 0
+    dim = tle.gpu.set_layout(tl.arange(0, {{ call.tile_d }}), {{ name }}__dim_layout)
+    row = tle.gpu.set_layout(tl.arange(0, {{ call.tile_kv }}), {{ name }}__row_layout)
+{% if call.is_ragged_state %}
+    prefix = tl.load({{ call.lengths }}) - tl.load({{ call.offsets }} + 1) + 1
+{% else %}
+    prefix = tl.load({{ call.slots }}).to(tl.int32) + 1
+{% endif %}
+{% if distributed_entry and not dynamic_execution | default(false) %}
+    for head in tl.range(0, {{ call.query_heads }}):
+{% else %}
+    for head in tl.range(tl.program_id(0), {{ call.query_heads }}, tl.num_programs(0)):
+{% endif %}
+        kv_head = head // {{ call.query_heads // call.heads }}
+        query_value = tle.gpu.set_layout(
+            tl.load({{ call.query }} + ({{ call.query_offset }}), dim < {{ call.width }}, other=0.0),
+            {{ name }}__dim_layout).to(tl.float32)
+        maximum = -float("inf")
+        denominator = 0.0
+        accumulator = tle.gpu.set_layout(tl.zeros(({{ call.tile_d }},), tl.float32), {{ name }}__dim_layout)
+        for start in tl.range(0, {{ call.index_width }}, {{ step }}):
+            begin = start
+{{ scores(call, step) }}
+            updated = tl.maximum(maximum, tl.max(score, 0))
+            origin = tl.where(updated == -float("inf"), 0.0, updated)
+{% if call.online %}
+            previous = tl.where(denominator > 0.0, tl.exp2((maximum - origin) * 1.4426950408889634), 0.0)
+            probability = tl.exp2(score * 1.4426950408889634 - origin * 1.4426950408889634)
+            rounded = probability.to(tl.bfloat16).to(tl.float32)
+            value = {{ values(call) }}
+            accumulator = accumulator * previous + tl.sum(rounded[:, None] * value, 0)
+{% else %}
+            previous = tl.where(denominator > 0.0, tl.exp(maximum - origin), 0.0)
+            probability = tl.exp(score - origin)
+{% endif %}
+            denominator = denominator * previous + tl.sum(probability, 0)
+            maximum = updated
+        tl.device_assert(denominator > 0.0, "Sparse paged attention selected no visible key")
+{% if call.online %}
+        accumulator /= tl.maximum(denominator, 1e-20)
+{% else %}
+        for start in tl.range(0, {{ call.index_width }}, {{ step }}):
+            begin = start
+{{ scores(call, step) }}
+            probability = tl.exp(score - maximum) / tl.maximum(denominator, 1e-20)
+            rounded = tl.where(visible, probability, 0.0).to({{ call.query_dtype }}).to(tl.float32)
+            value = {{ values(call) }}
+            accumulator += tl.sum(rounded[:, None] * value, 0)
+{% endif %}
+        tl.store({{ call.output }} + ({{ call.output_offset }}), accumulator, dim < {{ call.width }})
+{% endfor %}
