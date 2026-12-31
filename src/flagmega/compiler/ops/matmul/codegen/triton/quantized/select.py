@@ -121,7 +121,7 @@ def _bind_quantized_rule(impl, rule, tokens, width, k, params, *, lhs_node=None)
         )
 
         return bind_q4_vocab_schedule(impl, rule, tokens, params)
-    if scheme == "q6_k_projection":
+    if scheme in ("q6_k_projection", "iq4_xs_prepared"):
         from flagmega.compiler.ops.matmul.codegen.triton.quantized.q6_k_projection import bind_projection_schedule
 
         return bind_projection_schedule(impl, rule, tokens, params)
@@ -256,6 +256,16 @@ def _nvfp4_global_scale_expr(raw, params):
     return f"({NVFP4_GLOBAL_SCALE!r} * {base})"
 
 
+def _encode_prepared_gemv(scheme, raw, source, result, width, k):
+    if scheme == "ascend_q4_vocab":
+        from flagmega.compiler.ops.matmul.codegen.triton.bindings.platforms.ascend.c220.vocab import encode_q4_vocab
+
+        return encode_q4_vocab(raw, source, result, width, k)
+    from flagmega.compiler.ops.matmul.codegen.triton.quantized.q6_k_projection import encode_prepared_projection
+
+    return encode_prepared_projection(raw, source, result, width, k)
+
+
 @register_builtin_family_encoder("quantized_matmul", category="matmul")
 def quantized_matmul_call(raw):
     params = raw["parameters"]
@@ -290,12 +300,8 @@ def quantized_matmul_call(raw):
         return {**base, "weight_ptr": _pointer(raw["inputs"][1]["buffers"][0])}
     source = _buffer(raw, "inputs", "lhs")
     _, k = _static_shape(source["abi"], "local_capacity_shape")
-    if scheme in ("ascend_q4_vocab", "q6_k_projection"):
-        from flagmega.compiler.ops.matmul.codegen.triton.bindings.platforms.ascend.c220.vocab import encode_q4_vocab
-        from flagmega.compiler.ops.matmul.codegen.triton.quantized.q6_k_projection import encode_q6_k_projection
-
-        encoders = {"ascend_q4_vocab": encode_q4_vocab, "q6_k_projection": encode_q6_k_projection}
-        return encoders[scheme](raw, source, result, width, k)
+    if scheme in ("ascend_q4_vocab", "q6_k_projection", "iq4_xs_prepared"):
+        return _encode_prepared_gemv(scheme, raw, source, result, width, k)
     if scheme == "native_packed_gemv":
         codes = _buffer(raw, "inputs", "rhs")
         return {

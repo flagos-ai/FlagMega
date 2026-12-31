@@ -86,6 +86,30 @@ rationale = "Hopper packed SIMT projection with a common row layout for loads, r
 
 [[implementations]]
 family = "quantized_matmul"
+variant = "sm90_iq4_xs_prepared"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "iq4_xs"
+kernel_scheme = "iq4_xs_prepared"
+contract = { k_alignment = 256, allowed_activation_modes = ["ggml_q8_1_fp32"] }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm90_iq4_xs_prepared"
+weight_encoding = "iq4_xs"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [64, 512]
+k_range = [4096, 16384]
+tile_m = 1
+tile_n = 1
+tile_k = 256
+num_warps = 4
+rationale = "Prepare Q8_1 activations once and launch one packed FP32 dot per output row."
+
+[[implementations]]
+family = "quantized_matmul"
 variant = "sm90_q6_k_projection"
 requires = ["ptx"]
 standalone_tasks = true

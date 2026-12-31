@@ -8,7 +8,7 @@ supported_backends = ["triton", "cpp"]
 reference_device = "H800 SXM"
 sources = ["src/flagmega/targets/core/topology.py", "https://forgather.readthedocs.io/en/latest/trainers/training-performance-metrics/"]
 features = ["pdl", "tma", "dp4a", "bf16_mma", "fp8_mma", "cuda_graph"]
-quant_encodings = ["q6_k", "q8_0", "block_fp8"]
+quant_encodings = ["iq4_xs", "q6_k", "q8_0", "block_fp8"]
 interconnect_gbps = 200
 
 [compute]

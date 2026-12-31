@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Workspace and phase binding for the single-row packed Q6_K projection."""
+"""Workspace and phase binding for single-row packed projections with prepared activations."""
 
 from flagmega.compiler.core.codegen.triton.layout.operand_bindings import _buffer, _pointer, _static_shape
 from flagmega.errors import CodegenError
@@ -12,13 +12,13 @@ def bind_projection_schedule(implementation, rule, tokens, parameters):
     # The isolated call has one storage owner. Its phases specify their own grids.
     return implementation, 1, {
         **parameters,
-        "kernel_scheme": "q6_k_projection",
+        "kernel_scheme": implementation.contract["kernel_scheme"],
         "gemv_tile_n": rule.candidate.tile_n,
         "compute_num_warps": rule.candidate.num_warps,
     }
 
 
-def encode_q6_k_projection(raw, source, result, width, k):
+def encode_prepared_projection(raw, source, result, width, k):
     codes = _buffer(raw, "inputs", "rhs")
     prepared = _buffer(raw, "workspaces", "prepared_value")
     params = raw["parameters"]
@@ -29,7 +29,8 @@ def encode_q6_k_projection(raw, source, result, width, k):
             or source["abi"]["scalar_storage_strides"][-1] != 1
             or result["abi"]["scalar_storage_strides"][-1] != 1
             or codes["abi"]["scalar_storage_strides"][-1] != 1 or weight_row_stride % 2):
-        raise CodegenError("Packed Q6_K projection requires contiguous, complete singleton rows.")
+        encoding = params["encoding"].upper()
+        raise CodegenError(f"Packed {encoding} projection requires contiguous, complete singleton rows.")
     return {
         "width": width, "k": k, "tile": tile,
         "source_ptr": _pointer(source), "weight_ptr": _pointer(codes),

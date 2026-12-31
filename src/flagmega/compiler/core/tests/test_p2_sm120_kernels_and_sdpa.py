@@ -173,6 +173,32 @@ def test_sm90_q6_k_projection_prepares_only_explicit_q8_1(tmp_path, mode):
         assert "# flagmega-kernel: quantized_matmul/portable" in source
 
 
+@pytest.mark.parametrize(("k", "n", "mode", "prepared"), [
+    (8192, 260, "ggml_q8_1_fp32", True),
+    (8192, 260, "none", False),
+    (8192, 1024, "ggml_q8_1_fp32", False),
+    (2048, 260, "ggml_q8_1_fp32", False),
+])
+def test_sm90_iq4_xs_prepares_activations_for_narrow_long_projections(tmp_path, k, n, mode, prepared):
+    class Projection(Module):
+        def forward(self):
+            x = self.input("x", tensor_type("float32", (1, k)))
+            codes = self.input("codes", tensor_type("uint8", (n, k // 256 * 136)))
+            weights = F.tensors.quantize(
+                codes, encoding="iq4_xs", native_encoding="IQ4_XS", logical_dtype="float32", logical_width=k,
+            )
+            result = F.math.matmul(x, weights, transpose_b=True, activation_quantization=mode)
+            self.function("main", (x, codes), (result,))
+
+    module = Projection(dialect="high_level", stage="imported", entry="main").build()
+    source = _compile_source(module, "nvidia-sm90", tmp_path)
+    if prepared:
+        assert "# flagmega-kernel: quantized_matmul/sm90_iq4_xs_prepared" in source
+        assert "PHASE='prepare'" in source and "PHASE='gemv'" in source
+    else:
+        assert "# flagmega-kernel: quantized_matmul/sm90_native_projection" in source
+
+
 def test_ragged_paged_attention_dispatches_sm120_flash_for_prefill_and_local_for_decode(tmp_path):
     def build_rpa(tokens: int):
         cfg = PagedAttentionStateConfig(
