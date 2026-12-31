@@ -167,27 +167,30 @@ def paged_sparse_index_select_call(raw):
     norm = _buffer(raw, "inputs", "auxiliaries_1")
     result = _buffer(raw, "outputs", "result")
     attrs = raw["semantic_attrs"]
+    params = raw.get("parameters", {})
     ratio = attrs["pool_size"]
     k_groups = attrs["topk"] // ratio
-    tile_p = int(raw.get("parameters", {}).get("tile_p", 16))
+    tile_p = int(params.get("tile_p", 16))
     k_pad = max(tile_p, _next_power_of_two(k_groups))
+    tile_out = _next_power_of_two(attrs["topk"] + ratio - 1)
     m_cap, heads, width = _static_shape(query["abi"], "local_capacity_shape")
     call = {
         "cache": _pointer(cache), "pages": _pointer(pages), "slots": _pointer(slots),
         "query": _pointer(query), "norm": _pointer(norm), "result": _pointer(result),
         "layer": _scalar_expression(layer), "heads": heads, "heads_pad": _next_power_of_two(heads), "width": width,
         "tile_d": _next_power_of_two(width), "tile_p": tile_p, "k_groups": k_groups, "k_pad": k_pad,
-        "tile_out": _next_power_of_two(attrs["topk"] + ratio - 1),
+        "tile_out": min(tile_out, int(params.get("index_store_tile", tile_out))),
+        "tile_tail": _next_power_of_two(max(1, ratio - 1)),
         "tokens": emit_active_extent(query["abi"], 0), "cache_strides": cache["abi"]["scalar_storage_strides"],
         "query_strides": query["abi"]["scalar_storage_strides"], "block": config.block_size,
         "pool": ratio, "pooled": config.pooled_ratio is not None, "budget": attrs["topk"],
-        "query_block": 1 if raw.get("parameters", {}).get("transactional_verify") else attrs["query_block"],
+        "query_block": 1 if params.get("transactional_verify") else attrs["query_block"],
         "rotary": attrs["rotary_dim"], "theta": attrs["theta"],
         "epsilon": attrs["epsilon"], "dtype": _triton_dtype(cache["abi"]["scalar_dtype"]),
     }
     if raw.get("variant") == "sm120_parallel":
-        warps = int(raw.get("parameters", {}).get("compute_num_warps", 4))
-        score_ctas = int(raw.get("parameters", {}).get("score_ctas", 36))
+        warps = int(params.get("compute_num_warps", 4))
+        score_ctas = int(params.get("score_ctas", 36))
         max_groups = config.max_sequence_length // ratio
         call.update(
             max_groups=max_groups,

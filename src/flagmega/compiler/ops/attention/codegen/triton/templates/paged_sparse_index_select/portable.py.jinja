@@ -29,6 +29,7 @@ def _flagmega_sparse_merge_topk(previous, candidates, size: tl.constexpr, count:
     return results
 {% endif %}
 {% for call in render_calls if call.family == "paged_sparse_index_select" %}
+{% set output_width = call.budget + call.pool - 1 %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
     token = tl.program_id(0)
@@ -36,13 +37,22 @@ def {{ call.symbol }}({{ call.signature }}):
     prefix = base + token + 1
     own = prefix // {{ call.pool }}
     tail = prefix % {{ call.pool }}
-    indices = {{ call.result }} + token * {{ call.budget + call.pool - 1 }}
-    lanes = tl.arange(0, {{ call.tile_out }})
+    indices = {{ call.result }} + token * {{ output_width }}
     if own * {{ call.pool }} <= {{ call.budget }}:
-        tl.store(indices + lanes, tl.where(lanes < prefix, lanes, -1), lanes < {{ call.budget + call.pool - 1 }})
+        lanes = tl.arange(0, {{ call.tile_out }})
+{% if call.tile_out < output_width %}
+        for start in tl.range(0, {{ output_width }}, {{ call.tile_out }}):
+            offsets = start + lanes
+            tl.store(indices + offsets, tl.where(offsets < prefix, offsets, -1), offsets < {{ output_width }})
+{% else %}
+        tl.store(indices + lanes, tl.where(lanes < prefix, lanes, -1), lanes < {{ output_width }})
+{% endif %}
     else:
-        tl.store(indices + {{ call.budget }} + lanes, tl.where(lanes < tail, own * {{ call.pool }} + lanes, -1),
-                 lanes < {{ call.pool - 1 }})
+{% if call.pool > 1 %}
+        tail_lanes = tl.arange(0, {{ call.tile_tail }})
+        tl.store(indices + {{ call.budget }} + tail_lanes,
+                 tl.where(tail_lanes < tail, own * {{ call.pool }} + tail_lanes, -1), tail_lanes < {{ call.pool - 1 }})
+{% endif %}
         row_first = token // {{ call.query_block }} * {{ call.query_block }}
         row_limit = tl.minimum(row_first + {{ call.query_block }}, {{ call.tokens }})
         groups = (base + row_limit) // {{ call.pool }}

@@ -21,8 +21,8 @@ facts = { phased_qsa = true, internal_grid_barriers = 0 }
 family = "paged_sparse_index_select"
 variant = "portable"
 priority = 300
-# Bound the live scoring tensors within the c220 unified buffer.
-parameters = { tile_p = 4 }
+# Bound the live scoring and index-store tensors within the c220 unified buffer.
+parameters = { tile_p = 4, index_store_tile = 256 }
 facts = { required_codegen_backend = "triton" }
 
 [[implementations]]

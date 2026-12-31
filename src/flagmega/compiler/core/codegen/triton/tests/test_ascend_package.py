@@ -320,7 +320,7 @@ def _qsa_indexer(config, heads, topk):
     return Indexer(dialect="high_level", stage="imported", entry="main").build()
 
 
-def test_ascend_qsa_large_ranking_uses_bounded_score_tile(tmp_path):
+def test_ascend_qsa_large_ranking_uses_bounded_tiles(tmp_path):
     from flagmega import ir
     from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
@@ -330,6 +330,9 @@ def test_ascend_qsa_large_ranking_uses_bounded_score_tile(tmp_path):
     render_triton_package(module, tmp_path)
     source = read_program_sources(tmp_path)
     assert "p_idx = tl.arange(0, 4)" in source
+    assert "for start in tl.range(0, 2051, 256)" in source
+    assert "tail_lanes = tl.arange(0, 4)" in source
+    assert "tl.arange(0, 4096)" not in source
 
 
 @pytest.mark.gpu
