@@ -29,3 +29,12 @@ standalone_tasks = true
 parameters = { tile_kv = 64, compute_num_warps = 8 }
 contract = { kernel_scheme = "indexed_mma" }
 facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "qkv_cache_projection"
+variant = "singleton"
+requires_feature = "pdl"
+standalone_tasks = true
+fusion_kinds = ["singleton_qkv_cache"]
+parameters = { tile_pairs = 4, block_k = 256, num_warps = 4, enable_fp_fusion = false }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }

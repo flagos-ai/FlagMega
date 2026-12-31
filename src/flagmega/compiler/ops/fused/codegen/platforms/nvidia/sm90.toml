@@ -8,3 +8,11 @@ action = "prefer"
 weight_encoding = "q8_0"
 m_range = [1, 8]
 rationale = "Decode RMSNorm+Q8_0 quantization saves launch and HBM round-trip on SM90"
+
+[[fusion_rules]]
+pattern = "attention_epilogue"
+action = "prefer"
+dtype = "bfloat16"
+ops_range = [7, 7]
+max_region_ops = 7
+rationale = "Singleton QKV, RoPE and paged cache writes share one tiled SM90 launch"

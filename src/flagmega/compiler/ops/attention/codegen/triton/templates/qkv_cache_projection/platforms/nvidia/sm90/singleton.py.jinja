@@ -1,0 +1,59 @@
+# flagmega-kernel: qkv_cache_projection/singleton platform=nvidia/sm90
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+
+{% for call in render_calls if call.family == "qkv_cache_projection" and call.variant == "singleton" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    HALF: tl.constexpr = {{ call.head_dim // 2 }}
+    Q_PAIRS: tl.constexpr = {{ call.query_heads }} * HALF
+    KV_PAIRS: tl.constexpr = {{ call.kv_heads }} * HALF
+    K_TILE: tl.constexpr = {{ call.block_k }}
+    PAIR_TILE: tl.constexpr = {{ call.tile_pairs }}
+    pid = tl.program_id(0)
+    q_section = pid < Q_PAIRS // PAIR_TILE
+    k_section = pid < (Q_PAIRS + KV_PAIRS) // PAIR_TILE
+    section_base = tl.where(q_section, 0, tl.where(k_section, Q_PAIRS, Q_PAIRS + KV_PAIRS))
+    pair = pid * PAIR_TILE - section_base + tl.arange(0, PAIR_TILE)
+    head = pair // HALF
+    d = pair % HALF
+    row = head * (2 * HALF) + d
+
+    weight = tl.where(q_section, {{ call.q_weight }}, tl.where(k_section, {{ call.k_weight }}, {{ call.v_weight }}))
+    weight_row_stride = tl.where(q_section, {{ call.q_strides[0] }}, tl.where(k_section, {{ call.k_strides[0] }}, {{ call.v_strides[0] }}))
+    weight_k_stride = tl.where(q_section, {{ call.q_strides[1] }}, tl.where(k_section, {{ call.k_strides[1] }}, {{ call.v_strides[1] }}))
+    weight_row = weight + row[:, None] * weight_row_stride
+    acc0 = tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32)
+    acc1 = tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32)
+    for chunk in tl.range(0, {{ call.hidden_size // call.block_k }}):
+        kk = chunk * K_TILE + tl.arange(0, K_TILE)
+        x = tl.load({{ call.hidden }} + ({{ call.hidden_offset }}), eviction_policy="evict_last").to(tl.float32)
+        w0 = tl.load(weight_row + kk[None, :] * weight_k_stride, eviction_policy="evict_first").to(tl.float32)
+        w1 = tl.load(weight_row + HALF * weight_row_stride + kk[None, :] * weight_k_stride, eviction_policy="evict_first").to(tl.float32)
+        acc0 = tl.fma(x[None, :], w0, acc0)
+        acc1 = tl.fma(x[None, :], w1, acc1)
+
+    # Match the materialized BF16 matmul rounding before the FP32 rotary math.
+    value0 = tl.sum(acc0, 1).to(tl.bfloat16)
+    value1 = tl.sum(acc1, 1).to(tl.bfloat16)
+    if k_section:
+        cosine = tl.load({{ call.rope }} + ({{ call.rope_cos }}))
+        sine = tl.load({{ call.rope }} + ({{ call.rope_sin }}))
+        a = value0.to(tl.float32)
+        b = value1.to(tl.float32)
+        value0 = (a * cosine - b * sine).to(tl.bfloat16)
+        value1 = (b * cosine + a * sine).to(tl.bfloat16)
+
+    if q_section:
+        tl.store({{ call.query }} + ({{ call.query_offset0 }}), value0)
+        tl.store({{ call.query }} + ({{ call.query_offset1 }}), value1)
+    else:
+        slot = tl.load({{ call.slots }})
+        if (slot >= 0) & (slot < {{ call.blocks * call.block_size }}):
+            page = slot // {{ call.block_size }}
+            offset = slot % {{ call.block_size }}
+            layer = {{ call.layer }}
+            plane = tl.where(k_section, 0, 1)
+            tl.store({{ call.cache }} + ({{ call.cache_offset0 }}), value0)
+            tl.store({{ call.cache }} + ({{ call.cache_offset1 }}), value1)
+
+{% endfor %}
