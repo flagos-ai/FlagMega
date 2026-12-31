@@ -40,8 +40,32 @@ class Quantize(OpDefinition):
     global_scale = attribute_parameter(default=1.0)
     swizzled_scales = attribute_parameter(default=False)
     scale_block_rows = attribute_parameter(default=128)
+    planar_layout = attribute_parameter(default=None)
+    planar_tile_n = attribute_parameter(default=None)
     const_evaluable = True
     supports_broadcast_lifting = False
+
+    @classmethod
+    def _normalize_native_planar(cls, attrs, native: str) -> dict[str, object]:
+        from flagmega.ir.formats.weight_storage import PLANAR_Q4_LAYOUTS
+
+        planar_layout = attrs["planar_layout"]
+        planar_tile_n = attrs["planar_tile_n"]
+        if planar_layout is None:
+            if planar_tile_n is not None:
+                raise IRSchemaError("planar_tile_n requires planar_layout.")
+            return {}
+        if native != "Q4_0" or planar_layout not in PLANAR_Q4_LAYOUTS:
+            raise IRSchemaError("Planar Q4_0 layout requires native_encoding='Q4_0' and a valid layout.")
+        result: dict[str, object] = {"planar_layout": planar_layout}
+        if planar_layout == "matrix":
+            if planar_tile_n is not None:
+                raise IRSchemaError("Planar matrix layout does not accept planar_tile_n.")
+            return result
+        if type(planar_tile_n) is not int or planar_tile_n <= 0:
+            raise IRSchemaError("Tiled planar Q4_0 layout requires a positive integer planar_tile_n.")
+        result["planar_tile_n"] = planar_tile_n
+        return result
 
     @classmethod
     def normalize_attrs(cls, attributes):
@@ -57,7 +81,7 @@ class Quantize(OpDefinition):
         if attrs["logical_width"] is None:
             if (
                 any(attrs[key] is not None for key in ("logical_dtype", "native_encoding", "scale_block",
-                                                       "dequant_dtype"))
+                                                       "dequant_dtype", "planar_layout", "planar_tile_n"))
                 or attrs["global_scale"] != 1 or attrs["swizzled_scales"]
             ):
                 raise IRSchemaError("Pre-encoded quantization options require a logical width.")
@@ -74,8 +98,11 @@ class Quantize(OpDefinition):
             logical_encoding = "q4_0" if native == "Q4_0X8" else native.lower()
             if encoding.name != logical_encoding:
                 raise IRSchemaError("Native weight blocks must match the logical quantization encoding.")
-            normalized["native_encoding"] = attrs["native_encoding"]
+            normalized["native_encoding"] = native
+            normalized.update(cls._normalize_native_planar(attrs, native))
         else:
+            if attrs["planar_layout"] is not None or attrs["planar_tile_n"] is not None:
+                raise IRSchemaError("Planar Q4_0 layout requires native_encoding='Q4_0'.")
             block = attrs["scale_block"]
             if not isinstance(block, (tuple, list)) or len(block) != 2 or any(
                 type(extent) is not int or extent <= 0 for extent in block
@@ -117,11 +144,20 @@ class Quantize(OpDefinition):
         width = attrs["logical_width"]
         if "native_encoding" in attrs:
             from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
+            from flagmega.ir.formats.weight_storage import PLANAR_Q4_F16_BLOCK_BYTES
 
             native = attrs["native_encoding"]
             blocks, tail = divmod(width, block_elements(native))
-            if source.dtype != DType.UINT8 or tail or source.shape[-1].value != blocks * BLOCK_BYTES[native]:
+            planar_layout = attrs.get("planar_layout")
+            block_bytes = (
+                PLANAR_Q4_F16_BLOCK_BYTES if planar_layout == "tiled_transposed_f16_codes" else BLOCK_BYTES[native]
+            )
+            if source.dtype != DType.UINT8 or tail or source.shape[-1].value != blocks * block_bytes:
                 raise IRSchemaError("Native weight rows must contain the declared quantization blocks.")
+            if (tile_n := attrs.get("planar_tile_n")) is not None and (
+                not source.shape[-2].is_fixed or source.shape[-2].fixed_value % tile_n
+            ):
+                raise IRSchemaError("Tiled planar Q4_0 rows must be divisible by planar_tile_n.")
         else:
             block_n, block_k = attrs["scale_block"]
             row_count = source.shape[-2].value
@@ -149,6 +185,13 @@ class Quantize(OpDefinition):
             layout = StorageLayout(
                 "swizzled_mma",
                 tile_shape=() if block_rows == 128 else (block_rows, 4),
+            )
+        elif "planar_layout" in attrs:
+            tile_n = attrs.get("planar_tile_n")
+            layout = StorageLayout(
+                "tiled_panel",
+                tile_shape=(tile_n,) if tile_n is not None else (),
+                opaque_tag=attrs["planar_layout"],
             )
         else:
             layout = StorageLayout("row_major")

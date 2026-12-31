@@ -11,6 +11,7 @@ from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
     resolve_tile_from_ladder,
 )
 from flagmega.contracts.schedule_tuning import ScheduleTuningRule
+from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.ir.types.dim_expr import ceil_div
 
 
@@ -163,8 +164,58 @@ def bind_gemv_schedule(
     return impl, tokens * -(-width // tile_n), bound
 
 
+def bind_planar_q4_schedule(
+    impl,
+    rule: ScheduleTuningRule,
+    tokens,
+    width: int,
+    k: int,
+    base_params: Mapping[str, object],
+    *,
+    target=None,
+):
+    capability = getattr(target, "capability", None)
+    vector_cores = getattr(capability, "vector_core_num", None)
+    if vector_cores is None:
+        return None
+    hardware = getattr(target, "hardware", None)
+    planar = default_tir_backend().launch_geometries(
+        "planar-q4-projection",
+        width,
+        k,
+        vector_cores,
+        hardware=hardware,
+        planar_layout=base_params.get("planar_layout"),
+        planar_tile_n=base_params.get("planar_tile_n"),
+        default_tile_n=rule.candidate.tile_n,
+    )
+    if not planar:
+        return None
+    tile_n = int(planar["planar_q4_tile_n"])
+    tile_k = int(planar["planar_q4_tile_k"])
+    scheme = impl.contract.get("kernel_scheme")
+    bound: dict[str, object] = {
+        **base_params,
+        **({"kernel_scheme": scheme} if scheme is not None else {}),
+        **planar,
+        "tile_n": tile_n,
+        "tile_k": tile_k,
+        "compute_num_warps": rule.candidate.num_warps,
+    }
+    apply_rule_launch_options(rule, bound)
+    _record_schedule_signature(
+        bound,
+        tile_n=tile_n,
+        tile_k=tile_k,
+        num_warps=rule.candidate.num_warps,
+        maxnreg=rule.candidate.maxnreg,
+    )
+    return impl, tokens * -(-width // tile_n), bound
+
+
 __all__ = [
     "bind_dp4a_schedule",
     "bind_gemv_schedule",
     "bind_mma_schedule",
+    "bind_planar_q4_schedule",
 ]

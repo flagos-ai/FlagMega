@@ -452,6 +452,8 @@ class Compiler:
             stage.output_stage == current.stage and stage.name == stop_after for stage in stages
         ) and stop_after != current.stage:
             raise StageError(f"Cannot reach {stop_after!r} from {module.stage!r}.", stage=current.stage)
+        if not reports:
+            session.target.verify_ir(current)
         checkpoint = None
         if self.options.work_dir is not None:
             checkpoint = emit_module(current, self.options.work_dir / "final.py")

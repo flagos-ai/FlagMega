@@ -19,6 +19,8 @@ NVFP4_BLOCK_K = 16
 NVFP4_GLOBAL_SCALE = 2**-10
 Q6_K_ELEMENTS = block_elements("Q6_K")
 Q6_K_BYTES = BLOCK_BYTES["Q6_K"]
+PLANAR_Q4_LAYOUTS = frozenset({"matrix", "tiled_k_major", "tiled_transposed", "tiled_transposed_f16_codes"})
+PLANAR_Q4_F16_BLOCK_BYTES = 2 * (BLOCK_BYTES["Q4_0"] - 2) + 2
 
 
 def nvfp4_weight_types(weight):
@@ -115,6 +117,68 @@ def _q4_0x8_type(weight, attrs):
             or weight.shape[-1].fixed_value % BLOCK_BYTES["Q4_0X8"]):
         raise IRSchemaError("PackQ4_0X8Weight requires fixed Q4_0 rows with complete groups of 256.")
     return weight
+
+
+def _planar_q4_0_options(attributes):
+    attrs = dict(attributes)
+    layout = attrs["layout"]
+    if not isinstance(layout, str) or layout not in PLANAR_Q4_LAYOUTS:
+        raise IRSchemaError(f"Unsupported planar_q4_0 layout {layout!r}.")
+    tile_n = attrs.get("tile_n")
+    if layout == "matrix":
+        if tile_n is not None:
+            raise IRSchemaError("planar_q4_0 matrix layout does not accept tile_n.")
+        attrs.pop("tile_n", None)
+    else:
+        if type(tile_n) is not int or tile_n <= 0:
+            raise IRSchemaError(f"planar_q4_0 layout {layout!r} requires a positive integer tile_n.")
+    return attrs
+
+
+def _planar_q4_0_type(weight, attrs):
+    if (not isinstance(weight, TensorType) or weight.rank != 2 or weight.dtype != DType.UINT8
+            or any(not dim.is_fixed or dim.fixed_value <= 0 for dim in weight.shape)
+            or weight.shape[-1].fixed_value % BLOCK_BYTES["Q4_0"]):
+        raise IRSchemaError("planar_q4_0 requires fixed rank-2 Q4_0 byte rows.")
+    rows = weight.shape[0].fixed_value
+    groups = weight.shape[1].fixed_value // BLOCK_BYTES["Q4_0"]
+    layout = attrs["layout"]
+    if layout != "matrix":
+        tile_n = attrs["tile_n"]
+        if rows % tile_n:
+            raise IRSchemaError(f"planar_q4_0 rows {rows} must be divisible by tile_n {tile_n}.")
+    out_bytes = PLANAR_Q4_F16_BLOCK_BYTES if layout == "tiled_transposed_f16_codes" else BLOCK_BYTES["Q4_0"]
+    return tensor_type(DType.UINT8, (rows, groups * out_bytes))
+
+
+def _materialize_planar_q4_0(node, arguments, context):
+    np = context.numpy
+    raw = np.ascontiguousarray(arguments[0], dtype=np.uint8)
+    rows, row_bytes = raw.shape
+    groups = row_bytes // BLOCK_BYTES["Q4_0"]
+    options = node.attrs["options"]
+    layout = options["layout"]
+    blocks = raw.reshape(rows, groups, BLOCK_BYTES["Q4_0"])
+    scales = blocks[..., :2]
+    codes = blocks[..., 2:]
+    if layout == "matrix":
+        packed = np.concatenate((codes.reshape(-1), scales.reshape(-1)))
+        return context.as_contiguous(packed.reshape(rows, groups * BLOCK_BYTES["Q4_0"]))
+    tile_n = options["tile_n"]
+    tiles = rows // tile_n
+    tiled_codes = np.ascontiguousarray(codes.reshape(tiles, tile_n, groups, 16).transpose(0, 2, 3, 1))
+    tiled_scales = np.ascontiguousarray(scales.reshape(tiles, tile_n, groups, 2).transpose(0, 2, 1, 3))
+    if layout == "tiled_transposed_f16_codes":
+        encoded = tiled_codes.astype(np.uint16)
+        encoded <<= 2
+        encoded |= np.uint16(0x5C00)
+        code_bytes = encoded.view(np.uint8).reshape(-1)
+        out_bytes = PLANAR_Q4_F16_BLOCK_BYTES
+    else:
+        code_bytes = tiled_codes.reshape(-1)
+        out_bytes = BLOCK_BYTES["Q4_0"]
+    packed = np.concatenate((code_bytes, tiled_scales.reshape(-1)))
+    return context.as_contiguous(packed.reshape(rows, groups * out_bytes))
 
 
 def _int8_projection_type(weight, scale, attrs):
@@ -271,6 +335,7 @@ _TYPES = {
     "int8": (1, _int8_type),
     "nvfp4": (1, _nvfp4_type),
     "q4_0x8": (1, _q4_0x8_type),
+    "planar_q4_0": (1, _planar_q4_0_type),
     "q6_k": (1, _q6_k_type),
     "int8_projection": (2, _int8_projection_type),
     "fp8_pow2": (2, _fp8_type),
@@ -283,6 +348,7 @@ _TYPES = {
 _OPTIONS = {
     "int8": ({"block_k"}, {"scale_dtype": "float32", "bit_planes": False, "rounding": "default"}, _int8_options),
     "nvfp4": (set(), {"scale_policy": "amax"}, _nvfp4_options),
+    "planar_q4_0": ({"layout"}, {"tile_n": None}, _planar_q4_0_options),
     "fp8_pow2": ({"block_n", "block_k"}, {"minimum_amax": 1e-4, "scale_division": "rn"}, _fp8_options),
     "unswizzle_block_scale": ({"rows", "groups"}, {"block_rows": 128}, dict),
     "swizzle_block_scale": ({"rows", "groups"}, {"block_rows": 128}, dict),
@@ -290,7 +356,8 @@ _OPTIONS = {
 }
 _DIRECT_WEIGHTS = frozenset({"int8", "nvfp4", "q6_k", "q4_0x8"})
 _BROADCAST_TRANSFORMS = frozenset({
-    "int8_projection", "swap_nibbles", "unswizzle_block_scale", "swizzle_block_scale", "dequantize_nvfp4",
+    "int8_projection", "planar_q4_0", "swap_nibbles",
+    "unswizzle_block_scale", "swizzle_block_scale", "dequantize_nvfp4",
 })
 
 
@@ -355,6 +422,8 @@ def materialize_weight_storage(node, arguments, context):
     name = node.attrs["transform"]
     if name == "int8_projection":
         return _materialize_int8_projection(node, arguments, context)
+    if name == "planar_q4_0":
+        return _materialize_planar_q4_0(node, arguments, context)
     if name == "u8_as_f16":
         return _materialize_u8_as_f16(node, arguments, context)
     if name == "swap_nibbles":

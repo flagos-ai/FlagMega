@@ -1,0 +1,49 @@
+# flagmega-kernel: quantized_matmul/ascend_planar_q4_0 platform=ascend architecture=c220
+{% for call in render_calls if call.family == "quantized_matmul" and call.variant == "ascend_planar_q4_0" %}
+{% if call.planar_layout == "matrix" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.small_block_proj import (
+    planar_q4_matrix as _ascend_planar_q4_matrix,
+    planar_q4_source as _ascend_planar_q4_source,
+)
+{% else %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.small_block_proj import (
+    planar_q4_k_major as _ascend_planar_q4_k_major,
+    planar_q4_source as _ascend_planar_q4_source,
+)
+{% endif %}
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _fm_base = tl.program_id(0) + tl.num_programs(0) * (tl.program_id(1) + tl.num_programs(1) * tl.program_id(2))
+    _fm_stride = tl.num_programs(0) * tl.num_programs(1) * tl.num_programs(2)
+    _fm_lo, _fm_hi = _ascend_planar_q4_source({{ call.source_ptr }}, {{ call.k }})
+    for _fm_task in tl.range(_fm_base, ({{ call.tokens }}) * {{ call.tiles }}, _fm_stride):
+        _fm_token = _fm_task // {{ call.tiles }}
+        _fm_tile = _fm_task % {{ call.tiles }}
+{% if call.planar_layout == "matrix" %}
+        _fm_rows = _fm_tile * {{ call.tile_n }} + tl.arange(0, {{ call.tile_n }})
+        _fm_active = _fm_rows < {{ call.width }}
+        _fm_out = _ascend_planar_q4_matrix(
+            _fm_lo, _fm_hi, {{ call.weight_ptr }}, _fm_rows, _fm_active,
+            {{ call.width }}, {{ call.k }}, {{ call.tile_k }}, False, {{ call.loop_stages }},
+        )
+        tl.store(
+            {{ call.output_ptr }} + _fm_token * {{ call.output_row_stride }} + _fm_rows,
+            _fm_out.to({{ call.output_dtype }}),
+            _fm_active,
+        )
+{% else %}
+        _fm_tile_start = _fm_tile * {{ call.tile_n }}
+        _fm_cols = _fm_tile_start + tl.arange(0, {{ call.tile_n }})
+        _fm_out = _ascend_planar_q4_k_major(
+            _fm_lo, _fm_hi, {{ call.weight_ptr }}, _fm_tile_start,
+            {{ call.width }}, {{ call.k }}, {{ call.tile_n }}, {{ call.tile_k }},
+            {{ call.expand_scales }}, {{ call.loop_stages }}, {{ call.fp16_codes }},
+        )
+        tl.store(
+            {{ call.output_ptr }} + _fm_token * {{ call.output_row_stride }} + _fm_cols,
+            _fm_out.to({{ call.output_dtype }}),
+        )
+{% endif %}
+
+{% endfor %}

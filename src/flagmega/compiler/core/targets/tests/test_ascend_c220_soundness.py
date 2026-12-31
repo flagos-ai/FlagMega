@@ -8,9 +8,13 @@ import pytest
 import torch
 
 from flagmega import CompileOptions, Compiler, ir
+from flagmega.artifacts import load_artifact, write_artifact
+from flagmega.cli import main as cli_main
 from flagmega.compiler.core.codegen.triton.families.platforms.ascend.c220.geometry import (
     ascend_planar_q4_parameters,
 )
+from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.compiler.core.importer import checkpoint_from_path
 from flagmega.compiler.core.targets.hardware_model import load_hardware_model
 from flagmega.compiler.ops.attention.codegen.triton.bindings.paged_decode import (
     _ordinary_paged_attention_call,
@@ -278,3 +282,155 @@ def test_ascend_attention_renderers_fail_closed_on_int8_g64_and_pooled_cache():
                     {"formal": "result_2", "buffers": [_plain_buffer("pacc", (1, 8, 128), "float32")]},
                 ],
             })
+
+
+def _readonly_q4_projection_module(n: int, k: int, *, dtype: str = "float32", readonly: bool = True):
+    groups = k // 32
+
+    class Q4Projection(ir.Module):
+        def forward(self):
+            x = self.input("x", ir.tensor_type(dtype, (1, k)))
+            if readonly:
+                w = self.weight(
+                    "w", ir.tensor_type("uint8", (n, groups * 18)), source="checkpoint", key="proj.weight",
+                )
+            else:
+                w = self.input("w", ir.tensor_type("uint8", (n, groups * 18)))
+            q = ir.F.tensors.quantize(
+                w, encoding="q4_0", native_encoding="Q4_0", logical_dtype=dtype, logical_width=k,
+            )
+            out = ir.F.math.matmul(x, q, transpose_b=True)
+            self.function("main", (x,) if readonly else (x, w), (out,))
+
+    return Q4Projection(dialect="high_level", stage="imported", entry="main").build()
+
+
+def _make_q4_raw_weight(n: int, k: int, seed: int) -> torch.Tensor:
+    groups = k // 32
+    rng = torch.Generator().manual_seed(seed)
+    scales = (torch.randn((n, groups), generator=rng) * 0.1).to(torch.float16)
+    codes = torch.randint(0, 256, (n, groups, 16), dtype=torch.uint8, generator=rng)
+    return torch.cat(
+        (scales.view(torch.uint8).reshape(n, groups, 2), codes), dim=-1,
+    ).reshape(n, groups * 18).contiguous()
+
+
+@pytest.mark.parametrize(
+    ("n", "k", "expected_layout", "expected_tile_n", "expected_tile_k", "expected_row_bytes", "expected_call"),
+    [
+        (16, 3072, "matrix", None, 1024, (3072 // 32) * 18, "_ascend_planar_q4_matrix("),
+        (12288, 3072, "tiled_transposed_f16_codes", 256, 64, (3072 // 32) * 34, "_ascend_planar_q4_k_major("),
+        (3072, 512, "tiled_k_major", 64, 256, (512 // 32) * 18, "_ascend_planar_q4_k_major("),
+    ],
+)
+def test_ascend_readonly_q4_projection_selects_planar_kernel_and_repacks_weights(
+    tmp_path, n, k, expected_layout, expected_tile_n, expected_tile_k, expected_row_bytes, expected_call,
+):
+    from safetensors.torch import save_file
+
+    mod = _readonly_q4_projection_module(n, k, dtype="float32", readonly=True)
+    options = CompileOptions(target="ascend-910", topology="ascend-910c-24aic")
+    planned = Compiler(options).compile(mod, stop_after="plan-layout").module
+    q_node = next(node for node in planned.nodes if node.op == "tensors.quantize")
+    assert q_node.attrs["planar_layout"] == expected_layout
+    assert q_node.attrs.get("planar_tile_n") == expected_tile_n
+    assert q_node.type.layout.kind == "tiled_panel"
+    assert q_node.type.layout.opaque_tag == expected_layout
+
+    compiled = Compiler(options).compile(mod).module
+    assert any("quantized_matmul_ascend_planar_q4_0" in kd.name for kd in compiled.kernel_definitions)
+    assert not any("quantized_matmul_portable" in kd.name for kd in compiled.kernel_definitions)
+    repack_nodes = [
+        rn for recipe in compiled.constant_recipes for rn in recipe.nodes if rn.op == "tensors.repack"
+    ]
+    assert len(repack_nodes) == 1
+    assert repack_nodes[0].attrs["transform"] == "planar_q4_0"
+    assert repack_nodes[0].attrs["options"]["layout"] == expected_layout
+    assert repack_nodes[0].attrs["options"].get("tile_n") == expected_tile_n
+
+    w_raw = _make_q4_raw_weight(n, k, seed=700 + n)
+    x = torch.randn((1, k), dtype=torch.float32, generator=torch.Generator().manual_seed(42)) * 0.25
+    resolver = DictWeightResolver({"proj.weight": w_raw})
+    ref_out = TorchEvaluator(resolver).run(mod, {"x": x})[0]
+    planar_out = TorchEvaluator(resolver).run(planned, {"x": x})[0]
+    assert float((ref_out - planar_out).abs().max().item()) == 0.0
+
+    ckpt_path = tmp_path / f"proj_{n}_{k}.safetensors"
+    save_file({"proj.weight": w_raw}, str(ckpt_path))
+    art_dir = tmp_path / f"artifact_{n}_{k}"
+    write_artifact(
+        compiled, art_dir, target="ascend-910", checkpoint=checkpoint_from_path(ckpt_path), emit_executable=True,
+    )
+    load_artifact(art_dir)
+
+    rdata = (art_dir / "assets" / "rdata.bin").read_bytes()
+    assert len(rdata) == n * expected_row_bytes
+    src = (art_dir / "program_sources" / "flagmega_main_program_0.py").read_text()
+    assert "# flagmega-kernel: quantized_matmul/ascend_planar_q4_0 platform=ascend architecture=c220" in src
+    assert "# flagmega-kernel: quantized_matmul/portable" not in src
+    assert expected_call in src
+    assert f", {expected_tile_k}," in src or f", {expected_tile_k})" in src
+    if expected_layout == "tiled_transposed_f16_codes":
+        assert "'enable_ubuf_saving': True" in src
+        assert "False, 1, True," in src
+
+
+def test_ascend_runtime_q4_projection_stays_on_portable_kernel(tmp_path):
+    mod = _readonly_q4_projection_module(16, 3072, dtype="float32", readonly=False)
+    compiled = Compiler(CompileOptions(target="ascend-910", topology="ascend-910c-24aic")).compile(mod).module
+    assert any("quantized_matmul_portable" in kd.name for kd in compiled.kernel_definitions)
+    assert not any("ascend_planar_q4_0" in kd.name for kd in compiled.kernel_definitions)
+
+
+def _pooled_sparse_index_select_module():
+    cfg = PagedAttentionStateConfig(
+        num_layers=1, num_kv_heads=1, head_dim=128,
+        block_size=256, num_blocks=4, lanes=8,
+        cache_dtype=ir.DType.BFLOAT16, pooled_ratio=4,
+    )
+
+    class Sparse(ir.Module):
+        def forward(self):
+            q = self.input("q", ir.tensor_type("bfloat16", (1, 4, 128)))
+            state = self.input("state", cfg.ref_type)
+            layer = ir.F.builtin.scalar_const(ir.tensor_type("int32", ()), 0)
+            norm = self.input("norm", ir.tensor_type("float32", (128,)))
+            out = ir.F.nn.sparse_index_select(
+                q, state, layer, norm,
+                topk=16, pool_size=4, tail=True, query_block=1,
+                rotary_dim=64, theta=10000.0, epsilon=1e-6,
+            )
+            self.function("main", (q, state, norm), (out,))
+
+    return Sparse(dialect="high_level", stage="imported", entry="main").build()
+
+
+def test_ascend_resume_and_emit_code_reject_pooled_sparse_bufferized_tir(tmp_path, monkeypatch):
+    from flagmega.compiler.targets.ascend import machine as ascend_machine
+
+    mod = _pooled_sparse_index_select_module()
+    with pytest.raises(IRVerificationError, match="pooled"):
+        Compiler(CompileOptions(target="ascend-910")).compile(mod)
+
+    # Produce a pre-guard bufferized_tir checkpoint, then restore the Ascend verifier.
+    with monkeypatch.context() as ctx:
+        ctx.setattr(ascend_machine, "_verify_ascend_module_states", lambda _module: None)
+        bufferized = Compiler(CompileOptions(target="ascend-910")).compile(mod).module
+    assert bufferized.stage == "bufferized_tir"
+
+    with pytest.raises(IRVerificationError, match="pooled"):
+        Compiler(CompileOptions(target="ascend-910")).compile(bufferized)
+
+    ir_path = ir.emit_module(bufferized, tmp_path / "pooled_bufferized.py")
+    resume_out = tmp_path / "resume_artifact"
+    assert cli_main([
+        "resume", "--input", str(ir_path), "--target", "ascend-910",
+        "--emit-executable", "--output", str(resume_out),
+    ]) == 10
+    assert not resume_out.exists()
+
+    emit_out = tmp_path / "emit_artifact"
+    assert cli_main([
+        "stage", "emit-code", "--input", str(ir_path), "--target", "ascend-910", "--output", str(emit_out),
+    ]) == 10
+    assert not emit_out.exists()

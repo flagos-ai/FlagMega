@@ -124,6 +124,7 @@ def _handle_artifact_stage(args, stage):
     if stage.name == "emit-code":
         module = load_module(args.input, expected_stage=stage.input_stage, expected_dialect="bufferized_tir")
         options = _options(args, module)
+        Compiler(options).host.create_session(options, module=module).target.verify_ir(module)
         checkpoint = None if args.checkpoint is None else checkpoint_from_path(args.checkpoint)
         path = stage.run_artifact(partial(
             write_artifact, module, output, target=options.target, checkpoint=checkpoint,

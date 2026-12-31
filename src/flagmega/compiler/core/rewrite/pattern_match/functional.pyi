@@ -813,6 +813,8 @@ class _tensors:
         global_scale: Any = ...,
         swizzled_scales: Any = ...,
         scale_block_rows: Any = ...,
+        planar_layout: Any = ...,
+        planar_tile_n: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,

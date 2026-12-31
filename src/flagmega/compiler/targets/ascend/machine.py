@@ -56,7 +56,7 @@ def _ascend_f16_projection_parameters(value_type, result_type, cores):
     if (value.rank != 2 or output.rank != 2
             or value.shape[0].value != 1 or output.shape[0].value != 1
             or value.dtype not in (DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32)
-            or output.dtype != DType.FLOAT32
+            or output.dtype not in (DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32)
             or any(t.layout != TensorLayout() for t in (value, output))
             or any(isinstance(t, DistributedType) and t.placement.physical_level_size("b") != 1
                    for t in (value_type, result_type))):
@@ -76,6 +76,15 @@ def _ascend_f16_projection_parameters(value_type, result_type, cores):
         "planar_q4_loop_stages": 1,
         "ascend_enable_ubuf_saving": True,
     }
+
+
+def ascend_planar_q4_projection_parameters(value_type, result_type, cores: int, *, hardware=None):
+    value, output = tensor_of(value_type), tensor_of(result_type)
+    k, n = value.shape[1].fixed_value, output.shape[1].fixed_value
+    f16_override = _ascend_f16_projection_parameters(value_type, result_type, cores)
+    return default_tir_backend().launch_geometries(
+        "planar-q4-projection", n, k, cores, hardware=hardware, f16_override=f16_override,
+    )
 
 
 def _verify_ascend_state_type(value_type, stage: str) -> None:

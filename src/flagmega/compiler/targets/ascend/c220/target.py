@@ -43,6 +43,14 @@ class Ascend910Target(ConfiguredTarget):
     def with_topology(self, topology: DeviceTopologyProfile | str) -> "Ascend910Target":
         return _reconfigure_topology_target(self, topology)
 
+    def prepare_pre_vectorize(self, module):
+        module = super().prepare_pre_vectorize(module)
+        if getattr(self, "codegen_backend", None) in (None, "triton"):
+            from flagmega.compiler.targets.ascend.planar_q4 import specialize_ascend_planar_q4_weights
+
+            module = specialize_ascend_planar_q4_weights(module, self)
+        return module
+
     def _ordinary_domains(self, module):
         mesh = ExecutionMesh.fixed((1,), axes=("b",)).to_data()
         nodes = tuple(

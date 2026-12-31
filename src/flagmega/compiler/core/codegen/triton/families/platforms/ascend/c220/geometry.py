@@ -123,3 +123,67 @@ def ascend_planar_q4_parameters(width: int, k: int, vector_cores: int, *, hardwa
         elif width % 16 == 0 and width // 16 >= wide_min_tasks:
             parameters.update(planar_q4_tile_n=16, planar_q4_loop_stages=1)
     return parameters
+
+
+def ascend_planar_q4_projection_schedule(
+    width: int,
+    k: int,
+    vector_cores: int,
+    *,
+    hardware=None,
+    planar_layout: str | None = None,
+    planar_tile_n: int | None = None,
+    f16_override=None,
+    default_tile_n: int = 16,
+) -> dict[str, object]:
+    """Resolve active planar Q4_0 projection tile and layout parameters."""
+    params = dict(ascend_planar_q4_parameters(width, k, vector_cores, hardware=hardware))
+    if f16_override:
+        params.update(f16_override)
+    if planar_layout is not None:
+        if planar_layout == "tiled_transposed_f16_codes":
+            if planar_tile_n is None or width % planar_tile_n or 512 % planar_tile_n:
+                return {}
+            tile_k = (512 // planar_tile_n) * 32
+            if tile_k < 32 or k % tile_k:
+                return {}
+            params = {
+                "planar_q4_0": True,
+                "planar_q4_layout": "tiled_transposed_f16_codes",
+                "planar_q4_tile_n": planar_tile_n,
+                "planar_q4_tile_k": tile_k,
+                "planar_q4_expand_scales": False,
+                "planar_q4_loop_stages": 1,
+                "ascend_enable_ubuf_saving": True,
+            }
+        elif planar_layout in ("tiled_k_major", "tiled_transposed"):
+            if planar_tile_n is None or width % planar_tile_n:
+                return {}
+            tile_k = min(k & -k, 256, 16384 // planar_tile_n)
+            if tile_k < 32 or k % tile_k:
+                return {}
+            params = {
+                "planar_q4_0": True,
+                "planar_q4_layout": planar_layout,
+                "planar_q4_tile_n": planar_tile_n,
+                "planar_q4_tile_k": tile_k,
+                "planar_q4_expand_scales": planar_tile_n < 128,
+                "planar_q4_loop_stages": int(params.get("planar_q4_loop_stages", 2)),
+            }
+        elif planar_layout == "matrix":
+            if params.get("planar_q4_layout") != "matrix":
+                tile_k = min(k & -k, 512)
+                if tile_k < 32 or k % tile_k:
+                    return {}
+                params = {
+                    "planar_q4_0": True,
+                    "planar_q4_layout": "matrix",
+                    "planar_q4_tile_k": tile_k,
+                    "planar_q4_loop_stages": 2,
+                }
+        else:
+            return {}
+    params.setdefault("planar_q4_tile_n", ascend_small_block_tile_n(width, default_tile_n, vector_cores))
+    params.setdefault("planar_q4_loop_stages", 2)
+    params["ascend_num_stages"] = int(params["planar_q4_loop_stages"])
+    return params

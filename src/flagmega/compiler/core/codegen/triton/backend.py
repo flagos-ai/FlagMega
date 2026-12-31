@@ -115,6 +115,7 @@ def builtin_tir_backend_services(*, cpp_template_available):
     )
     from flagmega.compiler.core.codegen.triton.families.platforms.ascend.c220.geometry import (
         ascend_inline_f16_projection_geometry,
+        ascend_planar_q4_projection_schedule,
         ascend_split_k_vocab_geometry,
     )
     from flagmega.compiler.core.codegen.triton.families.platforms.nvidia.sm120.gdn import (
@@ -152,6 +153,7 @@ def builtin_tir_backend_services(*, cpp_template_available):
         geometry_providers={
             "ascend-inline-f16-projection": ascend_inline_f16_projection_geometry,
             "ascend-split-k-vocab": ascend_split_k_vocab_geometry,
+            "planar-q4-projection": ascend_planar_q4_projection_schedule,
             "native-phase": uses_native_phase,
             "contiguous-matmul": contiguous_dense_parameters,
             "gdn-conv-l2": gdn_conv_l2_applicable,
