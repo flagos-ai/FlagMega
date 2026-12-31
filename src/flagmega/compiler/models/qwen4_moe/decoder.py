@@ -55,12 +55,10 @@ def linear(value, weight, *, name=None, output_dtype=None, float_activation=Fals
             weight = F.tensors.cast(weight, value.type.dtype)
         fixed = _fixed_tokens(value)
         if value.type.dtype == DType.FLOAT32 and fixed is not None:
-            rows, width = (dim.fixed_value for dim in weight.type.shape)
             if fixed == 1:
-                operands = F.tensors.broadcast_to(value, shape=(rows, width))
-                products = F.math.mul(operands, weight)
-                dots = F.math.reduce_sum(products, axes=(-1,), keep_dims=False)
-                return F.tensors.reshape(dots, (1, rows), name=name)
+                # Keep the projection visible to the target GEMV scheduler.
+                return dense_linear(value, weight, name=name, output_dtype="float32")
+            rows, width = (dim.fixed_value for dim in weight.type.shape)
             if fixed >= PREFILL_MIN_TOKENS and rows == 1:
                 # A one-row weight over a prefill chunk: each token's dot product is a row reduction.
                 operands = F.tensors.broadcast_to(F.tensors.cast(weight, "float32"), shape=(fixed, width))
