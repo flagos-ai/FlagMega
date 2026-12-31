@@ -5,10 +5,12 @@ def _flagmega_sparse_sort_keys(keys, levels: tl.constexpr, descending: tl.conste
     lanes = tl.arange(0, 1 << levels)
     for level in tl.static_range(1, levels + 1):
         for sublevel in tl.static_range(level - 1, -1, -1):
-            stride = 1 << sublevel
-            other = tl.gather(keys, lanes ^ stride, 0)
+            pairs = tl.reshape(keys, (1 << (levels - sublevel - 1), 2, 1 << sublevel))
+            lower, upper = tl.split(tl.permute(pairs, (0, 2, 1)))
+            exchanged = tl.permute(tl.join(upper, lower), (0, 2, 1))
+            other = tl.reshape(exchanged, (1 << levels,))
             ascending = ((lanes & (1 << level)) == 0) != descending
-            low_half = (lanes & stride) == 0
+            low_half = (lanes & (1 << sublevel)) == 0
             take_low = ascending == low_half
             keys = tl.where((keys < other) == take_low, keys, other)
     return keys

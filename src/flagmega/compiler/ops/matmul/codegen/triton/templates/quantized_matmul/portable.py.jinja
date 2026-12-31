@@ -6,6 +6,33 @@
 tl.div_rn({{ lhs }}, {{ rhs }})
 {%- endif %}
 {%- endmacro %}
+{% macro fp16_roundtrip(value) -%}
+{% if triton_software_fp16_roundtrip | default(false) -%}
+_flagmega_fp16_roundtrip({{ value }})
+{%- else -%}
+({{ value }}).to(tl.float16).to(tl.float32)
+{%- endif %}
+{%- endmacro %}
+{% set stored_half_modes = ("ggml_q8_1", "ggml_q8_1_ds4", "q8_1_rne") %}
+{% if triton_software_fp16_roundtrip | default(false) and render_calls | selectattr("mode", "defined") | selectattr("mode", "in", stored_half_modes) | list %}
+@triton.jit
+def _flagmega_fp16_roundtrip(value):
+    # Keep the stored-half rounding boundary visible through vector lowering.
+    bits = value.to(tl.int32, bitcast=True)
+    magnitude = bits & 0x7fffffff
+    finite = tl.minimum(magnitude, 0x477ff000)
+    rounded = (finite + 0xfff + ((finite >> 13) & 1)) & 0x7fffe000
+    rounded = tl.where(magnitude >= 0x477ff000, 0x7f800000, rounded)
+    subnormal = magnitude < 0x38800000
+    units = tl.where(subnormal, magnitude.to(tl.float32, bitcast=True), 0.0) * 16777216.0
+    lower = tl.floor(units)
+    delta = units - lower
+    nearest = lower + ((delta > 0.5) | ((delta == 0.5) & ((lower.to(tl.int32) & 1) != 0)))
+    subnormal_bits = (nearest * 5.960464477539063e-08).to(tl.int32, bitcast=True)
+    payload = tl.where(subnormal, subnormal_bits, rounded)
+    result = ((bits & -2147483648) | payload).to(tl.float32, bitcast=True)
+    return tl.where(magnitude > 0x7f800000, value, result)
+{% endif %}
 {% for call in render_calls if call.family == "quantized_matmul" and call.variant == "portable" %}
 {{ call.quant_helper }}
 @triton.jit
@@ -45,8 +72,8 @@ def {{ call.symbol }}({{ call.signature }}):
 {% if call.mode == "ggml_q8_1_ds4" %}
             _fm_header_scale = _fm_scale
 {% endif %}
-{% if call.mode in ("ggml_q8_1", "ggml_q8_1_ds4", "q8_1_rne") %}
-            _fm_scale = _fm_scale.to(tl.float16).to(tl.float32)
+{% if call.mode in stored_half_modes %}
+            _fm_scale = {{ fp16_roundtrip("_fm_scale") }}
 {% endif %}
 {% if call.mode in ("int8_block32", "int16_block32", "q8_1_rne", "q8_1_rne_hp") %}
             _fm_floor = tl.floor(_fm_units)
@@ -60,7 +87,7 @@ def {{ call.symbol }}({{ call.signature }}):
             _fm_x = tl.clamp(_fm_code, -_fm_limit, _fm_limit) * _fm_scale
 {% if call.mode == "ggml_q8_1_ds4" %}
             _fm_code_sum = tl.sum(tl.clamp(_fm_code, -_fm_limit, _fm_limit), 0)
-            _fm_header_sum = (_fm_code_sum * _fm_header_scale).to(tl.float16).to(tl.float32)
+            _fm_header_sum = {{ fp16_roundtrip("_fm_code_sum * _fm_header_scale") }}
             _fm_correction = _fm_header_sum - _fm_code_sum * _fm_scale
             _fm_minimum = {{ call.affine_minimum }}
             _fm_acc -= tl.where(_fm_lane[None, :] == 0, _fm_minimum * _fm_correction, 0.0)
