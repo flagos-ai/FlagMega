@@ -426,7 +426,13 @@ def quantized_matmul_call(raw):
             "source": _address(source, ("token", "0")), "output": _address(result, ("token", "column")),
         }
     load, helper = weight_load(raw, "rhs", width, k)
+    affine = {}
+    if mode == "ggml_q8_1_ds4":
+        minimum, decode_minimum = weight_load(raw, "rhs", width, k, affine_minimum=True)
+        affine["affine_minimum"] = minimum
+        helper = f"{helper}\n{decode_minimum}"
     return {
+        **affine,
         "width": width, "k": k, "tile": tile, "tiles": -(-width // tile),
         "tokens": emit_active_extent(result["abi"], 0),
         "step_k": step, "tile_k": _next_power_of_two(step), "mode": mode,

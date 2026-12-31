@@ -1,4 +1,18 @@
 # flagmega-kernel: paged_sparse_index_select/portable platform=generic
+{% if not (triton_supports_int64_sort | default(true)) and render_calls | selectattr("family", "equalto", "paged_sparse_index_select") | list %}
+@triton.jit
+def _flagmega_sparse_sort_keys(keys, levels: tl.constexpr, descending: tl.constexpr):
+    lanes = tl.arange(0, 1 << levels)
+    for level in tl.static_range(1, levels + 1):
+        for sublevel in tl.static_range(level - 1, -1, -1):
+            stride = 1 << sublevel
+            other = tl.gather(keys, lanes ^ stride, 0)
+            ascending = ((lanes & (1 << level)) == 0) != descending
+            low_half = (lanes & stride) == 0
+            take_low = ascending == low_half
+            keys = tl.where((keys < other) == take_low, keys, other)
+    return keys
+{% endif %}
 {% for call in render_calls if call.family == "paged_sparse_index_select" %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
@@ -84,8 +98,14 @@ def {{ call.symbol }}({{ call.signature }}):
                     cand = tl.where(valid_g, packed, tl.full(({{ call.tile_p }},), 0, tl.int64))
                     buf = tl.where(sub_idx[:, None] == sub, cand[None, :], buf)
             cand_block = tl.reshape(buf, ({{ call.k_pad }},))
+{% if triton_supports_int64_sort | default(true) %}
             cand_asc = tl.sort(cand_block, descending=False)
             top_keys = tl.sort(tl.maximum(top_keys, cand_asc), descending=True)
+{% else %}
+            cand_asc = _flagmega_sparse_sort_keys(cand_block, {{ call.k_pad.bit_length() - 1 }}, False)
+            merged = tl.where(top_keys > cand_asc, top_keys, cand_asc)
+            top_keys = _flagmega_sparse_sort_keys(merged, {{ call.k_pad.bit_length() - 1 }}, True)
+{% endif %}
         ranks = tl.arange(0, {{ call.k_pad }})
         best_groups = (0x7FFFFFFF - (top_keys & 0x7FFFFFFF)).to(tl.int32)
         valid_rank = (ranks < {{ call.k_groups }}) & (top_keys != 0)

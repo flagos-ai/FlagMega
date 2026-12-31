@@ -37,12 +37,14 @@
     head = task % {{ call.query_heads }}
     kv_head = head // {{ call.query_heads // call.heads }}
     lo = 0
+{% if call.sequences not in (1, "1") %}
     hi = {{ call.sequences }}
     while lo + 1 < hi:
         mid = (lo + hi) // 2
         split = tl.load({{ call.offsets }} + mid)
         lo = tl.where(split <= token, mid, lo)
         hi = tl.where(split <= token, hi, mid)
+{% endif %}
 {% if call.is_ragged_state %}
     q_end = tl.load({{ call.offsets }} + lo + 1)
     kv_length = tl.load({{ call.lengths }} + lo)
@@ -81,7 +83,7 @@
         maximum = updated
     accumulator /= denominator
 {% else %}
-    kv_limit = {% if call.indices %}tl.minimum(prefix, {{ call.index_width }}){% else %}prefix{% endif %}
+    kv_limit = {% if call.indices %}{{ call.index_width }}{% else %}prefix{% endif %}
 
     for begin in tl.range(0, kv_limit, {{ call.tile_kv }}):
 {{ coordinates(call) }}

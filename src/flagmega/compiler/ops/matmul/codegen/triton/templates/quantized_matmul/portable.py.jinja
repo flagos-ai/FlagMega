@@ -42,7 +42,10 @@ def {{ call.symbol }}({{ call.signature }}):
             _fm_scale = tl.where(_fm_max > 0, {{ divide("1.0", "_fm_inv") }}, 0.0)
 {% endif %}
 {% endif %}
-{% if call.mode in ("ggml_q8_1", "q8_1_rne") %}
+{% if call.mode == "ggml_q8_1_ds4" %}
+            _fm_header_scale = _fm_scale
+{% endif %}
+{% if call.mode in ("ggml_q8_1", "ggml_q8_1_ds4", "q8_1_rne") %}
             _fm_scale = _fm_scale.to(tl.float16).to(tl.float32)
 {% endif %}
 {% if call.mode in ("int8_block32", "int16_block32", "q8_1_rne", "q8_1_rne_hp") %}
@@ -55,6 +58,13 @@ def {{ call.symbol }}({{ call.signature }}):
             _fm_code = tl.where(_fm_units < 0, -1.0, 1.0) * (_fm_floor + (_fm_abs - _fm_floor >= 0.5))
 {% endif %}
             _fm_x = tl.clamp(_fm_code, -_fm_limit, _fm_limit) * _fm_scale
+{% if call.mode == "ggml_q8_1_ds4" %}
+            _fm_code_sum = tl.sum(tl.clamp(_fm_code, -_fm_limit, _fm_limit), 0)
+            _fm_header_sum = (_fm_code_sum * _fm_header_scale).to(tl.float16).to(tl.float32)
+            _fm_correction = _fm_header_sum - _fm_code_sum * _fm_scale
+            _fm_minimum = {{ call.affine_minimum }}
+            _fm_acc -= tl.where(_fm_lane[None, :] == 0, _fm_minimum * _fm_correction, 0.0)
+{% endif %}
 {% endif %}
             _fm_acc += _fm_x[None, :] * _fm_weight
         tl.store({{ call.output }}, tl.sum(_fm_acc, 1), _fm_col < {{ call.width }})
