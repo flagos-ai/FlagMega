@@ -71,11 +71,10 @@ def two_pass_argmax_finalize_kernel(
             _, token = tl.reduce((values, tokens), 0, argmax_combine)
             tl.store(result_ptr + row, token)
     else:
-        if tl.program_id(0) == 0:
-            values = tl.load(partial_max_ptr + block, mask=valid, other=-float("inf"))
-            tokens = tl.load(partial_index_ptr + block, mask=valid, other=VOCAB_SIZE)
-            _, token = tl.reduce((values, tokens), 0, argmax_combine)
-            tl.store(result_ptr, token)
+        values = tl.load(partial_max_ptr + block, mask=valid, other=-float("inf"))
+        tokens = tl.load(partial_index_ptr + block, mask=valid, other=VOCAB_SIZE)
+        _, token = tl.reduce((values, tokens), 0, argmax_combine)
+        tl.store(result_ptr, token)
 
 
 __all__ = [
