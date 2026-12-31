@@ -20,19 +20,13 @@ schema and the recorder are testable on a CPU host.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Mapping, Sequence
-from itertools import pairwise
-from math import gcd
 from typing import Any
 
-from flagmega.runtime.core.device_backend import device_namespace, torch_stream
+from flagmega.runtime.hal import device_hal_for_device, torch_stream
 
 GRAPH_TRACE_SCHEMA = "flagmega.graph-trace/v1"
 GRAPH_TRACE_FILENAME = "graph-trace.json"
-
-_NPU_EVENT_RESOLUTIONS: dict[tuple[str, str, str], int] = {}
-_NPU_EVENT_FALLBACK_NS = 1  # Integer nanosecond reporting granularity when the quantum is unknown.
 
 
 class GraphTraceError(RuntimeError):
@@ -53,7 +47,7 @@ class GraphTrace:
     # -- the launch boundary ------------------------------------------------
 
     def __enter__(self) -> GraphTrace:
-        from flagmega.runtime.core.prepared import PreparedKernel
+        from flagmega.runtime.backends.triton.prepared import PreparedKernel
 
         self._original = PreparedKernel.launch
         recorder = self
@@ -70,13 +64,41 @@ class GraphTrace:
             return None
 
         PreparedKernel.launch = launch
+        self._native = []
+        try:
+            from flagmega.runtime.backends.cpp.cpp_programs import CppProgramLibrary
+            from flagmega.runtime.backends.cpp.library import _CppPackageLibrary
+        except ImportError:
+            return self
+        for owner, label in (
+            (CppProgramLibrary, lambda args, kwargs: str((args[0] if args else kwargs.get("entry") or {}).get(
+                "entry_id", "program"))),
+            (_CppPackageLibrary, lambda args, kwargs: "flagmega_launch"),
+        ):
+            native = owner.launch
+
+            def timed(library: Any, *args: Any, _native: Any = native, _label: Any = label, **kwargs: Any) -> Any:
+                if recorder._anchor is None:
+                    return _native(library, *args, **kwargs)
+                launch_stream = kwargs.get("stream")
+                start = recorder.clock.record(launch_stream)
+                result = _native(library, *args, **kwargs)
+                end = recorder.clock.record(launch_stream)
+                recorder._launches.append((_label(args, kwargs), start, end))
+                return result
+
+            self._native.append((owner, native))
+            owner.launch = timed
         return self
 
     def __exit__(self, *exc: Any) -> bool:
-        from flagmega.runtime.core.prepared import PreparedKernel
+        from flagmega.runtime.backends.triton.prepared import PreparedKernel
 
         if self._original is not None:
             PreparedKernel.launch = self._original
+        for owner, native in getattr(self, "_native", ()):
+            owner.launch = native
+        self._native = []
         return False
 
     # -- one step -----------------------------------------------------------
@@ -164,46 +186,25 @@ class GraphTrace:
 class TorchEventClock:
     """Device timestamps from PyTorch event pairs.
 
-    CUDA reports roughly 500 ns resolution. For NPU, adjacent event intervals
-    provide a timing quantum for the device model and software versions.
-    Both elapsed-time APIs return floating-point milliseconds.
+    Event source labels and timing resolution probing are owned by the active
+    ``DeviceHal`` so this clock stays device-agnostic across accelerators.
     """
 
     def __init__(self, torch: Any, device: Any = None) -> None:
         self.device = device
-        self.namespace = device_namespace(torch, device)
+        hal = device_hal_for_device(torch, device)
+        self.namespace = hal.device_namespace(torch)
         properties = self.namespace.get_device_properties(
             self.namespace.current_device() if device is None else device
         )
-        kind = getattr(device, "type", None) or str(device).partition(":")[0]
-        self.source = f"{'NPU' if kind == 'npu' else 'CUDA'} events on {properties.name}"
-        self.resolution_ns = self._npu_resolution_ns(properties.name) if kind == "npu" else 500
-
-    def _npu_resolution_ns(self, name: str) -> int:
-        extension = sys.modules.get("torch_npu")
-        if getattr(extension, "npu", None) is not self.namespace:
-            return _NPU_EVENT_FALLBACK_NS
-        utils = getattr(self.namespace, "utils", self.namespace)
-        try:
-            cann = getattr(utils, "get_cann_version", lambda: None)()
-        except (OSError, RuntimeError):
-            cann = None
-        key = (name, str(cann or ""), str(getattr(extension, "__version__", "")))
-        if key in _NPU_EVENT_RESOLUTIONS:
-            return _NPU_EVENT_RESOLUTIONS[key]
-
-        try:
-            # A private stream isolates the probe from work queued by the caller.
-            stream = self.namespace.Stream(device=self.device)
-            events = [self.record(stream) for _ in range(257)]
-            stream.synchronize()
-            intervals = (self.elapsed_ns(start, end) for start, end in pairwise(events))
-            quantum = gcd(*(interval for interval in intervals if interval > 0))
-        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, OverflowError):
-            return _NPU_EVENT_FALLBACK_NS
-        if quantum == 0:
-            return _NPU_EVENT_FALLBACK_NS
-        return _NPU_EVENT_RESOLUTIONS.setdefault(key, quantum)
+        self.source = hal.event_clock_source(properties.name)
+        self.resolution_ns = hal.event_clock_resolution_ns(
+            self.namespace,
+            device,
+            properties.name,
+            record=self.record,
+            elapsed_ns=self.elapsed_ns,
+        )
 
     def record(self, stream: Any = None) -> Any:
         event = self.namespace.Event(enable_timing=True)

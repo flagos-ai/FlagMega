@@ -127,21 +127,16 @@ def _inverse_fusion_types(body, output_type):
                     kind = get_definition(node.op).infer_call_type(
                         (_type_node(requested),), {"dtype": data_type_to_data(tensor_of(original_input).dtype)})
                     inverse = ((kind,),)
-                elif node.op == 'ftt.vectorized_cast':
-                    kind = get_definition(node.op).infer_call_type(
-                        (_type_node(requested),), {**node.attrs,
-                        "new_type": data_type_to_data(tensor_of(original_input).dtype)})
-                    inverse = ((kind,),)
-                elif node.op == "tensors.pack":
-                    from flagmega.ir.ops.tensors.pack import _pack_axes
+                elif node.op == "tensors.repack" and "lanes" in node.attrs:
+                    from flagmega.ir.types.vector_storage import _pack_axes
                     axes = _pack_axes(node.attrs, len(node.attrs["lanes"]), tensor_of(original_input).rank)
-                    kind = get_definition("tensors.unpack").infer_call_type((_type_node(requested),), {"axes": axes})
+                    kind = get_definition("tensors.repack").infer_call_type((_type_node(requested),), {"axes": axes})
                     inverse = ((kind,),)
-                elif node.op == "tensors.unpack":
-                    from flagmega.ir.ops.tensors.unpack import _unpack_axes
+                elif node.op == "tensors.repack" and ("axes" in node.attrs or "axis" in node.attrs):
+                    from flagmega.ir.types.vector_storage import _unpack_axes
                     source = tensor_of(original_input)
                     axes = _unpack_axes(node.attrs, source)
-                    kind = get_definition("tensors.pack").infer_call_type(
+                    kind = get_definition("tensors.repack").infer_call_type(
                         (_type_node(requested),), {"axes": axes, "lanes": source.dtype.lanes[:len(axes)]})
                     inverse = ((kind,),)
                 else:
@@ -297,7 +292,7 @@ def _wrap_factored(cost_factors):
             return None
         arithmetic = {
             key: getattr(metric, key)
-            for key in ("cpu_cycles", "elementwise_operations", "simt_fma_operations",
+            for key in ("host_cycles", "elementwise_operations", "simt_fma_operations",
                         "tensor_core_mac_operations", "dp4a_mac_operations")
         }
         bodies = [(attrs["pre_ops"][parameter.name], parameter.type_of(inputs))

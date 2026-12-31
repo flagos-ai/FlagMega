@@ -54,10 +54,12 @@ fails/crashes.
   `$FLAGMEGA_JOB_DIR/triton-cache` from the shared warmed cubin seed directory
   when available so unmodified background programs hit cache. Reserve
   `--no-rdata-cache` for debugging weight packing.
-- Run targeted unit tests (`< 5s`) while iterating. Run the full non-GPU CPU
-  `pytest` suite once on the final `INTEGRATE` diff, and only if it changes
+- Run targeted unit tests (`< 5s` / affected modules only) while iterating,
+  including intermediate multi-wave optimization jobs even while the run is in
+  `INTEGRATE`. Run the full non-GPU CPU `pytest` suite **once** at final
+  closure / handoff after the target is met, and only if the final diff changes
   `src/flagmega/`. Jobs limited to `examples/` and intermediate `KERNEL_LOOPS`
-  attempts use targeted tests.
+  or multi-wave attempts must use targeted tests only.
 - Request `--kind command` for any follow-up job that runs an existing
   deterministic measurement, profile capture, or kernel trace.
 - Skip redundant baseline E2E re-runs in `KERNEL_LOOPS`. Run heavy
@@ -68,8 +70,13 @@ fails/crashes.
 
 - Place custom operators in `dialects/`, target passes in `targets/<vendor>/passes/`
   with `TargetPipelineExtension`, backend implementations in `codegen/<backend>/`,
-  and device launch knobs in `runtime/hal/`. Keep `ir/ops/` and `stages.py`
-  generic. Write a single Python statement per line.
+  and device launch knobs in `runtime/hal/`. Keep `ir/ops/`, `stages.py`, and
+  portable `cost_model.py`/`schedule_*.py`/`fuse_regions.py` vendor-free. Promote
+  measured tile/warp/maxnreg or fusion wins into `targets/<vendor>/<arch>.toml`
+  (`[[schedule_rules]]` / `[[fusion_rules]]`) or an override file with
+  `flagmega opt tuning export` / `flagmega opt tuning export-fusion`, and verify
+  them with `flagmega opt tuning validate` instead of adding hardcoded Python tables.
+  Write a single Python statement per line.
 - Use the FlagMega CLI for compiler actions (`flagmega compile ... --emit-executable`,
   `flagmega artifact verify`); edit the Python IR or the compiler source, never
   `generated_kernels.py`, `artifact.json`, `.script` companions, or packed images.

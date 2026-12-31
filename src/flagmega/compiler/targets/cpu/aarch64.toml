@@ -1,0 +1,55 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "cpu-aarch64"
+vendor = "cpu"
+arch = "aarch64"
+execution_model = "simd"
+default_backend = "cpp"
+supported_backends = ["cpp"]
+reference_device = "Raspberry Pi 5 Cortex-A76"
+sources = ["https://www.raspberrypi.com/documentation/computers/processors.html", "https://developer.arm.com/documentation/101422/latest/"]
+features = ["neon", "dotprod"]
+quant_encodings = ["q4_0", "q4_k", "q5_k", "q6_k", "iq4_xs", "q8_0"]
+
+[compute]
+name = "neon_core"
+count = 4
+vector_width_bits = 128
+warp_or_lane_width = 4
+max_threads_per_block = 1
+max_blocks_per_unit = 1
+max_warps_per_block = 1
+# 4 cores × 2.4 GHz × 2 vector FMAs/cycle × 4 FP32 lanes × 2 FLOPs/FMA.
+
+[compute.peak_tflops]
+fp32 = 0.1536
+
+[[memory]]
+name = "ddr"
+capacity_bytes = 17179869184
+bandwidth_gbps = 17.068
+alignment_bytes = 128
+
+[[memory]]
+name = "l2"
+capacity_bytes = 524288
+alignment_bytes = 16
+supports_async_dma = false
+
+[calibration]
+launch_overhead_us = 0.5
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.2
+max_region_ops = 4
+max_live_intermediates = 3
+max_sram_fraction = 0.60
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "iluvatar-bi-v150/v1"
+inherit_portable = false
+inherit_from = "iluvatar-bi-v150"
+override_contract = { "tir.dense_matmul.packed_k_major_gemv_norm_stats" = { supports_local_row_loop = true } }
+extra_native_ids = ["tir.block_fp8.simt", "tir.matmul_glu.simt"]

@@ -3,7 +3,7 @@
 """Typed AutoVectorize decisions lowered to executable Triton schedules.
 
 Most semantic vector expressions are lowered to schedule contracts after
-AutoDistribution. Operations such as ``ftt.packed_matmul`` consume their typed
+AutoDistribution. Native vector operations consume their typed
 Pack/Unpack boundaries directly and retain both the physical ``VectorType`` and
 this schedule contract. Unlike the old metadata hint, this object is part of
 the selected TIR ABI and must determine physical indexing/tile parameters in
@@ -17,12 +17,16 @@ from math import prod
 
 from flagmega.errors import CodegenError, IRVerificationError
 from flagmega.ir import Node, TensorType, VectorType, logical_type
-from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
-from flagmega.ir.ops.tensors.pack import normalize_axes
+from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES as _CONTRACT_ELEMENTWISE_OP_NAMES
 from flagmega.ir.types.dim_expr import Dimension, ceil_div, dim, dim_mul
+from flagmega.ir.types.vector_storage import normalize_axes
 
 SCALAR_VECTORIZATION = {"kind": "scalar", "axes": (), "lanes": (), "lane_count": 1}
-_TYPED_LANE_OP_NAMES = ELEMENTWISE_OP_NAMES - {"ftt.vectorized_cast", "math.div", "math.exp", "math.sigmoid"}
+ELEMENTWISE_OP_NAMES = _CONTRACT_ELEMENTWISE_OP_NAMES
+
+# Operations that only the elementwise kernels of the standalone C++ backend implement; they take no part in fusion.
+NATIVE_ELEMENTWISE_OP_NAMES = frozenset({"math.signed_root_sigmoid"})
+_TYPED_LANE_OP_NAMES = ELEMENTWISE_OP_NAMES - {"math.div", "math.exp", "math.sigmoid"}
 
 
 def vectorization_contract(node: Node) -> dict[str, object]:
@@ -43,9 +47,7 @@ def vectorization_contract(node: Node) -> dict[str, object]:
             lanes = tuple(value_type.dtype.lanes)
             if len(set(axes)) == 1:
                 axes = (axes[0],) * len(lanes)
-            kind = ("output_axis" if node.op == 'ftt.packed_matmul'
-                    and all(axis == value_type.rank - 1 for axis in axes) else "axes")
-            return {"kind": kind, "axes": axes, "lanes": lanes, "lane_count": prod(lanes),
+            return {"kind": "axes", "axes": axes, "lanes": lanes, "lane_count": prod(lanes),
                     "source_candidate": "fused-typed-ir"}
     candidate = node.metadata.get("selected_vectorization")
     value_type = logical_type(node.type)
@@ -53,24 +55,10 @@ def vectorization_contract(node: Node) -> dict[str, object]:
             and isinstance(value_type, TensorType) and isinstance(value_type.dtype, VectorType)):
         # Pointwise arithmetic and plain casts traverse the existing physical
         # lanes. They do not need a packing axis or an AutoVectorize decision,
-        # including when the outer tensor has rank zero. VectorizedCast keeps
-        # its explicit lane-remapping contract in the separate branch below.
+        # including when the outer tensor has rank zero.
         lanes = tuple(value_type.dtype.lanes)
         return {"kind": "typed_elements", "axes": (), "lanes": lanes,
                 "lane_count": prod(lanes), "source_candidate": "typed-ir"}
-    # Explicit/propagated VectorizedCast is physical typed IR, not a scalar
-    # equality witness. It can be authored without an AutoVectorize choice.
-    # Its operation attributes and result type own the lane mapping.
-    if node.op == 'ftt.vectorized_cast':
-        value_type = logical_type(node.type)
-        if not isinstance(value_type, TensorType) or not isinstance(value_type.dtype, VectorType):
-            raise IRVerificationError("VectorizedCast needs a vector result type.", node_id=node.id)
-        axes = normalize_axes(tuple(int(axis) for axis in node.attrs["vectorize_axes"]), value_type.rank)
-        lanes = tuple(value_type.dtype.lanes)
-        if len(set(axes)) == 1:
-            axes = (axes[0],) * len(lanes)
-        return {"kind": "axes", "axes": axes, "lanes": lanes, "lane_count": prod(lanes),
-                "source_candidate": str(candidate) if candidate is not None else "typed-ir"}
     if node.op == "math.vectorized_matmul":
         return _vectorized_matmul_contract(node)
     if candidate is None:
@@ -95,7 +83,7 @@ def vectorization_contract(node: Node) -> dict[str, object]:
             f"Node {node.id!r} vectorization axes {axes} exceed rank {value_type.rank}.",
             node_id=node.id,
         )
-    if node.op in {"math.matmul", "math.packed_dense_matmul", "ftt.packed_matmul"}:
+    if node.op in {"math.matmul", "math.packed_dense_matmul"}:
         kind = "output_axis"
         if any(axis != value_type.rank - 1 for axis in normalized_axes):
             raise IRVerificationError(
@@ -104,9 +92,8 @@ def vectorization_contract(node: Node) -> dict[str, object]:
                 node_id=node.id,
             )
     elif node.op in {
-        "nn.norm_apply",
         "nn.rms_norm",
-        'ftt.gather_reduce_norm_apply'}:
+}:
         kind = "reduction_axis"
         if any(axis != value_type.rank - 1 for axis in normalized_axes):
             raise IRVerificationError(
@@ -184,7 +171,7 @@ def elementwise_work_size(tensor: TensorType, contract: Mapping[str, object]) ->
     if isinstance(tensor.dtype, VectorType):
         shape.append(dim(tensor.dtype.lane_count))
     elif contract.get('kind') == 'axes':
-        from flagmega.ir.ops.tensors.pack import axis_lane_products
+        from flagmega.ir.types.vector_storage import axis_lane_products
         for axis, lanes in axis_lane_products(tuple(contract['lanes']), tuple(contract['axes'])).items():
             shape[axis] = ceil_div(shape[axis], lanes) * lanes
     size = dim_mul(1, *shape)
@@ -246,6 +233,7 @@ def require_vector_schedule(parameters: Mapping[str, object], node_id: str) -> M
 
 __all__ = [
     "ELEMENTWISE_OP_NAMES",
+    "NATIVE_ELEMENTWISE_OP_NAMES",
     "SCALAR_VECTORIZATION",
     "configured_vector_schedule",
     "elementwise_work_size",

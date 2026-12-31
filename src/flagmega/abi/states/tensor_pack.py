@@ -9,6 +9,14 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.types.tensor_geometry import normalize_axes
 
 
+def _permute_contiguous(value, permutation):
+    if hasattr(value, "permute"):
+        return value.permute(*permutation).contiguous()
+    import numpy as np
+
+    return np.ascontiguousarray(value.transpose(permutation))
+
+
 def pack_physical(value, outer_rank: int, lanes: tuple[int, ...], axes: tuple[int, ...], old_lanes=()):
     """Reference physical reshape used by Pack and vectorized evaluators."""
 
@@ -38,7 +46,7 @@ def pack_physical(value, outer_rank: int, lanes: tuple[int, ...], axes: tuple[in
     split_shape.extend(int(lane) for lane in old_lanes)
     split = value.reshape(tuple(split_shape))
     permutation = (*outer_positions, *(lane_positions[index] for index in range(len(lanes))), *old_positions)
-    return split.permute(*permutation).contiguous()
+    return _permute_contiguous(split, permutation)
 
 
 def unpack_physical(value, outer_rank: int, lanes: tuple[int, ...], axes: tuple[int, ...]):
@@ -56,7 +64,7 @@ def unpack_physical(value, outer_rank: int, lanes: tuple[int, ...], axes: tuple[
         interleaved.append(axis)
         interleaved.extend(outer_rank + lane_index for lane_index, _ in by_axis.get(axis, ()))
     interleaved.extend(range(outer_rank + len(consumed), outer_rank + len(consumed) + remaining_count))
-    split = value.permute(*interleaved).contiguous()
+    split = _permute_contiguous(value, interleaved)
     result_shape: list[int] = []
     for axis in range(outer_rank):
         product = 1

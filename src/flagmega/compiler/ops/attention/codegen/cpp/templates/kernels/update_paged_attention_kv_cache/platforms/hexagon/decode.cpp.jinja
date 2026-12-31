@@ -1,0 +1,216 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("update_kv_cache_hexagon") in ("update_kv_cache_hexagon", "dsa_paged_attention_amd_decode") %}
+{% include "kernels/attention/update_paged_attention_kv_cache/platforms/hexagon/_update_cache.cpp.jinja" %}
+{% elif cpp_section == "rotate_query_key_hexagon" %}
+    {
+        auto *const ftt_v_input = {{ call.v.input | cppexpr }};
+        bool ftt_v_done = false;
+{% if call.v.capacity % 64 == 0 %}
+        if constexpr (std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_v_input)>>, float>
+                      && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_kv_cache)>>, _Float16>) {
+            // Every element active and written, input and cache contiguous over
+            // each 64-element segment (checked once): the segments on HVX.
+
+            static int ftt_v_dense;  // 0 unchecked, 1 dense, -1 not
+            if (!ftt_v_dense) {
+                bool ok = true;
+                ftt::dim_t in0 = 0, out0 = 0;
+                for (ftt::dim_t qkv_v_offsets = 0; ok && qkv_v_offsets < {{ call.v.capacity }}LL; ++qkv_v_offsets) {
+                    ok = ({{ call.v.active | cppexpr }}) && ({{ call.v.compute_active | cppexpr }}) && ({{ call.v.writer_active | cppexpr }});
+                    if (!ok) break;
+{{ cache_position("qkv_v", call.v.cache_token) }}
+#if !defined(FTT_HEXAGON_KV_TOKEN_MAJOR)
+                    const ftt::dim_t in = {{ call.v.input_offset | cppexpr }}, out = {{ v_cache_offset() }};
+#else
+                    const ftt::dim_t in = {{ call.v.input_offset | cppexpr }}, out = {{ call.v.cache_offset | cppexpr }};
+#endif
+                    const ftt::dim_t e = qkv_v_offsets % 64;
+                    if (e == 0) { in0 = in; out0 = out; }
+                    else ok = in == in0 + e && out == out0 + e;
+                }
+                ftt_v_dense = ok ? 1 : -1;
+            }
+
+            if (ftt_v_dense > 0) {
+                if (!ftt_v_done) ftt::hexagon::parallel_for({{ call.v.capacity // 64 }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
+                    auto ftt_vfetch = [&](ftt::dim_t seg) {
+                        if (seg >= ftt_end) return;
+                        const ftt::dim_t qkv_v_offsets = 64 * seg;
+                        const uint64_t segs = uint64_t(ftt_end - seg < 8 ? ftt_end - seg : 8);
+                        const uint64_t bytes = segs * 64 * 4;
+                        Q6_l2fetch_AP(const_cast<float *>(ftt_v_input + ({{ call.v.input_offset | cppexpr }})),
+                                      (bytes << 32) | (bytes << 16) | 1u);
+                    };
+                    ftt_vfetch(ftt_begin);
+                    for (ftt::dim_t ftt_segment = ftt_begin; ftt_segment < ftt_end; ++ftt_segment) {
+                        if (((ftt_segment - ftt_begin) & 7) == 0) ftt_vfetch(ftt_segment + 8);
+                        const ftt::dim_t qkv_v_offsets = 64 * ftt_segment;
+{{ cache_position("qkv_v", call.v.cache_token) }}
+#if !defined(FTT_HEXAGON_KV_TOKEN_MAJOR)
+                        ftt::hexagon::hvx_store_f16(ftt_v_input + ({{ call.v.input_offset | cppexpr }}),
+                                                    ftt_kv_cache + {{ v_cache_offset() }}, 64);
+#else
+                        ftt::hexagon::hvx_store_f16(ftt_v_input + ({{ call.v.input_offset | cppexpr }}),
+                                                    ftt_kv_cache + ({{ call.v.cache_offset | cppexpr }}), 64);
+#endif
+                    }
+                });
+                ftt_v_done = true;
+            }
+        }
+{% endif %}
+        if (!ftt_v_done)
+{{ entry.parallel_loop("qkv_v_offsets", call.v.capacity) }} {
+            if (!(({{ call.v.active | cppexpr }})
+                  && ({{ call.v.compute_active | cppexpr }}))) {
+                continue;
+            }
+            if ({{ call.v.writer_active | cppexpr }}) {
+{{ cache_position("qkv_v", call.v.cache_token) }}
+#if !defined(FTT_HEXAGON_KV_TOKEN_MAJOR)
+                ftt_kv_cache[{{ v_cache_offset() }}] =
+#else
+                ftt_kv_cache[{{ call.v.cache_offset | cppexpr }}] =
+#endif
+                    ftt::store_as(
+                        ftt_kv_cache,
+                        ftt::to_float(
+                            ftt_v_input[{{ call.v.input_offset | cppexpr }}]));
+            }
+        }
+{{ entry.parallel_loop_end() }}
+    }
+{# One owner publishes the cache position (the call's first token), and
+   advances the sequence length by the call's tokens only after the final
+   layer -- see the slot_mapping note in paged_attention_partial. A prefill
+   call's padded rows (valid_rows) are not tokens of the sequence: their K/V
+   rows after it are overwritten by the next call before any query reads them. #}
+    if (shard_index == 0 && ftt_thread == 0) {
+        auto *const ftt_slot_mapping = {{ call.slot_mapping | cppexpr }};
+        ftt_slot_mapping[0] =
+            ftt::store_index(ftt_slot_mapping, qkv_cache_position);
+        if ({{ call.advance_sequence | cppexpr }}) {
+            ftt_sequence_lengths[0] =
+                ftt::store_index(ftt_sequence_lengths, qkv_cache_position + ftt::hexagon::valid_rows({{ call.num_tokens }}LL));
+        }
+    }
+}
+{% elif cpp_section == "append_value_cache_hexagon" %}
+        // Hexagon (when the dense path did not run): the (token, head) rows over the worker pool.
+        if (!ftt_{{ prefix }}_done) ftt::hexagon::parallel_for({{ head.outer_capacity }}LL, [&](ftt::dim_t ftt_outer_begin, ftt::dim_t ftt_outer_end) {
+        for (ftt::dim_t {{ prefix }}_outer_index = ftt_outer_begin;
+             {{ prefix }}_outer_index < ftt_outer_end;
+             ++{{ prefix }}_outer_index) {
+            if (!(({{ head.compute_active | cppexpr }})
+                  && ({{ head.stats_active | cppexpr }}))) {
+                continue;
+            }
+{% if head.use_mean %}
+            const float {{ prefix }}_mean_sum = ftt::to_float(
+                ftt_{{ prefix }}_stats[{{ head.stats_sum_offset | cppexpr }}]);
+{% endif %}
+            const float {{ prefix }}_square_sum = ftt::to_float(
+                ftt_{{ prefix }}_stats[
+                    {{ head.stats_square_sum_offset | cppexpr }}]);
+{% if head.use_mean %}
+            const float {{ prefix }}_mean =
+                {{ prefix }}_mean_sum / {{ head.normalization_size }}.0f;
+            const float {{ prefix }}_variance =
+                {{ prefix }}_square_sum / {{ head.normalization_size }}.0f
+                - {{ prefix }}_mean * {{ prefix }}_mean;
+{% else %}
+            const float {{ prefix }}_mean = 0.0f;
+            const float {{ prefix }}_variance =
+                {{ prefix }}_square_sum / {{ head.normalization_size }}.0f;
+{% endif %}
+            const float {{ prefix }}_inverse = ftt::rsqrt(
+                ftt::max({{ prefix }}_variance, 0.0f) + {{ head.epsilon }}f);
+{{ entry.strided_loop(prefix ~ "_element_offsets", head.apply_capacity) }} {
+                if (!(({{ head.apply_active | cppexpr }})
+                      && ({{ head.compute_active | cppexpr }}))) {
+                    continue;
+                }
+                const float {{ prefix }}_value = ftt::to_float(
+                    ftt_{{ prefix }}_input[{{ head.input_offset | cppexpr }}]);
+                const float {{ prefix }}_partner = ftt::to_float(
+                    ftt_{{ prefix }}_input[{{ head.partner_offset | cppexpr }}]);
+                const float {{ prefix }}_scale_value = ftt::to_float(
+                    ftt_{{ prefix }}_scale[{{ head.scale_offset | cppexpr }}]);
+                const float {{ prefix }}_bias_value = ftt::to_float(
+                    ftt_{{ prefix }}_bias[{{ head.bias_offset | cppexpr }}]);
+                const float {{ prefix }}_partner_scale = ftt::to_float(
+                    ftt_{{ prefix }}_scale[
+                        {{ head.partner_scale_offset | cppexpr }}]);
+                const float {{ prefix }}_partner_bias = ftt::to_float(
+                    ftt_{{ prefix }}_bias[
+                        {{ head.partner_bias_offset | cppexpr }}]);
+                float {{ prefix }}_unit =
+                    ({{ prefix }}_value - {{ prefix }}_mean)
+                    * {{ prefix }}_inverse;
+                float {{ prefix }}_partner_unit =
+                    ({{ prefix }}_partner - {{ prefix }}_mean)
+                    * {{ prefix }}_inverse;
+{% if head.round_before_scale %}
+                {{ prefix }}_unit = ftt::to_float(ftt::store_as(
+                    ftt_{{ prefix }}_input, {{ prefix }}_unit));
+                {{ prefix }}_partner_unit = ftt::to_float(ftt::store_as(
+                    ftt_{{ prefix }}_input, {{ prefix }}_partner_unit));
+{% endif %}
+                const float {{ prefix }}_normalized =
+                    ftt::to_float(ftt::store_as(
+                        ftt_{{ prefix }}_input,
+                        {{ prefix }}_unit * {{ prefix }}_scale_value
+                            + {{ prefix }}_bias_value));
+                const float {{ prefix }}_partner_normalized =
+                    ftt::to_float(ftt::store_as(
+                        ftt_{{ prefix }}_input,
+                        {{ prefix }}_partner_unit * {{ prefix }}_partner_scale
+                            + {{ prefix }}_partner_bias));
+                const ftt::dim_t {{ prefix }}_dimension =
+                    {{ head.dimension | cppexpr }};
+                const bool {{ prefix }}_rotary =
+                    {{ prefix }}_dimension
+                    < {{ head.rotary_dim | default(head.head_dim) }}LL;
+                const float {{ prefix }}_rotated =
+                    ({{ prefix }}_dimension
+                     < {{ head.rotary_dim | default(head.head_dim) }}LL / 2LL)
+                        ? -{{ prefix }}_partner_normalized
+                        : {{ prefix }}_partner_normalized;
+                const float {{ prefix }}_cosine_value =
+                    {{ prefix }}_rotary
+                        ? ftt::to_float(ftt_{{ prefix }}_cosine[
+                              {{ head.cosine_offset | cppexpr }}])
+                        : 0.0f;
+                const float {{ prefix }}_sine_value =
+                    {{ prefix }}_rotary
+                        ? ftt::to_float(ftt_{{ prefix }}_sine[
+                              {{ head.sine_offset | cppexpr }}])
+                        : 0.0f;
+{% elif cpp_section == "bind_rotary_inputs_hexagon" %}
+                        if constexpr (std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_kv_cache)>>, _Float16>) {
+                            if (ftt_cache_rows) {
+                                const ftt::dim_t {{ prefix }}_element_offsets = 0;
+                                (void){{ prefix }}_element_offsets;
+{{ cache_position(prefix, head.cache_token) }}
+#if !defined(FTT_HEXAGON_KV_TOKEN_MAJOR)
+                                _Float16 *const dst = ftt_kv_cache + {{ k_cache_offset("0LL") }};
+#else
+                                _Float16 *const dst = ftt_kv_cache + ({{ head.cache_offset | cppexpr }});
+#endif
+                                ftt_rotate.store_half(dst, n);
+                                continue;
+                            }
+                        }
+                        alignas(128) float result[ftt_dim];
+                        ftt_rotate.store(result, n, false);
+                        for (ftt::dim_t {{ prefix }}_element_offsets = 0; {{ prefix }}_element_offsets < ftt_dim; ++{{ prefix }}_element_offsets) {
+                            if (!({{ head.writer_active | cppexpr }})) continue;
+                            const float {{ prefix }}_result = result[{{ prefix }}_element_offsets];
+{{ cache_position(prefix, head.cache_token) }}
+#if !defined(FTT_HEXAGON_KV_TOKEN_MAJOR)
+                            ftt_kv_cache[{{ k_cache_offset(prefix ~ "_element_offsets") }}] = ftt::store_as(ftt_kv_cache, {{ prefix }}_result);
+#else
+                            ftt_kv_cache[{{ head.cache_offset | cppexpr }}] = ftt::store_as(ftt_kv_cache, {{ prefix }}_result);
+#endif
+                        }
+{% endif %}

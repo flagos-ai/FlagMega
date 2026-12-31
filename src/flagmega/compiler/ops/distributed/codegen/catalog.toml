@@ -1,0 +1,25 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative distributed Triton implementation catalog.
+
+[[implementations]]
+family = "distributed_boxing"
+variant = "tensor_load"
+priority = 100
+parameters = { tile = 1024 }
+contract = { transition = "tensor_load" }
+
+[[implementations]]
+family = "distributed_boxing"
+variant = "tensor_store"
+priority = 99
+parameters = { tile = 1024 }
+contract = { transition = "tensor_store" }
+
+[[implementations]]
+family = "distributed_boxing"
+variant = "gather_reduce_scatter"
+priority = 98
+requires = ["cooperative_grid", "grid_sync"]
+parameters = { tile = 1024 }
+contract = { transition = "gather_reduce_scatter" }

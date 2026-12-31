@@ -1,0 +1,78 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if packed_variant is undefined %}
+// flagmega-kernel: dense_matmul/packed_k_major_gemv platform=cpu
+{% endif %}
+{% set packed_variant = packed_variant | default("packed_k_major_gemv") %}
+{% set packed_stats = packed_variant == "packed_k_major_gemv_norm_stats" %}
+{% for call in render_calls if call.family == "dense_matmul" and call.variant == packed_variant %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+    auto *const ftt_source = {{ call.source | cppexpr }};
+    auto *const ftt_weight = {{ call.weight | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+{% if packed_stats %}
+    auto *const ftt_residual = {{ call.residual | cppexpr }};
+    auto *const ftt_stats = {{ call.stats | cppexpr }};
+{% endif %}
+{% if call.local_m_capacity | default(1) != 1 %}
+    for (ftt::dim_t dense_local_m = 0;
+         dense_local_m < {{ call.local_m_capacity }}LL; ++dense_local_m) {
+{% endif %}
+    for (ftt::dim_t dense_local_n_offsets = ftt_thread;
+         dense_local_n_offsets < {{ call.local_n_capacity }}LL;
+         dense_local_n_offsets += ftt_threads) {
+        const ftt::dim_t dense_global_n = {{ call.global_n | cppexpr }};
+        (void)dense_global_n;
+        if (!({{ call.result_active | cppexpr }})) {
+            continue;
+        }
+        const auto index_k = [&](ftt::dim_t dense_local_k_offsets) {
+            const auto dense_global_k = {{ call.global_k | cppexpr }};
+            (void)dense_global_k;
+            return dense_global_k;
+        };
+        const float dense_accumulator = ftt::kernels::scalar_bf16_pairs(0, {{ call.local_k_capacity }}LL, 0.0f,
+            [&](ftt::dim_t dense_local_k_offsets) { [[maybe_unused]] const auto dense_global_k = index_k(dense_local_k_offsets); return ({{ call.source_active | cppexpr }}); },
+            [&](ftt::dim_t dense_local_k_offsets) { [[maybe_unused]] const auto dense_global_k = index_k(dense_local_k_offsets); return ftt::to_float(ftt_weight[{{ call.weight_offset | cppexpr }}]); },
+            [&](ftt::dim_t dense_local_k_offsets) { [[maybe_unused]] const auto dense_global_k = index_k(dense_local_k_offsets); return ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]); });
+{% if packed_stats %}
+        const float dense_residual_loaded =
+            ftt::to_float(ftt_residual[{{ call.residual_offset | cppexpr }}]);
+        const float dense_residual = {{ 'dense_residual_loaded' | cppcasts(call.addend_cast_types | default(())) }};
+        const float dense_projection = {{ 'dense_accumulator' | cppcasts((call.projection_type | default('tl.bfloat16'),)) }};
+        if ({{ call.result_writer_active | cppexpr }}) {
+            ftt_result[{{ call.result_offset | cppexpr }}] =
+                ftt::store_as(ftt_result, dense_projection + dense_residual);
+        }
+{% else %}
+        ftt_result[{{ call.result_offset | cppexpr }}] =
+            ftt::store_as(ftt_result, dense_accumulator);
+{% endif %}
+    }
+{% if packed_stats %}
+    ftt::arch::cta_sync();
+    if (ftt_thread == 0 && ({{ call.stats_writer_active | cppexpr }})) {
+        auto dense_stats_value_at =
+            [&](ftt::dim_t dense_local_n_offsets) -> float {
+            const ftt::dim_t dense_global_n = {{ call.global_n | cppexpr }};
+            (void)dense_global_n;
+            if (!({{ call.result_active | cppexpr }})
+                || !({{ call.result_writer_active | cppexpr }})) {
+                return 0.0f;
+            }
+            return ftt::to_float(
+                ftt_result[{{ call.result_offset | cppexpr }}]);
+        };
+        const float dense_stats_square_sum = ftt::cpu_cascade_sum_squares(
+            {{ call.local_n_capacity }}LL, dense_stats_value_at);
+        ftt_stats[{{ call.stats_offset | cppexpr }}] =
+            ftt::store_as(ftt_stats, dense_stats_square_sum);
+    }
+    ftt::arch::cta_sync();
+{% endif %}
+{% if call.local_m_capacity | default(1) != 1 %}
+    }
+{% endif %}
+}
+{% endfor %}

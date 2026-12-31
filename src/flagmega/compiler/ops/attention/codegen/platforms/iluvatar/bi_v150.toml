@@ -1,0 +1,51 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# iluvatar/bi_v150 implementations and schedule rules for attention operators.
+
+[[implementations]]
+id = "tir.qsa_indexer.corex_prefill"
+family = "qsa_indexer"
+variant = "bi_v150_prefill"
+parameters = { num_warps = 4, groups_per_tile = 2 }
+contract = { multi_token_task = true, prefill_op = "nn.qsa_indexer", require_bf16_unpooled = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true }
+
+[[implementations]]
+id = "tir.dsa_paged_attention.corex_prefill"
+family = "dsa_paged_attention"
+variant = "bi_v150_prefill"
+parameters = { num_warps = 4, decode_schedule = "simt" }
+contract = { multi_token_task = true, prefill_op = "nn.dsa_paged_attention", require_bf16_unpooled = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true }
+
+[[implementations]]
+id = "tir.rotary_embedding.corex_prefill"
+family = "rotary_embedding"
+variant = "bi_v150_prefill"
+parameters = { num_warps = 4, elements_per_program = 128 }
+contract = { multi_token_task = true, prefill_op = "nn.rotary_embedding", require_bf16_unpooled = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true }
+
+[[implementations]]
+id = "tir.rms_norm_rope.corex_prefill"
+family = "rms_norm_rope"
+variant = "bi_v150_prefill"
+parameters = { num_warps = 4 }
+contract = { multi_token_task = true, prefill_op = "nn.rms_norm_rope", require_bf16_unpooled = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true }
+
+[[implementations]]
+family = "qsa_indexer"
+variant = "decode_phased"
+priority = 200
+parameters = { groups_per_tile = 2, score_tasks = 64, compute_num_warps = 4 }
+contract = { single_owner_ordinary = true }
+facts = { internal_grid_barriers = 0, phased_qsa = true, required_codegen_backend = "triton" }
+
+[[implementations]]
+id = "tir.dsa_paged_attention.corex_decode_phased"
+family = "dsa_paged_attention"
+variant = "bi_v150_decode_phased"
+parameters = { token_tile = 64, d_chunk = 128, compute_num_warps = 4, decode_schedule = "corex_decode_phased" }
+contract = { corex_g32_decode = true }
+facts = { internal_grid_barriers = 0, phased_dsa_corex = true, required_codegen_backend = "triton" }

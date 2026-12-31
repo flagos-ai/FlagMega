@@ -1,0 +1,250 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("cpu_worker_call_graph") == "cpu_worker_call_graph" %}
+#include <ftt/phase_profile.h>
+#include <ftt/arch/cpu/host_api.h>
+
+static int ftt_selected_workers = {{ worker_count }};
+
+{# Diagnostics: per-site wall time accumulated by worker 0 (spans include the
+   joining barrier).  Enabled with FTT_CPU_SITE_PROFILE; dump via
+   flagmega_cpu_site_profile_dump() between launches. #}
+{% set ns = namespace(sites=[]) %}
+{% for definition in device_functions | default(()) %}
+{% for event in definition.schedule.consumer_events %}
+{% if event.kind in ("tir.kernel_call", "function_call") %}
+{% set name = event.symbol | replace("__consumer", "") %}
+{% if name not in ns.sites %}{% set ns.sites = ns.sites + [name] %}{% endif %}
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% for event in entry_events %}
+{% if event.kind in ("tir.kernel_call", "function_call") %}
+{% set name = event.symbol | replace("__consumer", "") %}
+{% if name not in ns.sites %}{% set ns.sites = ns.sites + [name] %}{% endif %}
+{% endif %}
+{% endfor %}
+static double ftt_site_seconds[{{ ns.sites | length }}];
+static const char *const ftt_site_names[{{ ns.sites | length }}] = {
+{% for name in ns.sites %}    "{{ name }}",
+{% endfor %}};
+static const bool ftt_site_enabled = [] {
+    const char *value = std::getenv("FTT_CPU_SITE_PROFILE");
+    return value != nullptr && value[0] != '\0' && value[0] != '0';
+}();
+
+{# Every worker runs the whole event list inside one parallel region opened by
+   `flagmega_launch`: one fork/join per launch instead of one per kernel event,
+   with an explicit barrier where each event's region used to join. Kernels the
+   schedule keeps in one region (no `barrier` event between them) run
+   concurrently and rendezvous once, after the last of them. #}
+{% macro worker_events_body(events) -%}
+    ftt::arch::cpu_detail::validate_launch_team(
+        ftt_selected_workers,
+#if defined(_OPENMP)
+        omp_get_num_threads(), omp_get_thread_num());
+#else
+        1, 0);
+#endif
+{{ entry.team_barrier() }}
+    if (ftt::arch::cpu_detail::launch_failed()) {
+        return;
+    }
+#if defined(_OPENMP)
+    const int ftt_site_thread = omp_get_thread_num();
+#else
+    const int ftt_site_thread = 0;
+#endif
+{% for event in events %}
+{% if event.kind == "tir.kernel_call" %}
+{% set joins = loop.last or loop.nextitem.kind == "barrier"
+                or (loop.nextitem.participation_active | default("True")) != (event.participation_active | default("True")) %}
+{% set site_name = event.symbol | replace("__consumer", "") %}
+    {
+    std::chrono::steady_clock::time_point ftt_site_t0;
+    const bool ftt_site_on = ftt_site_enabled && ftt_site_thread == 0;
+    if (ftt_site_on) {
+        ftt_site_t0 = ftt::arch::cpu_trace_clock();
+    }
+    if ({{ event.participation_active | default("True") | cppexpr }}) {
+        {{ event.symbol }}({{ event.arguments }});
+{% if joins %}
+{{ entry.team_barrier() }}
+{% endif %}
+        if (ftt::arch::cpu_detail::launch_failed()) {
+            return;
+        }
+    }
+    if (ftt_site_on) {
+        ftt_site_seconds[{{ ns.sites.index(site_name) }}] += ftt::arch::cpu_trace_seconds(ftt_site_t0);
+    }
+    }
+{% elif event.kind == "function_call" %}
+{% set callee_symbol = event.symbol | replace("__consumer", "") %}
+    {
+    std::chrono::steady_clock::time_point ftt_site_t0;
+    const bool ftt_site_on = ftt_site_enabled && ftt_site_thread == 0;
+    if (ftt_site_on) {
+        ftt_site_t0 = ftt::arch::cpu_trace_clock();
+    }
+    if ({{ event.participation_active | default("True") | cppexpr }}) {
+        {{ callee_symbol }}({{ event.arguments | cppargs }});
+        if (ftt::arch::cpu_detail::launch_failed()) {
+            return;
+        }
+    }
+    if (ftt_site_on) {
+        ftt_site_seconds[{{ ns.sites.index(callee_symbol) }}] += ftt::arch::cpu_trace_seconds(ftt_site_t0);
+    }
+    }
+{% elif event.kind == "barrier" %}
+    // A device function's events are joined by the barriers above; its caller
+    // returns only after the last one.
+{% endif %}
+{% endfor %}
+{%- endmacro %}
+
+{% for definition in device_functions | default(()) %}
+static void {{ definition.symbol }}(
+{% for argument in definition.signature_arguments %}
+    {{ entry.parameter(argument) }}{{ "," if not loop.last }}
+{% endfor %}
+);
+{% endfor %}
+
+{% for definition in device_functions | default(()) %}
+static void {{ definition.symbol }}(
+{% for argument in definition.signature_arguments %}
+    {{ entry.parameter(argument) }}{{ "," if not loop.last }}
+{% endfor %}
+) {
+{% for argument in definition.signature_arguments %}
+    (void){{ argument }};
+{% endfor %}
+{{ entry.mesh_coordinates(worker=true) }}
+{{ worker_events_body(definition.schedule.consumer_events) }}
+}
+
+{% endfor %}
+static void {{ symbol }}(
+{% for argument in signature_arguments %}
+    {{ entry.parameter(argument) }}{{ "," if not loop.last }}
+{% endfor %}
+) {
+{% for argument in signature_arguments %}
+    (void){{ argument }};
+{% endfor %}
+{{ entry.mesh_coordinates(worker=true) }}
+{{ worker_events_body(entry_events) }}
+}
+
+{% set dimensions = native_runtime_dimensions | default(()) %}
+{% set dimension_names = dimensions | map(attribute="name") | list %}
+{% set pointer_count = (signature_arguments | length) - (dimensions | length) %}
+extern "C" int flagmega_launch(void **arguments, const flagmega_dim_t *dims,
+                               uint32_t dim_count, const FlagmegaLaunchContext *ctx) {
+    if (ftt::runtime::validate_launch(arguments, {{ pointer_count }}, dims, dim_count, {{ dimensions | length }}u, ctx) != 0)
+        return -1;
+{% for arg in dimensions %}
+    ftt::dim_t {{ arg.name }} = 0;
+    if (ftt::runtime::bind_dim(dims, {{ loop.index0 }}u, {{ arg.runtime_dim_bounds[0] }}LL, {{ arg.runtime_dim_bounds[1] }}LL, {{ arg.name }}) != 0)
+        return -2;
+{% endfor %}
+    return ftt::arch::launch_workers(arguments, {{ worker_count }}, ftt_selected_workers, "{{ symbol }}", [&] {
+        {{ symbol }}(
+{% set ptr = namespace(index=0) %}
+{% for argument in signature_arguments %}
+{% if argument in dimension_names %}            {{ argument }}{{ "," if not loop.last }}
+{% else %}            reinterpret_cast<{{ argument_types[argument].type }} *>(arguments[{{ ptr.index }}]){{ "," if not loop.last }}{% set ptr.index = ptr.index + 1 %}
+{% endif %}{% endfor %}
+        );
+    });
+}
+
+extern "C" void flagmega_cpu_site_profile_dump(void) {
+    ftt::phase_profile::dump(ftt_site_enabled, {{ ns.sites | length }}, ftt_site_names, ftt_site_seconds);
+}
+
+extern "C" int flagmega_argument_count() { return {{ pointer_count }}; }
+extern "C" int flagmega_dim_count() { return {{ dimensions | length }}; }
+extern "C" int flagmega_abi_version() { return FLAGMEGA_CPP_ABI_VERSION; }
+extern "C" const char *flagmega_execution_policy() { return "{{ execution_policy }}"; }
+extern "C" int flagmega_worker_count() { return {{ worker_count }}; }
+extern "C" const char *flagmega_weight_quantization() { return "{{ weight_quantization | default("bf16") }}"; }
+
+extern "C" int flagmega_set_worker_count(int count) {
+    if (count <= 0 || count > {{ worker_count }}) {
+        return -2;
+    }
+    std::lock_guard<std::mutex> guard(ftt::arch::cpu_detail::launch_mutex);
+    ftt_selected_workers = count;
+    return 0;
+}
+
+extern "C" int flagmega_selected_worker_count() {
+    std::lock_guard<std::mutex> guard(ftt::arch::cpu_detail::launch_mutex);
+    return ftt_selected_workers;
+}
+{% elif cpp_section == "cpu_launch" %}
+#include <ftt/arch/cpu/host_api.h>
+
+{% macro snapshot(pool) -%}
+{% if pool %}
+ftt::arch::launch_snapshot{static_cast<unsigned char *>(arguments[{{ pool.argument_index }}]),
+                           static_cast<unsigned char *>(arguments[{{ pool.argument_index }}]) + {{ pool.nbytes }}LL}
+{%- else %}
+ftt::arch::launch_snapshot{}
+{%- endif %}
+{%- endmacro %}
+extern "C" int flagmega_launch(void **arguments, const flagmega_dim_t *dims,
+                               uint32_t dim_count, const FlagmegaLaunchContext *ctx) {
+{{ bind_launch_args() }}
+    return ftt::arch::launch_grid(
+        arguments, {{ grid[0] * grid[1] * grid[2] }}, {{ block_threads }},
+        {{ "_ftt_grid_barrier_counters" if distributed_entry else "nullptr" }},
+        {{ grid_barrier_counter_slots if distributed_entry else 0 }},
+        {{ snapshot(cpu_diagnostic_pools.get("workspace")) }},
+        {{ snapshot(cpu_diagnostic_pools.get("block_local_data")) }},
+        "{{ symbol }}", [&] {
+{% if sme_arena_elems %}
+            _ftt_sme_arena = _ftt_sme_arena_pool[ftt::arch::block_id()];
+{% endif %}
+            {{ symbol }}(
+{{ call_entry_arguments() }}
+            );
+        });
+}
+{% elif cpp_section == "cpu_diagnostics" %}
+{% if cpu_attention_diagnostic %}
+extern "C" void *flagmega_attention_diagnostic_data() {
+    return _ftt_attention_diagnostic;
+}
+
+extern "C" unsigned long long flagmega_attention_diagnostic_size() {
+    return {{ cpu_attention_diagnostic.capacity }}ULL;
+}
+
+extern "C" void *flagmega_after_attention_diagnostic_data() {
+    return _ftt_after_attention_diagnostic;
+}
+
+extern "C" unsigned long long flagmega_after_attention_diagnostic_size() {
+    return {{ cpu_attention_diagnostic.capacity }}ULL;
+}
+
+extern "C" void *flagmega_post_norm_diagnostic_data() {
+    return _ftt_post_norm_diagnostic;
+}
+
+extern "C" unsigned long long flagmega_post_norm_diagnostic_size() {
+    return {{ cpu_attention_diagnostic.capacity }}ULL;
+}
+
+extern "C" void *flagmega_gate_up_diagnostic_data() {
+    return _ftt_gate_up_diagnostic;
+}
+
+extern "C" unsigned long long flagmega_gate_up_diagnostic_size() {
+    return {{ cpu_attention_diagnostic.gate_up_capacity }}ULL;
+}
+{% endif %}
+{% endif %}

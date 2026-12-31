@@ -3,11 +3,12 @@
 """Stateful convolution stage of decomposed Gated DeltaNet."""
 
 from collections.abc import Mapping, Sequence
+from inspect import signature
 from math import prod
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.memory_effect import MemoryEffect
-from flagmega.ir.core.model import SBP, DistributedType, Effect, IRType, Node, TupleType, effect
+from flagmega.ir.core.model import PURE, SBP, DistributedType, Effect, IRType, Node, RefType, TupleType, effect
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -21,9 +22,20 @@ from flagmega.ir.ops.core import (
 )
 from flagmega.ir.ops.distributed.boxing import Boxing
 from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type, is_ragged_gdn_type
+from flagmega.ir.types.dim_expr import dim
 from flagmega.ir.types.distributed_inference import placement_of, tensor_of
 from flagmega.ir.types.distributed_type import SBPBroadCast, SBPSplit, boxing_crossing_chip_axes
 from flagmega.ir.types.type_pattern import has_rank, is_ref, is_tensor
+
+
+def _check_token_states(output_types, state_type, tokens, attrs, name):
+    """With token_states, the T - 1 state_out refs receive the state after tokens 0..T-2."""
+    if not attrs.get("token_states"):
+        if output_types not in ((), (state_type,)):
+            raise IRSchemaError(f"{name} accepts at most one state_out with the same type as state.")
+        return
+    if tokens is None or tokens < 2 or len(output_types) != tokens - 1 or any(t != state_type for t in output_types):
+        raise IRSchemaError(f"{name} token_states needs one state_out of the state type per token but the last.")
 
 
 @op_definition(
@@ -38,7 +50,10 @@ class GatedDeltaNetConvolution(OpDefinition):
 
 
     qkv = input_parameter(is_tensor() & has_rank(2))
-    state = input_parameter(is_ref(), memory_effect=MemoryEffect.for_fields(convolution=MemoryEffect.READ_WRITE))
+    state = input_parameter(
+        is_ref() | (is_tensor() & has_rank(2)),
+        memory_effect=MemoryEffect.for_fields(convolution=MemoryEffect.READ_WRITE),
+    )
     # Checkpoints store depthwise Conv1D weights as [channels, 1, kernel].
     # Keep the operand tensor-generic here because packing may move channel or
     # kernel factors into VectorType lanes without changing the operation.
@@ -46,16 +61,73 @@ class GatedDeltaNetConvolution(OpDefinition):
     state_out = variadic_input_parameter(is_ref(), memory_effect=MemoryEffect.for_fields(
         convolution=MemoryEffect.WRITE))
     conv_kernel_size = attribute_parameter()
+    dilation = attribute_parameter(default=1)
     # A materialized low-precision product and a materialized convolution
     # result introduce independent rounding boundaries around the FP32 sum.
     round_products = attribute_parameter(default=True)
     round_before_activation = attribute_parameter(default=True)
     accumulation_order = attribute_parameter(default="current_first")
+    # Verify steps: state_out[t] receives the state after token t, for every token but the last.
+    token_states = attribute_parameter(default=False)
+
+    @classmethod
+    def supports_standalone_task_domain(cls, node, module) -> bool:
+        from flagmega.ir.core.model import RefType, logical_type
+        from flagmega.ir.schemas.states.gdn import is_ragged_gdn_type, is_singleton_ragged_gdn
+
+        state = module.node_map[node.inputs[1]].type
+        if node.attrs.get("dilation", 1) != 1 or not isinstance(state, RefType) or "history" in dict(state.fields):
+            return True
+        tokens = logical_type(module.node_map[node.inputs[0]].type).shape[0]
+        return is_ragged_gdn_type(state) and not (
+            len(node.inputs) == 3
+            and not module.metadata.get("pinned_readonly")
+            and is_singleton_ragged_gdn(state, tokens)
+        )
+
+    @classmethod
+    def construct_functional(
+        cls,
+        qkv: Node,
+        state: Node,
+        conv_weight: Node,
+        state_out: Node | None = None,
+        *,
+        conv_kernel_size: int,
+        dilation: int = 1,
+        round_products: bool = True,
+        round_before_activation: bool = True,
+        accumulation_order: str = "current_first",
+        token_states: "Sequence[Node]" = (),
+        name: str | None = None,
+        metadata=None,
+    ) -> Node:
+        if state_out is not None and token_states:
+            raise IRSchemaError("GatedDeltaNetConvolution cannot combine state_out with token_states.")
+        return cls.construct(
+            qkv,
+            state,
+            conv_weight,
+            *((state_out,) if state_out is not None else tuple(token_states)),
+            conv_kernel_size=conv_kernel_size,
+            dilation=dilation,
+            round_products=round_products,
+            round_before_activation=round_before_activation,
+            accumulation_order=accumulation_order,
+            **({"token_states": True} if token_states else {}),
+            name=name,
+            metadata=metadata,
+        )
+
+    functional_signature = signature(construct_functional.__func__)
+    functional_signature = functional_signature.replace(parameters=tuple(functional_signature.parameters.values())[1:])
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
         attrs = super().normalize_attrs(attributes)
         kernel = int(attrs["conv_kernel_size"])
+        if type(attrs["dilation"]) is not int or attrs["dilation"] < 1:
+            raise IRSchemaError("GDN convolution dilation must be a positive integer.")
         if kernel < 2:
             raise IRSchemaError("GatedDeltaNetConvolution conv_kernel_size must be at least two.")
         for name in ("round_products", "round_before_activation"):
@@ -63,15 +135,23 @@ class GatedDeltaNetConvolution(OpDefinition):
                 raise IRSchemaError(f"GatedDeltaNetConvolution {name} must be boolean.")
         if attrs["accumulation_order"] not in ("current_first", "chronological"):
             raise IRSchemaError("GatedDeltaNetConvolution accumulation_order must be current_first or chronological.")
-        return {**attrs, "conv_kernel_size": kernel}
+        if not isinstance(attrs.get("token_states", False), bool):
+            raise IRSchemaError("GatedDeltaNetConvolution token_states must be boolean.")
+        values = {**attrs, "conv_kernel_size": kernel}
+        if values["dilation"] == 1:
+            values.pop("dilation")
+        if not values.get("token_states"):
+            values.pop("token_states", None)
+        return values
 
     @classmethod
     def infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> IRType:
         qkv_type = cls.qkv.type_of(inputs)
         state_type = cls.state.type_of(inputs)
         output_types = cls.state_out.type_of(inputs)
-        if output_types not in ((), (state_type,)):
-            raise IRSchemaError("GDN accepts at most one state_out with the same type as state.")
+        rows = tensor_of(qkv_type).shape[0]
+        _check_token_states(output_types, state_type, rows.fixed_value if rows.is_fixed else None, attrs,
+                            "GatedDeltaNetConvolution")
         conv_weight_type = cls.conv_weight.type_of(inputs)
         qkv = tensor_of(qkv_type)
         conv_weight = tensor_of(conv_weight_type)
@@ -80,9 +160,18 @@ class GatedDeltaNetConvolution(OpDefinition):
             raise IRSchemaError("GatedDeltaNetConvolution weight must be rank 2 or checkpoint rank 3.")
         if qkv.shape[1] != conv_weight.shape[0] or conv_weight.shape[-1].fixed_value != kernel:
             raise IRSchemaError("GatedDeltaNetConvolution QKV channels and convolution weight shape do not match.")
+        history_size = (kernel - 1) * attrs.get("dilation", 1)
+        if not isinstance(state_type, RefType):
+            if output_types or tensor_of(state_type).shape != (qkv.shape[1], dim(history_size)):
+                raise IRSchemaError("Tensor convolution history must have shape [channels, (kernel - 1) * dilation].")
+            return TupleType((qkv_type, state_type))
+        if "history" in dict(state_type.fields):
+            history = tensor_of(dict(state_type.fields)["history"])
+            if history.shape != (dim(1), dim(history_size), qkv.shape[1]) or output_types:
+                raise IRSchemaError("Sideband convolution requires one layer with matching history and channels.")
         if is_ragged_gdn_type(state_type):
             config = gdn_state_config_from_type(state_type)
-            if qkv.shape[1].fixed_value != config.conv_dim or kernel != config.conv_kernel_size:
+            if qkv.shape[1].fixed_value != config.conv_dim or history_size + 1 != config.conv_kernel_size:
                 raise IRSchemaError("Ragged GDN convolution channels and kernel must match the state pool.")
             if conv_weight.rank == 3 and conv_weight.shape[1].fixed_value != 1:
                 raise IRSchemaError("Ragged GDN convolution weights require one depthwise group per channel.")
@@ -107,6 +196,12 @@ class GatedDeltaNetConvolution(OpDefinition):
 
     @classmethod
     def input_memory_effect(cls, parameter, value_type):
+        if parameter is cls.state and not isinstance(value_type, RefType):
+            return MemoryEffect.READ
+        if parameter is cls.state and "history" in dict(value_type.fields):
+            return MemoryEffect.for_fields(history=MemoryEffect.READ_WRITE)
+        if parameter is cls.state and "gdn_conv_qkv" in dict(value_type.fields):
+            return MemoryEffect.for_fields(convolution=MemoryEffect.READ_WRITE, gdn_conv_qkv=MemoryEffect.WRITE)
         if parameter is cls.state and is_ragged_gdn_type(value_type):
             return MemoryEffect.for_fields(
                 convolution=MemoryEffect.READ_WRITE, query_start_loc=MemoryEffect.READ, state_slots=MemoryEffect.READ,
@@ -115,8 +210,7 @@ class GatedDeltaNetConvolution(OpDefinition):
 
     @classmethod
     def infer_effect(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> Effect:
-        del inputs, attrs
-        return effect("read_write", "gated_delta_net_state")
+        return effect("read_write", "gated_delta_net_state") if isinstance(inputs[1].type, RefType) else PURE
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
@@ -132,7 +226,8 @@ class GatedDeltaNetConvolution(OpDefinition):
         output_bytes = tensor_nbytes(output)
         if None in (tokens, channels, kernel, reads, weight_bytes, output_bytes):
             return None
-        state = dict(inputs[1].type.fields).get("convolution")
+        state = (dict(inputs[1].type.fields).get("convolution")
+                 if isinstance(inputs[1].type, RefType) else inputs[1].type)
         dtype = tensor_of(state).dtype if state is not None else output.dtype
         state_bytes = channels * (kernel - 1) * dtype.itemsize
         fan_in, remote = gdn_partial_work(source, output_type)
@@ -192,11 +287,13 @@ def gated_delta_net_convolution(
     state,
     conv_weight,
     conv_kernel_size: int,
+    dilation: int = 1,
     round_products: bool = True,
     round_before_activation: bool = True,
     accumulation_order: str = "current_first",
     torch=None,
     state_out=None,
+    token_states=(),
 ):
     from flagmega.ir.ops.core import get_evaluation_helper
 
@@ -205,11 +302,13 @@ def gated_delta_net_convolution(
         state=state,
         conv_weight=conv_weight,
         conv_kernel_size=conv_kernel_size,
+        dilation=dilation,
         round_products=round_products,
         round_before_activation=round_before_activation,
         accumulation_order=accumulation_order,
         torch=torch,
         state_out=state_out,
+        token_states=token_states,
     )
 
 

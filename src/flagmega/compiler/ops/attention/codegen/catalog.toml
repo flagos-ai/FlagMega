@@ -1,0 +1,191 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative attention Triton implementation catalog.
+
+declared_families = ["dsa_indexer", "dsa_paged_attention", "gqa_decode_attn", "mla_projection", "paged_attention_gated_combine", "qkv_rope_with_cache", "qsa_indexer", "rms_norm_rope", "update_paged_attention_kv_cache_pair"]
+
+[[implementations]]
+family = "rotary_positions"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "ragged_kv_update"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "sdpa"
+variant = "portable"
+parameters = { max_head_tile = 256, chunked_d_tile = 128, tile_kv = 32 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "sparse_index_select"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "paged_sparse_index_select"
+variant = "portable"
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "rope"
+variant = "portable"
+priority = 100
+contract = { standalone_tasks = true }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "rotary_embedding"
+variant = "decode"
+priority = 100
+parameters = { elements_per_program = 128 }
+facts = { portable_triton = true }
+
+[[implementations]]
+family = "update_paged_attention_kv_cache"
+variant = "decode"
+priority = 100
+requires = ["cooperative_grid", "grid_sync"]
+parameters = { elements_per_program = 128 }
+facts = { portable_triton = true, internal_grid_barriers = 1 }
+
+[[ordinary_decode_implementations]]
+family = "update_paged_attention_kv_cache"
+variant = "decode_local"
+parameters = { elements_per_program = 128 }
+contract = { single_owner_ordinary = true }
+facts = { internal_grid_barriers = 0 }
+
+[[shared_templates]]
+family = "paged_sparse_index_select"
+variant = "sm120_parallel"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/ragged_paged_attention/platforms/nvidia/sm120/flash.py.jinja"
+
+[[shared_templates]]
+family = "ragged_paged_attention"
+variant = "sm120_gqa_decode"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/ragged_paged_attention/platforms/nvidia/sm120/flash.py.jinja"
+
+[[shared_templates]]
+family = "gqa_decode_fused"
+variant = "sm120_fused"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/gqa_decode_fused/platforms/nvidia/sm120/fused.py.jinja"
+
+[[shared_templates]]
+family = "split_kv_fp8_gqa"
+variant = "sm120_split_kv_fp8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/split_kv_fp8_gqa/platforms/nvidia/sm120/split_kv_fp8.py.jinja"
+
+[[shared_templates]]
+family = "sparse_index_select"
+variant = "portable"
+template = "families/templates/sparse_attention.py.jinja"
+
+[[shared_templates]]
+family = "rotary_embedding"
+variant = "bi_v150_prefill"
+platform = "iluvatar"
+architecture = "bi_v150"
+template = "kernels/attention/rotary_embedding/decode.py.jinja"
+
+[[shared_templates]]
+family = "rotary_embedding"
+variant = "sm120_prefill"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/rotary_embedding/decode.py.jinja"
+
+[[shared_templates]]
+family = "update_paged_attention_kv_cache"
+variant = "decode_local"
+template = "kernels/attention/update_paged_attention_kv_cache/decode.py.jinja"
+
+[[template_recipes]]
+path = "kernels/attention/rotary_positions/portable.py.jinja"
+kind = "native_call"
+header = "rotary_positions/portable platform=generic"
+module = "flagmega.compiler.ops.attention.codegen.triton.kernels.portable.rotary_positions"
+symbol = "rotary_positions_kernel"
+alias = "_rotary_positions_kernel"
+family = "rotary_positions"
+variant = "portable"
+use_kernel_decorator = true
+operands = ["positions", "cos", "sin"]
+optional_operands = { table = "cos" }
+kwargs = { WIDTH = "width", TILE = "tile", THETA = "theta", SCALE = "scale", ACCURATE = "accurate", HAS_TABLE = "has_table?False", POSITIONS_IN_TABLE = "positions_in_table?0", FREQUENCIES = "frequencies_tuple?()" }
+
+[[template_recipes]]
+path = "kernels/attention/rotary_positions/platforms/listenai/nebula/portable.py.jinja"
+kind = "native_call"
+header = "rotary_positions/portable platform=listenai"
+module = "flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.listenai.nebula.rotary_positions"
+symbol = "rotary_positions_exp2_kernel"
+alias = "_rotary_positions_exp2_kernel"
+family = "rotary_positions"
+variant = "portable"
+use_kernel_decorator = true
+operands = ["positions", "cos", "sin"]
+optional_operands = { table = "cos" }
+kwargs = { WIDTH = "width", TILE = "tile", LOG2_THETA = "log2_theta", SCALE = "scale", ACCURATE = "accurate", HAS_TABLE = "has_table?False", POSITIONS_IN_TABLE = "positions_in_table?0", FREQUENCIES = "frequencies_tuple?()" }
+
+[[template_recipes]]
+path = "kernels/attention/rope/portable.py.jinja"
+kind = "native_call"
+header = "rope/portable platform=generic"
+module = "flagmega.compiler.ops.attention.codegen.triton.kernels.portable.rotary_positions"
+symbol = "rope_portable_kernel"
+alias = "_rope_portable_kernel"
+family = "rope"
+variant = "portable"
+use_kernel_decorator = true
+operands = ["value", "table", "result", "rows"]
+kwargs = { HEADS = "heads", HALF = "half", ROTARY_DIM = "rotary_dim", TAIL_DIM = "tail_dim", TILE_TAIL = "tile_tail", TILE_H = "tile_h", TILE_HALF = "tile_half", ROW_STRIDE = "row_stride", HEAD_STRIDE = "head_stride", OUT_ROW_STRIDE = "out_row_stride", TABLE_ROW_STRIDE = "table_row_stride", INTERLEAVED = "interleaved", PACKED_BF16_INTERLEAVED = "packed_bf16_interleaved", WORK_DTYPE = "work_dtype", OUT_DTYPE = "out_dtype" }
+
+[[template_recipes]]
+path = "kernels/attention/sdpa/portable.py.jinja"
+kind = "native_call"
+header = "sdpa/portable platform=generic"
+module = "flagmega.compiler.ops.attention.codegen.triton.kernels.portable.sdpa"
+symbol = "sdpa_portable_kernel"
+alias = "_sdpa_portable_kernel"
+family = "sdpa"
+variant = "portable"
+use_kernel_decorator = true
+operands = ["query", "key", "value", "output", "q_tokens", "kv_tokens", "prefix_tokens"]
+optional_operands = { prefix_key = "key", prefix_value = "value", prefix_bounds = "key" }
+kwargs = { QUERY_HEADS = "query_heads", KV_HEADS = "kv_heads", HEAD_DIM = "head_dim", TILE_D = "tile_d", TILE_KV = "tile_kv", SCALE = "scale", CAUSAL = "causal", HAS_PREFIX = "has_prefix", HAS_PREFIX_BOUNDS = "has_prefix_bounds", PREFIX_CAP = "prefix_cap", OUT_DTYPE = "dtype" }
+
+[[template_recipes]]
+kind = "native_call"
+path = "kernels/attention/update_paged_attention_kv_cache/platforms/nvidia/sm120/verify_kv.py.jinja"
+family = "update_paged_attention_kv_cache"
+variant = "verify_kv"
+module = "flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.verify_state"
+symbol = "_verify_kv"
+prefix = "arguments"
+header = "update_paged_attention_kv_cache/verify_kv platform=nvidia architecture=sm120"
+
+[[template_recipes]]
+kind = "native_call"
+path = "kernels/attention/gqa_decode_fused/platforms/nvidia/sm120/fused.py.jinja"
+family = "gqa_decode_fused"
+variant = "sm120_fused"
+module = "flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.fused_decode"
+phases = { fused_single = "gqa_decode_fused_single_row", fused_multi = "gqa_decode_fused_multi_row", advance = "gqa_advance_seq_kernel" }
+header = "gqa_decode_fused/sm120_fused platform=nvidia architecture=sm120"

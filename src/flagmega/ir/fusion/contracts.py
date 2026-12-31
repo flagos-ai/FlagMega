@@ -13,20 +13,20 @@ from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types.distributed_inference import tensor_of
 
 ELEMENTWISE_OP_NAMES = frozenset({
-    "math.add", "math.mul", "math.div", "math.exp", "math.sigmoid", "math.silu", "nn.elu",
-    "math.vectorized_binary", "math.vectorized_unary", "tensors.cast", 'ftt.vectorized_cast'})
+    "math.add", "math.clamp", "math.mul", "math.div", "math.exp", "math.scale", "math.sigmoid", "math.silu", "nn.elu",
+    "math.vectorized_binary", "math.vectorized_unary", "tensors.cast"})
 
 POINTWISE_OPS = frozenset(
     {
         "math.add",
         "math.mul",
         "math.div",
+        "math.scale",
         "math.sigmoid",
         "math.silu",
         "math.vectorized_binary",
         "math.vectorized_unary",
         "tensors.cast",
-        "ftt.vectorized_cast",
     }
 )
 FUSION_FAMILIES = {
@@ -36,7 +36,6 @@ FUSION_FAMILIES = {
     "math.reduce_sum": "reduce_sum",
     "distributed.boxing": "distributed_boxing",
     "distributed.force_boxing": "distributed_boxing",
-    "ftt.vectorized_add_norm_stats": "vectorized_add_norm_stats",
 }
 _EXPRESSIONS = POINTWISE_OPS | {"builtin.splat_const", "builtin.scalar_const"}
 
@@ -60,7 +59,7 @@ def decode_fusion_attrs(attrs):
 
 
 def vector_axes(attrs, rank=None):
-    from flagmega.ir.ops.tensors.pack import normalize_axes
+    from flagmega.ir.types.vector_storage import normalize_axes
 
     def normalized(value):
         return tuple(value) if rank is None else normalize_axes(tuple(value), rank)
@@ -68,10 +67,6 @@ def vector_axes(attrs, rank=None):
     axes = set()
     if "vectorize_axes" in attrs:
         axes.add(normalized(attrs["vectorize_axes"]))
-    for body in iter_fusions(attrs):
-        for node in body.nodes[1:]:
-            if node.op == 'ftt.vectorized_cast':
-                axes.add(normalized(node.attrs["vectorize_axes"]))
     if len(axes) > 1:
         raise CodegenError("Fusion vectorized casts require one coherent logical axis mapping.")
     return next(iter(axes), ())
@@ -83,11 +78,6 @@ def require_fusion(node, inputs, *, family=None):
     expected = FUSION_FAMILIES.get(node.op)
     if expected is None and _producer_widening_cast(node, inputs):
         expected = "embedding" if node.op == "nn.embedding" else "dense_matmul"
-    if expected is None and _packed_accumulator_cast(node, inputs):
-        # Dense kernels accumulate in FP32 and round at the final store.
-        # Keep this explicit boundary separate from automatic generic fusion:
-        # no arbitrary MatMul PreOps/PostOps emitter is implied here.
-        expected = "dense_matmul"
     if expected is None or (family is not None and family != expected):
         raise CodegenError(f"No PreOps/PostOps boundary emitter for {node.op} / {family}.")
     if expected == "distributed_boxing":
@@ -132,7 +122,9 @@ def require_fusion(node, inputs, *, family=None):
 
 def _verify_register_fusion_bodies(node, expected):
     for body in iter_fusions(node.attrs):
-        if expected in {"broadcast_to", "reduce_sum", "distributed_boxing"} and not _coordinate_preserving_casts(body):
+        if expected in {"broadcast_to", "distributed_boxing"} and not _coordinate_preserving_casts(body):
+            raise CodegenError("Broadcast/reduction/Boxing fusion requires coordinate-preserving numeric casts.")
+        if expected == "reduce_sum" and not _coordinate_preserving_reduce_ops(body):
             raise CodegenError("Broadcast/reduction/Boxing fusion requires coordinate-preserving numeric casts.")
         for value in body.nodes[1:]:
             if value.op not in _EXPRESSIONS or has_ops(value.attrs):
@@ -152,42 +144,27 @@ def _coordinate_geometry(kind):
 
 def _coordinate_preserving_casts(body):
     return all(
-        value.op in {"tensors.cast", "ftt.vectorized_cast"}
+        value.op in {"tensors.cast"}
         and _coordinate_geometry(value.type) == _coordinate_geometry(body.input_type)
         for value in body.nodes[1:]
     )
 
 
-def _packed_accumulator_cast(node, inputs):
-    post = node.attrs.get("post_ops", ())
-    if (node.op != 'ftt.packed_matmul' or node.attrs.get("pre_ops") or len(post) != 1 or post[0] is None
-            or node.attrs.get("fused_reduce", False) or DType(node.attrs.get("output_data_type")) is not DType.FLOAT32
-            or len(inputs) != 4 or any(not isinstance(value.type, NoneType) for value in inputs[2:])):
-        return False
-    body = post[0]
-    if (len(body.nodes) != 2 or body.nodes[-1].op not in {"tensors.cast", 'ftt.vectorized_cast'}
-            or body.nodes[-1].inputs != (body.parameter.id,)):
-        return False
-    if body.nodes[-1].op == 'ftt.vectorized_cast':
-        rank = tensor_of(body.input_type).rank
-        if any(axis % rank != rank - 1 for axis in body.nodes[-1].attrs["vectorize_axes"]):
-            return False
-
-    def scalar(kind):
-        dtype = tensor_of(kind).dtype
-        return dtype.elem_type if isinstance(dtype, VectorType) else dtype
-
-    return (scalar(inputs[0].type) is DType.BFLOAT16 and scalar(inputs[1].type) is DType.BFLOAT16
-            and scalar(body.input_type) is DType.FLOAT32 and scalar(body.output_type) is DType.BFLOAT16)
+def _coordinate_preserving_reduce_ops(body):
+    return all(
+        value.op in {"tensors.cast", "math.scale"}
+        and _coordinate_geometry(value.type) == _coordinate_geometry(body.input_type)
+        for value in body.nodes[1:]
+    )
 
 
 def _producer_widening_cast(node, inputs):
     post = node.attrs.get("post_ops", ())
-    if (node.op not in {"nn.embedding", 'ftt.packed_matmul'} or node.attrs.get("pre_ops")
+    if (node.op not in {"nn.embedding"} or node.attrs.get("pre_ops")
             or len(post) != 1 or post[0] is None):
         return False
     body = post[0]
-    if (len(body.nodes) != 2 or body.nodes[-1].op not in {"tensors.cast", 'ftt.vectorized_cast'}
+    if (len(body.nodes) != 2 or body.nodes[-1].op not in {"tensors.cast"}
             or scalar_type(body.input_type) is not DType.BFLOAT16
             or scalar_type(body.output_type) is not DType.FLOAT32
             or not _coordinate_preserving_casts(body)):

@@ -27,7 +27,7 @@ def dense_matmul_distribution_contract(
     if not isinstance(output, DistributedType) or output.partial is None:
         return {"kind": "canonical"}
     if node.op not in {
-        "math.matmul", "math.packed_dense_matmul", 'ftt.packed_matmul'} or len(node.inputs) < 2:
+        "math.matmul", "math.packed_dense_matmul"} or len(node.inputs) < 2:
         raise CodegenError(
             f"Partial dense MatMul contract is unsupported for {node.op!r} on {node.id!r}."
         )
@@ -68,11 +68,6 @@ def dense_matmul_distribution_contract(
         lhs_k_axis = lhs.tensor.rank - 1
         rhs_k_axis = 0
         rhs_n_axis = 2 if mesh_interleaved else 1
-    elif node.op == 'ftt.packed_matmul':
-        lhs_m_axis = 0
-        lhs_k_axis = lhs.tensor.rank - 1
-        rhs_k_axis = 0
-        rhs_n_axis = 1
     else:
         raise CodegenError(
             f"Partial dense MatMul contract is unsupported for {node.op!r} on {node.id!r}."
@@ -157,30 +152,49 @@ def _split_axes(policy) -> tuple[int, ...]:
     raise CodegenError("Dense MatMul output policies must be broadcast or split.")
 
 
-def is_non_replicated_type(value: IRType) -> bool:
+def is_non_replicated_type(value: IRType, *, singleton_axes_are_replicated: bool = False) -> bool:
     """Return whether an IR type carries split or partial runtime storage.
 
     Candidate identifiers are deliberately not part of this decision.  Auto
     Distribution providers are free to use descriptive ids such as
     ``layout_0001``; the materialized type is the semantic source of truth.
+    ``singleton_axes_are_replicated`` opts a single-owner target into treating
+    split/partial policies over unit mesh axes as replicated. The default
+    preserves the historical rule for other targets.
     """
 
     if isinstance(value, DistributedType):
-        return value.partial is not None or any(
-            not isinstance(policy, SBPBroadCast)
+        if not singleton_axes_are_replicated:
+            return value.partial is not None or any(
+                not isinstance(policy, SBPBroadCast)
+                for policy in value.axis_policies
+            )
+        if value.partial is not None and any(
+            value.placement.hierarchy[axis] > 1 for axis in value.partial.axes
+        ):
+            return True
+        return any(
+            isinstance(policy, SBPSplit)
+            and any(value.placement.hierarchy[axis] > 1 for axis in policy.hierarchy_axes)
             for policy in value.axis_policies
         )
     if isinstance(value, TupleType):
-        return any(is_non_replicated_type(field) for field in value.fields)
+        return any(
+            is_non_replicated_type(field, singleton_axes_are_replicated=singleton_axes_are_replicated)
+            for field in value.fields
+        )
     return False
 
 
-def non_replicated_value_ids(module: IRModule) -> tuple[str, ...]:
-    return tuple(node.id for node in module.nodes if is_non_replicated_type(node.type))
+def non_replicated_value_ids(module: IRModule, *, singleton_axes_are_replicated: bool = False) -> tuple[str, ...]:
+    return tuple(
+        node.id for node in module.nodes
+        if is_non_replicated_type(node.type, singleton_axes_are_replicated=singleton_axes_are_replicated)
+    )
 
 
-def requires_distributed_grid(module: IRModule) -> bool:
-    return bool(non_replicated_value_ids(module))
+def requires_distributed_grid(module: IRModule, *, singleton_axes_are_replicated: bool = False) -> bool:
+    return bool(non_replicated_value_ids(module, singleton_axes_are_replicated=singleton_axes_are_replicated))
 
 
 __all__ = [

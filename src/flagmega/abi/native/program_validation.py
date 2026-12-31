@@ -20,6 +20,7 @@ from flagmega.abi.native.program_profile import MODE, RECORD_BYTES, SCHEMA
 from flagmega.abi.package.call_abi import dynamic_grid_expressions
 from flagmega.abi.package.launch_attestation import verify_launch_identity
 from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.package.provider import LaunchPolicy, launch_policy, native_package_plan
 from flagmega.abi.package.runtime_binding import describe_function_runtime_binding, runtime_dimension_arguments
 from flagmega.abi.programs.validation import verify_runtime_binding, verify_structured_schedule
 from flagmega.errors import ArtifactError, CodegenError, IRSchemaError, IRVerificationError, RuntimeContractError
@@ -90,7 +91,28 @@ def _verify_native_programs(codegen, module, package, config):
         verify_runtime_binding(manifest_binding, binding, message=_PLAN_ERROR)
 
     entries = actual["entries"]
-    _verify_native_entries(entries, request_by_call, config)
+    policies = [
+        launch_policy(codegen.get("platform")),
+        launch_policy(package.abi.target_platform if package is not None else None),
+        launch_policy(str(module.metadata.get("target", "")).partition("-")[0]),
+    ]
+    policy = next((policy for policy in policies if policy.native_plan_field is not None), LaunchPolicy())
+    _verify_native_entries(entries, request_by_call, config, thread_floor=policy.native_thread_floor)
+    # Check the original spelling even when the selected target has no
+    # provider plan contract, so moving a plan to a different target fails.
+    manifest_plan = native_package_plan(actual)
+    if manifest_plan is not None:
+        field, plan = manifest_plan
+        _require(field == policy.native_plan_field and isinstance(plan, Mapping))
+        for key in ("fp16_mid_pairs", "fp16_routes_pairs"):
+            pairs = plan.get(key, ())
+            _require(isinstance(pairs, (tuple, list)))
+            for pair in pairs:
+                _require(
+                    isinstance(pair, (tuple, list))
+                    and len(pair) == 2
+                    and all(type(eid) is int and 0 <= eid < len(entries) for eid in pair)
+                )
 
     invocations = actual["invocations"]
     _require(isinstance(invocations, (tuple, list)) and bool(invocations))
@@ -145,7 +167,7 @@ def _verify_native_programs(codegen, module, package, config):
     return actual
 
 
-def _verify_native_entries(entries, request_by_call, config):
+def _verify_native_entries(entries, request_by_call, config, *, thread_floor=0):
     _require(isinstance(entries, (tuple, list)) and bool(entries))
     for index, entry in enumerate(entries):
         launch = request_by_call.get(tuple(entry["calls"]))
@@ -153,7 +175,8 @@ def _verify_native_entries(entries, request_by_call, config):
         if config.block_threads is not None:
             _require(entry["block_threads"] == config.block_threads)
         elif launch is not None:
-            _require(entry["block_threads"] == launch["num_warps"] * entry["warp_size"])
+            planned = launch["num_warps"] * entry["warp_size"]
+            _require(entry["block_threads"] in {planned, max(planned, thread_floor)})
         _require(type(entry["block_threads"]) is int and entry["block_threads"] > 0
                  and entry["block_threads"] % entry["warp_size"] == 0)
         grid = entry["grid"]

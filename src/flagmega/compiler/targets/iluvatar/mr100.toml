@@ -1,0 +1,53 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "iluvatar-mr100"
+vendor = "iluvatar"
+arch = "mr100"
+execution_model = "simt"
+default_backend = "triton"
+supported_backends = ["triton"]
+reference_device = "MR100 TI-MR100-01"
+sources = ["https://www.omnisoulcore.cn/col231/1932", "https://www.omnisoulcore.cn/en/col235/1945"]
+features = ["tma", "bf16_mma"]
+quant_encodings = ["q4_0", "q4_k", "q5_k", "q6_k", "q8_0"]
+
+[compute]
+name = "sm"
+vector_width_bits = 32
+warp_or_lane_width = 64
+max_threads_per_block = 4096
+max_blocks_per_unit = 16
+
+[compute.peak_tflops]
+fp32 = 24
+fp16 = 96
+
+[[memory]]
+name = "hbm"
+capacity_bytes = 34359738368
+bandwidth_gbps = 800
+alignment_bytes = 128
+
+[[memory]]
+name = "smem"
+capacity_bytes = 131072
+alignment_bytes = 16
+supports_async_dma = true
+
+[calibration]
+launch_overhead_us = 2.0
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.5
+max_region_ops = 5
+max_live_intermediates = 4
+max_sram_fraction = 0.75
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "iluvatar-bi-v150/v1"
+inherit_portable = true
+filter_by_capability = true
+filter_by_triton_template = true
+exclude_facts = ["host_tensor_descriptor"]

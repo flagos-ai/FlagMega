@@ -1,0 +1,205 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section == "norm_stats_worker_local" %}
+// flagmega-kernel: norm_stats/portable{{ cpp_kernel_header_suffix | default("") }}
+#include <ftt/ops/norm/norm_partition.h>
+{% for call in render_calls if call.family == "norm_stats" and call.variant == "portable" %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates(worker=true) }}
+{{ entry.worker_identity() }}
+{% set parallel_cascade = (call.outer_capacity == 1 and not call.use_mean) %}
+{% if parallel_cascade %}
+{# One model-level statistic: the cascade is split by row across the team
+   (bit-identical partials per row), and every thread folds the shared
+   partials into the same sum, so the writer needs no extra rendezvous. #}
+{% set probe_active = call.source_active | replace("norm_reduction_offsets", "0")
+                                    | replace("norm_outer_index", "0") %}
+{% set base_offset = call.source_offset | replace("norm_reduction_offsets", "0")
+                                   | replace("norm_outer_index", "0") %}
+{% set lambda_active = call.source_active | replace("norm_outer_index", "0") %}
+{% set lambda_offset = call.source_offset | replace("norm_outer_index", "0") %}
+    auto *const ftt_source = {{ call.source | cppexpr }};
+    auto norm_reduce_value_at =
+        [&](ftt::dim_t norm_reduction_offsets) -> float {
+        if (!({{ lambda_active | cppexpr }})) {
+            return 0.0f;
+        }
+        return ftt::to_float(
+            ftt_source[{{ lambda_offset | cppexpr }}]);
+    };
+    for (int cascade_row = static_cast<int>(ftt_thread);
+         cascade_row < 8;
+         cascade_row += static_cast<int>(ftt_threads)) {
+        if (({{ probe_active | cppexpr }})) {
+            ftt::cpu_cascade_row_partials(
+                {{ call.reduction_capacity }}LL,
+                ftt_source + {{ base_offset | cppexpr }}, cascade_row);
+        } else {
+            ftt::cpu_cascade_row_partials(
+                {{ call.reduction_capacity }}LL,
+                norm_reduce_value_at, cascade_row);
+        }
+    }
+{{ entry.team_barrier() }}
+    float norm_square_sum;
+    if (({{ probe_active | cppexpr }})) {
+        norm_square_sum = ftt::cpu_cascade_fold_squares(
+            {{ call.reduction_capacity }}LL,
+            ftt_source + {{ base_offset | cppexpr }});
+    } else {
+        norm_square_sum = ftt::cpu_cascade_fold_squares(
+            {{ call.reduction_capacity }}LL, norm_reduce_value_at);
+    }
+    if (ftt_thread == 0
+        && ({{ call.writer_active | cppexpr | replace("norm_outer_index", "0") }})) {
+        auto *const ftt_result = {{ call.result | cppexpr }};
+        ftt_result[{{ call.result_offsets[0] | cppexpr
+                      | replace("norm_outer_index", "0") }}] =
+            ftt::store_as(ftt_result, norm_square_sum);
+    }
+{% else %}
+    for (ftt::dim_t norm_outer_index = ftt_thread;
+         norm_outer_index < {{ call.outer_capacity }}LL;
+         norm_outer_index += ftt_threads) {
+        auto *const ftt_source = {{ call.source | cppexpr }};
+        [[maybe_unused]] const auto active = [&](ftt::dim_t norm_reduction_offsets) { return {{ call.source_active | cppexpr }}; };
+        [[maybe_unused]] const auto read = [&](ftt::dim_t norm_reduction_offsets) {
+            return ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]);
+        };
+{% if call.use_mean %}
+        const auto stats = ftt::kernels::norm_thread_partial<true>(
+            0, 1, {{ call.reduction_capacity }}LL, active, read, [](float value) { return value; });
+        const float norm_square_sum = stats.square, norm_sum = stats.sum;
+{% else %}
+{% if call.cpp_source_base is defined %}
+{% set guarded = call.source_active | replace("norm_reduction_offsets", "0") %}
+{% if guarded != call.source_active %}
+        const float norm_square_sum = ({{ guarded | cppexpr }})
+            ? ftt::cpu_cascade_sum_squares({{ call.reduction_capacity }}LL, ftt_source + {{ call.cpp_source_base | cppexpr }})
+            : ftt::cpu_cascade_sum_squares({{ call.reduction_capacity }}LL, [&](ftt::dim_t i) { return active(i) ? read(i) : 0.0f; });
+{% else %}
+        const float norm_square_sum = ftt::cpu_cascade_sum_squares({{ call.reduction_capacity }}LL, ftt_source + {{ call.cpp_source_base | cppexpr }});
+{% endif %}
+{% else %}
+        const float norm_square_sum = ftt::cpu_cascade_sum_squares(
+            {{ call.reduction_capacity }}LL, [&](ftt::dim_t i) { return active(i) ? read(i) : 0.0f; });
+{% endif %}
+{% endif %}
+        if (({{ call.outer_active | cppexpr }})
+            && ({{ call.writer_active | cppexpr }})) {
+            auto *const ftt_result = {{ call.result | cppexpr }};
+{% if call.use_mean %}
+            ftt_result[{{ call.result_offsets[0] | cppexpr }}] =
+                ftt::store_as(ftt_result, norm_sum);
+            ftt_result[{{ call.result_offsets[1] | cppexpr }}] =
+                ftt::store_as(ftt_result, norm_square_sum);
+{% else %}
+            ftt_result[{{ call.result_offsets[0] | cppexpr }}] =
+                ftt::store_as(ftt_result, norm_square_sum);
+{% endif %}
+        }
+    }
+{% endif %}
+}
+{% endfor %}
+{% elif cpp_section == "norm_stats" %}
+#include <ftt/ops/norm/norm_partition.h>
+{% if norm_ukernel_header | default(none) %}
+#include <{{ norm_ukernel_header }}>
+{% endif %}
+{% for call in render_calls if call.family == "norm_stats" and call.variant == "portable" %}
+{% set mean = "true" if call.use_mean else "false" %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+{% if norm_vector_row_runner | default(none) and call.reduction_capacity % 32 == 0 %}
+    const ftt::dim_t norm_outer_index = 0;
+    auto *const ftt_result = {{ call.result | cppexpr }};
+    if (ftt::kernels::try_dense_norm_stats<{{ mean }}, {{ call.outer_capacity }}, {{ call.reduction_capacity }},
+                                         {{ norm_vector_row_runner }}>(
+        {{ call.source | cppexpr }},
+        [&](ftt::dim_t norm_outer_index) { return {{ call.source | cppexpr }}; },
+        [&](ftt::dim_t norm_outer_index) { return ({{ call.outer_active | cppexpr }}) && ({{ call.writer_active | cppexpr }}); },
+        [&](ftt::dim_t norm_outer_index, ftt::dim_t norm_reduction_offsets) { return {{ call.source_active | cppexpr }}; },
+        [&](ftt::dim_t norm_outer_index, ftt::dim_t norm_reduction_offsets) { return {{ call.source_offset | cppexpr }}; },
+        [&](ftt::dim_t norm_outer_index, [[maybe_unused]] int field) {
+{% if call.use_mean %}
+            return field == 0 ? ({{ call.result_offsets[0] | cppexpr }}) : ({{ call.result_offsets[1] | cppexpr }});
+{% else %}
+            return {{ call.result_offsets[0] | cppexpr }};
+{% endif %}
+        },
+        [&](const auto &offsets, auto stats) {
+{% if call.use_mean %}
+            ftt_result[offsets[0]] = ftt::store_as(ftt_result, stats.sum);
+            ftt_result[offsets[1]] = ftt::store_as(ftt_result, stats.square);
+{% else %}
+            ftt_result[offsets[0]] = ftt::store_as(ftt_result, stats.square);
+{% endif %}
+        })) return;
+{% endif %}
+{% if shared_arena_reuse | default(false) %}
+    auto *const ftt_norm_partial = reinterpret_cast<float *>(_ftt_sme_arena);
+{% elif (cpp_emulate_workgroups | default(false)) %}
+    auto *const ftt_norm_partial = ftt::arch::cpu_shared<float, {{ warps }}>();
+{% else %}
+    __shared__ float ftt_norm_partial[{{ warps }}];
+{% endif %}
+{% if call.use_mean %}
+{% if shared_arena_reuse | default(false) %}
+    auto *const ftt_norm_mean_partial = reinterpret_cast<float *>(_ftt_sme_arena) + {{ warps }};
+{% elif (cpp_emulate_workgroups | default(false)) %}
+    auto *const ftt_norm_mean_partial = ftt::arch::cpu_shared<float, {{ warps }}>() + {{ warps }};
+{% else %}
+    __shared__ float ftt_norm_mean_partial[{{ warps }}];
+{% endif %}
+{% endif %}
+{% set task = cpp_task_loop | default(false) %}
+{% if task %}
+    const ftt::dim_t ftt_lane = ftt_thread % {{ warp_size }}LL;
+    const ftt::dim_t ftt_first = ftt::arch::block_id() * {{ native_task_recipe.tile_size }}LL;
+    for (ftt::dim_t norm_outer_index = ftt_first + ftt_thread / {{ warp_size }}LL;
+         norm_outer_index < {{ call.outer_capacity }}LL && norm_outer_index < ftt_first + {{ native_task_recipe.tile_size }}LL;
+         norm_outer_index += {{ warps }}LL) {
+{% else %}
+    for (ftt::dim_t norm_outer_index = 0;
+         norm_outer_index < {{ call.active_outer | cppexpr if not (use_full_outer_capacity_loop | default(false)) and call.active_outer is defined else call.outer_capacity ~ "LL" }};
+         ++norm_outer_index) {
+{% endif %}
+        auto *const ftt_source = {{ call.source | cppexpr }};
+        const auto active = [&](ftt::dim_t norm_reduction_offsets) { return {{ call.source_active | cppexpr }}; };
+        const auto read = [&](ftt::dim_t norm_reduction_offsets) {
+            return ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]);
+        };
+        const auto store = [&](ftt::kernels::norm_partial stats) {
+            if (!(({{ call.outer_active | cppexpr }}) && ({{ call.writer_active | cppexpr }}))) return;
+            auto *const ftt_result = {{ call.result | cppexpr }};
+{% if call.use_mean %}
+            ftt_result[{{ call.result_offsets[0] | cppexpr }}] = ftt::store_as(ftt_result, stats.sum);
+            ftt_result[{{ call.result_offsets[1] | cppexpr }}] = ftt::store_as(ftt_result, stats.square);
+{% else %}
+            ftt_result[{{ call.result_offsets[0] | cppexpr }}] = ftt::store_as(ftt_result, stats.square);
+{% endif %}
+        };
+{% if not task and (cpp_emulate_workgroups | default(false)) and not call.use_mean %}
+        if (ftt_thread == 0) {
+            store({ftt::cpu_cascade_sum_squares({{ call.reduction_capacity }}LL,
+                [&](ftt::dim_t offset) { return active(offset) ? read(offset) : 0.0f; }), 0.0f});
+        }
+        ftt::arch::cta_sync();
+{% else %}
+        const auto stats = ftt::kernels::norm_thread_partial<{{ mean }}>(
+            {{ "ftt_lane, " ~ warp_size ~ "LL" if task else "ftt_thread, ftt_threads" }},
+            {{ call.reduction_capacity }}LL, active, read, [](float sum) { return ftt::arch::warp_reduce_sum(sum); });
+{% if task %}
+        if (ftt_lane == 0) store(stats);
+{% else %}
+        ftt::kernels::norm_cta_fold<{{ warp_size }}, {{ mean }}>(
+            ftt_thread, ftt_threads, stats, ftt_norm_partial,
+            {{ "ftt_norm_mean_partial" if call.use_mean else "nullptr" }},
+            [] { ftt::arch::cta_sync(); }, store);
+{% endif %}
+{% endif %}
+    }
+}
+{% endfor %}
+{% endif %}

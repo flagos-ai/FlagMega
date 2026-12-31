@@ -128,7 +128,10 @@ __all__ = ["RDNA_LDS_BYTES_PER_WGP", "RESIDENT_LAUNCH_ENVIRONMENT", "RdnaLaunchA
 
 class AmdDeviceHal(BaseDeviceHal):
     platform = "amd"
-    shared_memory_limits = {"amd-gfx1100": 65536, "amd-gfx1201": 65536}
+    event_clock_label = "HIP"
+    supports_async_offload = True
+    supports_split_serve_vmm = True
+    shared_memory_limits = {"amd-gfx1100": 65536, "amd-gfx1151": 65536, "amd-gfx1201": 65536}
 
     def supports_target(self, target):
         return target.startswith("amd-")
@@ -178,4 +181,49 @@ class AmdDeviceHal(BaseDeviceHal):
         with knobs.amd.scope():
             knobs.amd.use_buffer_ops = False
             yield
+
+    def supports_vmm(self, device_index: int = 0) -> bool:
+        from flagmega.runtime.hal.amd import memory as amd_mem
+
+        return amd_mem.vmm_supported(device_index)
+
+    def memcpy_h2d_async(self, dst_device_ptr: int, src_host_ptr: int, nbytes: int, stream) -> None:
+        from flagmega.runtime.hal.amd import memory as amd_mem
+
+        amd_mem.memcpy_h2d_async(dst_device_ptr, src_host_ptr, nbytes, stream)
+
+    def memcpy_d2h_async(self, dst_host_ptr: int, src_device_ptr: int, nbytes: int, stream) -> None:
+        from flagmega.runtime.hal.amd import memory as amd_mem
+
+        amd_mem.memcpy_d2h_async(dst_host_ptr, src_device_ptr, nbytes, stream)
+
+    def memcpy_d2d_async(self, dst_device_ptr: int, src_device_ptr: int, nbytes: int, stream) -> None:
+        from flagmega.runtime.hal.amd import memory as amd_mem
+
+        amd_mem.memcpy_d2d_async(dst_device_ptr, src_device_ptr, nbytes, stream)
+
+    def alloc_pinned_mapped(self, nbytes: int) -> tuple[int, int]:
+        from flagmega.runtime.hal.amd import memory as amd_mem
+
+        return amd_mem.alloc_pinned_mapped(nbytes)
+
+    def free_pinned_mapped(self, host_ptr: int) -> None:
+        from flagmega.runtime.hal.amd import memory as amd_mem
+
+        amd_mem.free_pinned_mapped(host_ptr)
+
+    def register_host_readonly(self, host_ptr: int, nbytes: int) -> int:
+        from flagmega.runtime.hal.amd import memory as amd_mem
+
+        return amd_mem.register_host_readonly(host_ptr, nbytes)
+
+    def unregister_host(self, host_ptr: int) -> None:
+        from flagmega.runtime.hal.amd import memory as amd_mem
+
+        amd_mem.unregister_host(host_ptr)
+
+    def vmm_backend(self, device_index: int = 0):
+        from flagmega.runtime.hal.amd import memory as amd_mem
+
+        return amd_mem.AmdVmmBackend(device_index)
 

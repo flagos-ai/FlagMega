@@ -21,6 +21,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 @op_definition("tensors.broadcast_to", namespace="tensors", functional_name="broadcast_to",
                display_name="Tensors.BroadcastTo")
 class BroadcastTo(OpDefinition):
+    distribution_strategy = "type_inference"
     const_evaluable = True
     numpy_materializable = True
     value = input_parameter(is_tensor())

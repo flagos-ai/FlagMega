@@ -1,0 +1,104 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative moe Triton implementation catalog.
+
+declared_families = ["fp32_router_logits", "partitioned_sparse_experts_down", "quantized_moe_decode", "routed_bank_down", "routed_bank_gate_up", "routed_experts", "routed_experts_combine", "routed_experts_gather", "routed_experts_nvfp4_down", "routed_experts_nvfp4_gate_up", "routed_experts_nvfp4_grouped", "sparse_experts_dispatch", "sparse_experts_down", "sparse_experts_gate_up", "sparse_experts_weighted_sum", "staged_routing"]
+
+[[implementations]]
+family = "moe_route"
+variant = "portable"
+parameters = { tile_n = 32 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "bank_resolve"
+variant = "portable"
+parameters = { tile_n = 32 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "bank_stage_async"
+variant = "portable"
+parameters = { tile_n = 32, stage_chunks = 32, stage_vec_bytes = 4096 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "grouped_matmul"
+variant = "portable"
+parameters = { tile_n = 32, tile_k = 64 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "grouped_matmul"
+variant = "nvfp4_gemv"
+contract = { weight_encoding = "nvfp4", kernel_scheme = "grouped_nvfp4_gemv", k_alignment = 16, max_tile_k = 512 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "grouped_matmul"
+variant = "nvfp4_mma"
+requires = ["wmma"]
+contract = { requires_feature = "bf16_mma", weight_encoding = "nvfp4", kernel_scheme = "grouped_nvfp4_mma", k_alignment = 64 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "moe_combine"
+variant = "portable"
+parameters = { tile_n = 32 }
+facts = { required_codegen_backend = "triton" }
+
+[[shared_templates]]
+family = "routed_nvfp4_mlp"
+variant = "sm120_compact_m8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "routed_nvfp4_mlp"
+variant = "sm120_prefill_w4a4"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_mma.py.jinja"
+
+[[shared_templates]]
+family = "grouped_matmul"
+variant = "portable"
+template = "families/templates/moe.py.jinja"
+
+[[shared_templates]]
+family = "grouped_matmul"
+variant = "nvfp4_gemv"
+template = "families/templates/moe.py.jinja"
+
+[[template_recipes]]
+path = "kernels/moe/grouped_matmul/nvfp4_mma.py.jinja"
+kind = "native_call"
+header = "grouped_matmul/nvfp4_mma platform=generic"
+module = "flagmega.compiler.ops.moe.codegen.triton.kernels.portable.grouped_nvfp4_mma"
+symbol = "grouped_nvfp4_mma_kernel"
+alias = "_grouped_nvfp4_mma_kernel"
+family = "grouped_matmul"
+variant = "nvfp4_mma"
+operands = ["source_ptr", "output_ptr", "slots_ptr", "resident_base", "stage_base", "cold_base", "indices_ptr", "tokens"]
+kwargs = { EXPERTS = "experts", ROUTES = "routes", ROUTE_TILE = "route_tile", N_GROUPS = "n_groups", N_TILES_PER_CTA = "n_tiles_per_cta?1", COMPONENT_OFFSET = "component_offset", SLOT_BYTES = "slot_bytes", WIDTH = "width", K = "k", TILE_M = "tile_m", TILE_N = "tile_n", TILE_K = "tile_k", NUM_STAGES = "num_stages", SOURCE_IS_3D = "source_is_3d", SOURCE_TOK_STRIDE = "source_tok_stride", SOURCE_ROUTE_STRIDE = "source_route_stride", OUTPUT_TOK_STRIDE = "output_tok_stride", OUTPUT_ROUTE_STRIDE = "output_route_stride", OUTPUT_DTYPE = "output_dtype" }
+
+[[shared_templates]]
+family = "moe_route"
+variant = "portable"
+template = "families/templates/moe.py.jinja"
+
+[[shared_templates]]
+family = "bank_resolve"
+variant = "portable"
+template = "families/templates/moe.py.jinja"
+
+[[shared_templates]]
+family = "bank_stage_async"
+variant = "portable"
+template = "families/templates/moe.py.jinja"
+
+[[shared_templates]]
+family = "moe_combine"
+variant = "portable"
+template = "families/templates/moe.py.jinja"

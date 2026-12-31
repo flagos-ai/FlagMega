@@ -6,9 +6,9 @@
   <a href="https://github.com/flagos-ai/FlagMega/actions/workflows/flagmega-ci.yml"><img src="https://github.com/flagos-ai/FlagMega/actions/workflows/flagmega-ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/flagos-ai/FlagMega/actions/workflows/docs.yml"><img src="https://github.com/flagos-ai/FlagMega/actions/workflows/docs.yml/badge.svg?branch=main" alt="Docs"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a>
-  <a href="docs/start/installation.md"><img src="https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-3776AB" alt="Python 3.10–3.12"></a>
-  <a href="docs/design/03-targets-and-codegen.md"><img src="https://img.shields.io/badge/backends-NVIDIA%20%7C%20AMD%20%7C%20Iluvatar-76B900" alt="Backends"></a>
-  <a href="docs/community/qq.md"><img src="https://img.shields.io/badge/QQ%20group-1085142103-12B7F5" alt="QQ 群 1085142103"></a>
+  <a href="docs/start/installation.zh-CN.md"><img src="https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-3776AB" alt="Python 3.10–3.12"></a>
+  <a href="docs/design/03-targets-and-codegen.zh-CN.md"><img src="https://img.shields.io/badge/backends-NVIDIA%20%7C%20AMD%20%7C%20Iluvatar-76B900" alt="Backends"></a>
+  <a href="docs/community/qq.zh-CN.md"><img src="https://img.shields.io/badge/QQ%20group-1085142103-12B7F5" alt="QQ 群 1085142103"></a>
 </p>
 
 <h1 align="center">FlagMega</h1>
@@ -30,7 +30,7 @@ manifest，以及打包好的只读权重。
 | | |
 | --- | --- |
 | **每个阶段都可编辑** | Python IR 是可执行的序列化格式，不是调试 dump。产出某个阶段、编辑、`verify`、`resume`。命令：`stage`、`resume`、`replay`、`diff`、`select`。 |
-| **一套 IR，两种 codegen 后端** | 同一份 buffer plan 与调用 ABI，可生成 Triton Python（默认）或基于 FTT 的 C++。后端选择记录在 artifact 里。 |
+| **一套 IR，两种 codegen 后端** | 同一份 buffer plan 与调用 ABI，可生成 Triton Python（默认）或基于 FTT（独立无依赖的 C++17/C++20 头文件库，见[第三方许可](src/ftt/THIRD-PARTY-LICENSE)）的 C++。后端选择记录在 artifact 里。 |
 | **数值契约是显式的** | 导入 profile 明确标注来源运行时（`nncase`、vLLM 级别）；舍入边界在融合与下降中保持；放宽的变换会明确标注为放宽。 |
 | **为 agent 而设计** | 所有命令都有稳定的 JSON 外壳（`flagmega.cli/v1`）与分类退出码。`AGENTS.md`、`llms.txt` 和 `flagmega-developer` skill 给 agent 一份短契约；`flagmega opt` 用代码强制执行优化流程。 |
 | **拿数据说话** | 示例附带实测数字、匹配口径的基线和可检查的 artifact。打平的结果就写成打平。 |
@@ -71,7 +71,7 @@ flagmega inspect silu.py --json
 
 ## 编译一个模型
 
-先安装对应后端的 FlagTree，再安装 FlagMega（完整矩阵见[安装](docs/start/installation.md)）：
+先安装对应后端的 FlagTree，再安装 FlagMega（完整矩阵见[安装](docs/start/installation.zh-CN.md)）：
 
 ```sh
 git clone https://github.com/flagos-ai/FlagMega.git
@@ -87,7 +87,7 @@ export CUDA_VISIBLE_DEVICES=0
 CHECKPOINT=/path/to/Llama-3.2-1B-Instruct
 WORK_DIR="$(mktemp -d)"
 
-flagmega compile --model "$CHECKPOINT" --full-model --mode decode-1 \
+flagmega compile --model "$CHECKPOINT" --full-model --bucket decode \
     --target nvidia-sm90 --emit-executable --output "$WORK_DIR/artifact"
 flagmega artifact verify "$WORK_DIR/artifact"
 
@@ -101,7 +101,7 @@ flagmega artifact run "$WORK_DIR/artifact" --input "$WORK_DIR/input.pt" \
 ```
 
 输出包含 logits、greedy 下一个 token，以及这一步之后的 paged KV cache。完整步骤、前置条件和
-结果解读见[跑通第一个模型](docs/start/first-model.md)。
+结果解读见[跑通第一个模型](docs/start/first-model.zh-CN.md)。
 
 ## 交给 agent
 
@@ -126,14 +126,14 @@ Deliverable: the artifact path, the verify output, one decode run, and a short r
 of what you changed and why.
 ```
 
-完整的 agent 接入方式见 [`docs/agents/`](docs/agents/README.md)，现成提示词见
-[提示词库](docs/agents/prompts.md)。
+完整的 agent 接入方式见 [`docs/agents/`](docs/agents/README.zh-CN.md)，现成提示词见
+[提示词库](docs/agents/prompts.zh-CN.md)。
 
-在源码仓库中用 [`flagmega query`](docs/reference/cli.md#query) 查找算子、编译目标、阶段和源码符号。
+在源码仓库中用 [`flagmega query`](docs/reference/cli.zh-CN.md#query) 查找算子、编译目标、阶段和源码符号。
 
 ## 社区
 
-- **QQ 群：[1085142103](docs/community/qq.md)**——讨论 FlagTree/FlagMega、贴 trace、报后端问题的
+- **QQ 群：[1085142103](docs/community/qq.zh-CN.md)**——讨论 FlagTree/FlagMega、贴 trace、报后端问题的
   最快渠道。提问时请附：命令、target、stage、完整报错。
 - **Issue**：<https://github.com/flagos-ai/FlagMega/issues>。最好附一个可复现命令和它的 JSON 报错。
 - **贡献**：[`CONTRIBUTING.md`](CONTRIBUTING.md)——开发环境、测试、文档规则和 review 清单。
@@ -160,44 +160,57 @@ Qwen3.8 27B IQ4_XS，单张 **RTX 5060 Ti 16 GB**，默认频率，greedy 采样
 | [01 · Llama 3.2 1B BF16](examples/01-llama3.2-1b/nvidia-h800-bf16/README.md) | Llama 3.2 1B | NVIDIA H800 (SM90) | 端到端路径：编译、验证、运行、读 logits 与 KV state |
 | [02 · Qwen3 1.7B BF16](examples/02-qwen3-1.7b/amd-rdna-bf16/README.md) | Qwen3 1.7B | AMD RDNA3/RDNA4 | AMD 后端、脚本化运行、decode 基准 |
 | [03 · Qwen3.8 27B IQ4_XS](examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/README.md) | Qwen3.8 27B | NVIDIA RTX 5060 Ti (SM120) | 量化权重流式、MTP 推测解码、匹配口径基准、图溯源 |
+| [03 · Qwen3.8 27B IQ4_XS (AMD)](examples/03-qwen3.8-27b/amd-rdna-iq4/README.md) | Qwen3.8 27B | AMD R9700 / W7900 (RDNA4/RDNA3) | RDNA 上 64 层 IQ4 megakernel，达到 llama.cpp HIP 的 1.12–1.15x |
+
+所有示例均可运行；各 README 说明了 checkpoint、环境、命令与实测口径。[`examples/README.md`](examples/README.md) 索引了全部 15 个可运行示例。
 
 ## 当前支持
 
-**模型**——导入器按 `config.json` 的 `architectures` / `model_type` 分派。格式支持
-`safetensors`（目录）或 `GGUF`，按需安装 extra。
+**模型**——共注册 12 个导入器，按 `config.json`（`architectures` / `model_type`）或 GGUF 元数据分派
+（完整配置键见[模型导入](docs/guides/import.zh-CN.md)）。格式支持 `safetensors`（目录或单组件）或 `GGUF`，
+按需安装 extra。
 
-| 家族 | 导入器 | 模式 |
+| 家族 | 导入器 | 入口 |
 | --- | --- | --- |
-| Llama 3.x | `llama3` | decode-1, prefill |
-| Qwen3 | `qwen3` | decode-1, prefill |
-| Qwen3.5 dense | `qwen3.5` | decode-1（仅 layer 0） |
-| Qwen3.5 / Qwen3.8 MoE | `qwen3.5_moe` | decode-1, prefill |
-| GLM5 MoE | `glm5_moe` | decode-1 |
-| DFlash | `dflash` | decode-1 |
+| Llama 3.x | `llama3` | `main` |
+| Qwen3 | `qwen3` | `main` |
+| Qwen3.5 dense | `qwen3.5` | `main`，NextN GGUF 可选 `mtp_draft` |
+| Qwen3.5 / Qwen3.8 MoE | `qwen3.5_moe` | `main` |
+| Qwen4 dense | `qwen4` | `main`（原生 GGUF） |
+| Qwen4 MoE | `qwen4_moe` | `main` |
+| GLM5 MoE | `glm5_moe` | `main` |
+| MiniCPM5 MoE | `minicpm5_moe` | `main`（原位 GGUF） |
+| DFlash | `dflash` | `main`（draft / 导入计划） |
+| Qwen3-VL 文本条件编码 | `qwen3_vl` | `main` |
+| Qwen Image 2.1 transformer | `qwen_image_21_dit` | `encode_condition`, `denoise_step` |
+| Qwen Image 2.1 RGBA VAE | `qwen_image_21_vae` | `main` |
 
-**目标**——`nvidia-sm90`、`nvidia-sm89`、`nvidia-sm120`、`amd-gfx1100`、`amd-gfx1201`、
-`iluvatar-bi-v150`、`ascend-910`。见[目标](docs/design/03-targets-and-codegen.md)。
+文本 decoder 采用有界 Ragged token、序列与 logits 维度。使用 `--bucket decode` 可编译单 token 产物，
+也可将多个启用区间分桶编译为同一个可执行产物。
+
+**目标（15 个内置）**——`nvidia-sm89`、`nvidia-sm90`、`nvidia-sm120`、`amd-gfx1100`、`amd-gfx1151`、
+`amd-gfx1201`、`ascend-910`、`iluvatar-bi-v150`、`iluvatar-mr100`、`enflame-gcu400`、`hexagon-v73`、
+`hexagon-v81`、`cpu-aarch64`、`spacemit-k3`、`espressif-esp32p4`。见[特性支持矩阵](docs/features/index.zh-CN.md)与
+[目标](docs/design/03-targets-and-codegen.zh-CN.md)。
 
 **后端**——默认生成基于 Triton Language Extensions (TLE) 的 kernel；也可走 FTT 的 C++ 预编译
 后端。两者消费同一套 buffer plan 和调用 ABI。
 
 ## 文档
 
-[FlagMega 文档站](https://flagos-ai.github.io/FlagMega/)提供英文原版的
-[设计评审首页](docs/design/index.md)和构建时生成的
-[代码图谱](https://flagos-ai.github.io/FlagMega/atlas/)。可使用浏览器翻译阅读。
+[FlagMega 文档站](https://flagos-ai.github.io/FlagMega/)提供中英双语文档（[中文首页](docs/README.zh-CN.md) / [English](docs/README.md)）、[设计评审首页](docs/design/index.zh-CN.md)和构建时生成的[代码图谱](https://flagos-ai.github.io/FlagMega/atlas/)。
 
 按你正在做的事选入口：
 
 | 你在做什么 | 从这里开始 | 时间 |
 | --- | --- | --- |
-| 跑一个模型 | [安装](docs/start/installation.md) → [快速开始](docs/start/quickstart.md) → [第一个模型](docs/start/first-model.md) | ~30 分钟 |
-| 理解编译器 | [架构与设计哲学](docs/design/00-architecture.md) → [流水线](docs/design/02-pipeline-and-selection.md) → [IR](docs/design/01-ir-and-dialects.md) → [目标](docs/design/03-targets-and-codegen.md) | ~50 分钟 |
-| 改编译决策 | [编辑与继续](docs/guides/edit-and-resume.md) → [Artifact](docs/guides/artifacts.md) | ~20 分钟 |
-| 用 agent 驱动 | [Agent 指南](docs/agents/README.md) → [提示词](docs/agents/prompts.md) → [Skill](docs/agents/skill.md) | ~15 分钟 |
-| 查命令 | [CLI 参考](docs/reference/cli.md) → [阶段表](docs/reference/stages.md) | — |
+| 跑一个模型 | [安装](docs/start/installation.zh-CN.md) → [快速开始](docs/start/quickstart.zh-CN.md) → [第一个模型](docs/start/first-model.zh-CN.md) | ~30 分钟 |
+| 理解编译器 | [架构与设计哲学](docs/design/00-architecture.zh-CN.md) → [流水线](docs/design/02-pipeline-and-selection.zh-CN.md) → [IR](docs/design/01-ir-and-dialects.zh-CN.md) → [目标](docs/design/03-targets-and-codegen.zh-CN.md) | ~50 分钟 |
+| 改编译决策 | [编辑与继续](docs/guides/edit-and-resume.zh-CN.md) → [Artifact](docs/guides/artifacts.zh-CN.md) | ~20 分钟 |
+| 用 agent 驱动 | [Agent 指南](docs/agents/README.zh-CN.md) → [提示词](docs/agents/prompts.zh-CN.md) → [Skill](docs/agents/skill.zh-CN.md) | ~15 分钟 |
+| 查命令与特性 | [特性支持矩阵](docs/features/index.zh-CN.md) → [CLI 参考](docs/reference/cli.zh-CN.md) → [阶段表](docs/reference/stages.zh-CN.md) | — |
 
-查看[模型与产物目录](https://flagos-ai.github.io/FlagMega/models/)和[硬件接入指南](docs/vendors/index.md)。
+查看[模型与产物目录](https://flagos-ai.github.io/FlagMega/models/)和[硬件接入指南](docs/vendors/index.zh-CN.md)。
 [`llms.txt`](llms.txt) 是给模型的紧凑索引。
 
 ## 仓库结构

@@ -1,11 +1,8 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.importer import (
-    Qwen3LayerImporter,
-    import_model_layer,
-    source_location_of,
-)
+from flagmega.compiler.core.importer import import_model_layer, source_location_of
+from flagmega.compiler.models.qwen3 import Qwen3LayerImporter
 from flagmega.ir import emit_module, load_module
 
 from tests.integration.qwen3.helpers import checkpoint
@@ -19,18 +16,22 @@ def test_importer_builds_the_reference_no_lm_head_boundary():
     assert module.metadata["output_boundary"] == "final_norm_hidden_fp32"
     assert function.parameters == ("input_ids", "positions", "paged_attention_kv_cache")
     assert function.outputs == ("output", "updated_state")
-    assert module.node_map["self_attention_qkv_projection"].op == ("nn.qkv_parallel_linear")
-    assert module.node_map["self_attention_query_rope"].op == "nn.rope"
+    for projection in ("query", "key", "value"):
+        assert module.node_map[f"self_attention_{projection}_flat"].op == "math.matmul"
+    assert module.node_map["self_attention_query_rope"].op == "tensors.cast"
     assert module.node_map["self_attention_key_cache_update"].op == ("nn.update_paged_attention_kv_cache")
     assert module.node_map["self_attention_paged_attention"].op == ("nn.paged_attention")
-    assert module.node_map["self_attention_query_cache_pack"].op == "tensors.pack"
-    assert module.node_map["self_attention_key_cache_pack"].op == "tensors.pack"
-    assert module.node_map["self_attention_value_cache_pack"].op == "tensors.pack"
-    assert module.node_map["self_attention_paged_attention_unpacked"].op == ("tensors.unpack")
+    for projection in ("query", "key", "value"):
+        packed = module.node_map[f"self_attention_{projection}_cache_pack"]
+        assert packed.op == "tensors.repack"
+        assert packed.type.dtype.lanes == (8,)
+    unpacked = module.node_map["self_attention_paged_attention_unpacked"]
+    assert unpacked.op == "tensors.repack"
+    assert str(unpacked.type.dtype.value) == "bfloat16"
     assert module.node_map["self_attention_key_cache_update"].inputs[0] == ("self_attention_key_cache_pack")
     assert module.node_map["self_attention_paged_attention"].inputs[0] == ("self_attention_query_cache_pack")
     assert module.node_map["attention_output"].op == "math.matmul"
-    assert module.node_map["mlp_gate_up"].op == "nn.dense_matmul_glu"
+    assert module.node_map["mlp_gate_up"].op == "math.mul"
     assert module.node_map["mlp_down"].attrs["transpose_b"] is True
     assert module.node_map["output"].op == "tensors.cast"
     assert not any(node.op == "nn.gated_delta_net" for node in module.nodes)
@@ -48,13 +49,13 @@ def test_python_ir_dump_round_trips_qwen3_stateful_graph(tmp_path):
     path = emit_module(module, tmp_path / "main.py")
     source = path.read_text(encoding="utf-8")
 
-    assert "F.nn.qkv_parallel_linear(" in source
+    assert "F.math.matmul(" in source
     assert "F.nn.rotary_embedding(" in source
-    assert "F.nn.rope(" in source
+    assert "F.tensors.concat(" in source
     assert "F.nn.update_paged_attention_kv_cache(" in source
     assert "F.nn.paged_attention(" in source
     assert "F.nn.qwen3_paged_attention(" not in source
-    assert "F.nn.dense_matmul_glu(" in source
+    assert "F.math.silu(" in source
     assert "F.tensors.cast(" in source
     loaded = load_module(path)
     assert loaded.semantic_hash == module.semantic_hash
@@ -66,5 +67,6 @@ def test_architecture_dispatch_selects_qwen3_importer():
     module = import_model_layer(checkpoint())
 
     assert module.metadata["architecture"] == "Qwen3ForCausalLM"
-    assert module.node_map["self_attention_qkv_projection"].op == ("nn.qkv_parallel_linear")
+    for projection in ("query", "key", "value"):
+        assert module.node_map[f"self_attention_{projection}_flat"].op == "math.matmul"
     assert module.node_map["self_attention_paged_attention"].op == ("nn.paged_attention")

@@ -1,0 +1,17 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# ascend/c220 implementations and schedule rules for recurrent operators.
+
+[[implementations]]
+id = "tir.gdn_convolution.local"
+family = "gdn_convolution"
+variant = "persistent"
+priority = 299
+parameters = { tile_channels = 128 }
+
+[[implementations]]
+id = "tir.gdn_convolution.ascend_contiguous"
+family = "gdn_convolution"
+variant = "contiguous"
+priority = 300
+parameters = { tile_channels = 128 }

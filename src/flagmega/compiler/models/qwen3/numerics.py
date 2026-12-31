@@ -1,0 +1,155 @@
+# Copyright 2025- FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Qwen3 import contract for pinned vLLM/Inductor fusion boundaries.
+
+Inductor keeps pointwise intermediates in FP32 inside each attention-delimited
+segment. BF16 stores (matmul outputs, attention inputs, carried residual) remain
+real rounding boundaries. This is frontend semantics, not a codegen model
+special case or a target-specific optimization. Generic passes consume only the
+resulting casts, types and operation attributes, independently of this profile.
+
+Reference: vLLM 493bd8323, Qwen3, Inductor level 3, BF16 decode. Other runtime
+versions/configurations must validate their own profile, not inherit this claim.
+"""
+
+from dataclasses import replace
+
+from flagmega.errors import IRSchemaError
+from flagmega.ir import DType, TupleType, tensor_type, verify_module
+from flagmega.ir.core.builder import make_node
+from flagmega.ir.core.region import is_region
+
+
+def apply_qwen3_vllm_profile(module):
+    if module.stage != "imported" or "decode_layer" not in module.function_map:
+        raise IRSchemaError("vLLM numerical specialization requires imported reusable decode_layer IR")
+    if module.metadata.get("numerical_contract") == "vllm-493bd8323-inductor-level3":
+        return verify_module(module)
+    original = module.node_map
+    decode = module.function_map["decode_layer"]
+    required = {"decode_layer_input_norm", "decode_layer_after_attention", "decode_layer_output",
+                "decode_layer_mlp_gate_up", "decode_layer_query_norm", "decode_layer_key_norm"}
+    if (not required.issubset(original) or original["decode_layer_input_norm"].op != "nn.rms_norm"
+            or original["decode_layer_mlp_gate_up"].op != "math.mul"):
+        raise IRSchemaError("Unexpected decode-layer topology for the pinned vLLM numerical contract")
+    hidden_id = decode.parameters[0]
+    hidden_type = original[hidden_id].type
+    wide_hidden = tensor_type(DType.FLOAT32, hidden_type.shape)
+    # The carried hidden activation is the same numerical boundary whether the
+    # layers are a call chain or a structured recurrence. A For's iter argument
+    # types must keep matching its body Region's yields, so widening the
+    # activation inside the body also widens the carry on both sides.
+    wide_carries = {}
+    for region in module.functions:
+        if not is_region(region):
+            continue
+        count = int(region.attrs["iter_count"])
+        positions = tuple(index for index, value in enumerate(region.parameters[1:1 + count])
+                          if original[value].type == hidden_type)
+        if positions:
+            wide_carries[region.name] = positions
+    wide_parameters = {module.function_map[name].parameters[1 + index]
+                       for name, positions in wide_carries.items() for index in positions}
+    gate_activation = original["decode_layer_mlp_gate_up"].inputs[0]
+    rotary_parameters = {name for name in decode.parameters if name.endswith(("_rotary_cos", "_rotary_sin"))}
+    nodes, mapped = [], {}
+
+    def emit(op, name, inputs=(), attrs=None):
+        value = make_node(name, op, inputs, attrs=attrs, metadata={"numerical_contract": "vllm-inductor-fp32-fusion"})
+        nodes.append(value)
+        return value
+
+    def cast(value, dtype, name):
+        if value.type.dtype == dtype:
+            return value
+        # These conversions declare the profile's materialization boundaries.
+        # Fusion may own the conversion, but must retain its requested rounding.
+        return emit("tensors.cast", name, (value,),
+                    {"dtype": dtype.value, "rounding_contract": "preserve"})
+
+    def norm(source, inputs, *, wide_output):
+        value, weight = inputs
+        value = cast(value, DType.FLOAT32, source.id + ".wide_input")
+        weight = cast(weight, DType.FLOAT32, source.id + ".wide_weight")
+        result = emit("nn.rms_norm", source.id if wide_output else source.id + ".wide", (value, weight),
+                      {"epsilon": source.attrs["epsilon"], "weight_bias": source.attrs["weight_bias"]})
+        return result if wide_output else cast(result, DType.BFLOAT16, source.id)
+
+    # Importer nodes are topological. Keep function identities and per-layer
+    # weight-table metadata: only the numerical boundaries change.
+    for source in module.nodes:
+        inputs = tuple(mapped[value] for value in source.inputs)
+        if source.id in rotary_parameters:
+            nodes.append(source)
+            rounded = cast(source, DType.BFLOAT16, source.id + ".bf16")
+            mapped[source.id] = cast(rounded, DType.FLOAT32, source.id + ".wide")
+            continue
+        if source.id == gate_activation:
+            if source.op != "math.silu":
+                raise IRSchemaError("The pinned vLLM numerical contract requires a SiLU gate.")
+            argument = cast(inputs[0], DType.FLOAT32, source.id + ".wide_input")
+            result = emit(source.op, source.id, (argument,))
+        else:
+            result = _rewrite_qwen3_numerics(
+                source, hidden_id, wide_parameters, wide_hidden, wide_carries, inputs, cast, norm, emit, decode
+            )
+        if not nodes or nodes[-1] is not result:
+            nodes.append(result)
+        mapped[source.id] = result
+    specialized = replace(module, nodes=tuple(nodes), metadata={**module.metadata,
+                          "numerical_contract": "vllm-493bd8323-inductor-level3"})
+    return verify_module(specialized)
+
+
+def _rewrite_qwen3_numerics(
+    source, hidden_id, wide_parameters, wide_hidden, wide_carries, inputs, cast, norm, emit, decode
+):
+    if source.id == hidden_id or source.id in wide_parameters:
+        result = replace(source, type=wide_hidden)
+    elif source.op == "control.for":
+        positions = wide_carries.get(str(source.attrs["callee"]), ())
+        count = int(source.attrs["iter_count"])
+        arguments = [value.id for value in inputs]
+        for index in positions:
+            initial = inputs[3 + index]
+            arguments[3 + index] = cast(initial, DType.FLOAT32,
+                                        source.id + f".carry_{index}.wide").id
+        fields = tuple(wide_hidden if index in positions else field
+                       for index, field in enumerate(source.type.fields[:count]))
+        result = replace(source, inputs=tuple(arguments), type=TupleType(fields))
+    elif source.op == "nn.rms_norm":
+        result = norm(source, inputs, wide_output=source.id in {"decode_layer_query_norm", "decode_layer_key_norm"})
+    elif source.id == "decode_layer_mlp_gate_up":
+        wide_up = cast(inputs[1], DType.FLOAT32, source.id + ".up_wide")
+        activation = cast(inputs[0], DType.FLOAT32, source.id + ".activation_wide")
+        product = emit("math.mul", source.id + ".product", (activation, wide_up))
+        result = cast(product, DType.BFLOAT16, source.id)
+    elif source.id == "decode_layer_after_attention":
+        # The residual is materialized at the attention boundary. The
+        # unrounded input remains available to the preceding RMSNorm.
+        residual = cast(
+            cast(inputs[0], DType.BFLOAT16, source.id + ".residual_bf16"),
+            DType.FLOAT32,
+            source.id + ".residual_wide",
+        )
+        result = emit(
+            "math.add", source.id, (residual, cast(inputs[1], DType.FLOAT32, source.id + ".projection_wide"))
+        )
+    elif source.id == "decode_layer_output":
+        result = emit(
+            "math.add", source.id, (inputs[0], cast(inputs[1], DType.FLOAT32, source.id + ".projection_wide"))
+        )
+    elif source.op == "builtin.call" and source.attrs.get("callee") == decode.name:
+        argument = cast(inputs[0], DType.FLOAT32, source.id + ".wide_input")
+        result = replace(source, inputs=(argument.id, *(value.id for value in inputs[1:])),
+                         type=TupleType((wide_hidden, source.type.fields[1])))
+    elif source.op == "builtin.get_item":
+        result = replace(
+            source, inputs=tuple(value.id for value in inputs), type=inputs[0].type.fields[source.attrs["index"]]
+        )
+    elif source.op in {"tensors.slice", "tensors.gather"}:
+        result = replace(source, inputs=tuple(value.id for value in inputs),
+                         type=tensor_type(inputs[0].type.dtype, source.type.shape))
+    else:
+        result = replace(source, inputs=tuple(value.id for value in inputs))
+    return result

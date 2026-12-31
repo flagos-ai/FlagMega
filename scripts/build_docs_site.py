@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Build the documentation site and check that its portal and Atlas pages were emitted."""
+"""Build the documentation site and check that its portal, feature, i18n, and Atlas pages were emitted."""
 
 import argparse
 import os
@@ -11,18 +11,45 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+_FEATURE_SLUGS = (
+    "compiler-core",
+    "backends-and-packaging",
+    "serving-and-batching",
+    "execution-and-acceleration",
+    "memory-and-offloading",
+    "speculative-and-sampling",
+    "quantization-and-formats",
+    "distributed",
+)
+
 
 def missing_pages(output: Path) -> list[str]:
     sys.path.insert(0, str(ROOT / "src"))
-    from flagmega.query import build_codebase_graph, load_example_catalog
+    from flagmega.query import build_codebase_graph, load_example_catalog, target_schedule_page_uris
 
-    pages = [
-        "models/index.html", "vendors/index.html", "vendors/matrix/index.html",
+    base_pages = [
+        "index.html",
+        "models/index.html",
+        "vendors/index.html",
+        "vendors/matrix/index.html",
+        *target_schedule_page_uris(ROOT),
         *(f"models/{entry['id']}/index.html" for entry in load_example_catalog(ROOT)),
-        "index.html", "design/index.html", "atlas/index.html", "atlas/radar/index.html",
+        "design/index.html",
+        "features/index.html",
+        *(f"features/{slug}/index.html" for slug in _FEATURE_SLUGS),
+        "atlas/index.html",
+        "atlas/radar/index.html",
         *(f"atlas/subsystems/{key}/index.html" for key in build_codebase_graph(ROOT).subsystems),
     ]
-    return [page for page in pages if not (output / page).is_file()]
+    zh_pages = [
+        "zh-CN/index.html",
+        "zh-CN/design/index.html",
+        "zh-CN/features/index.html",
+        *(f"zh-CN/features/{slug}/index.html" for slug in _FEATURE_SLUGS),
+        "zh-CN/models/index.html",
+        "zh-CN/atlas/index.html",
+    ]
+    return [page for page in (*base_pages, *zh_pages) if not (output / page).is_file()]
 
 
 def main() -> int:

@@ -41,6 +41,82 @@ theme:
         icon: material/brightness-4
         name: Switch to light mode
 
+plugins:
+  - search
+  - i18n:
+      docs_structure: suffix
+      fallback_to_default: true
+      reconfigure_material: true
+      reconfigure_search: true
+      languages:
+        - locale: en
+          default: true
+          name: English
+          build: true
+        - locale: zh-CN
+          name: 简体中文
+          build: true
+          site_description: 面向 FlagTree 的白盒分阶段模型编译器与运行时 —— 可在任意阶段停下、编辑并恢复。
+          theme:
+            language: zh
+          nav_translations:
+            Home: 首页
+            Models & Artifacts: 模型与产物
+            All Examples: 全部示例
+            Compile & Optimize: 编译与优化
+            Start: 快速上手
+            Installation: 安装指南
+            Quickstart: 快速开始
+            First model: 跑通第一个模型
+            Workflows: 工作流指南
+            Import checkpoints: 导入模型
+            Edit and resume IR: 编辑与继续 IR
+            Artifacts and verification: Artifact 与验证
+            Serving text: 文本推理服务
+            Benchmarking: 性能基准测试
+            Multi-GPU distributed: 多卡分布式
+            Hexagon: Hexagon 后端
+            Agent Optimization: Agent 自动优化
+            Agent guide: Agent 指南
+            Prompt library: 提示词库
+            Developer skill (flagmega opt): 开发者 Skill (flagmega opt)
+            Hardware Vendors: 硬件后端接入
+            Live target and extension matrix: 实时目标与扩展矩阵
+            Live schedules & decision trees: 实时调度与决策树
+            Target Schedules: 目标调度表
+            ListenAI Nebula: ListenAI Nebula
+            ListenAI typed source roots: ListenAI 类型化源指针根
+            Review & Architecture: 评审与架构
+            Reviewing changes: 变更评审指南
+            Features: 特性评审
+            Compiler core, IR, and governance: 编译器核心、IR 与架构治理
+            Codegen backends and packaging: 代码生成后端与产物打包
+            Shape, batching, and serving: Shape、批处理与在线服务
+            Execution and hardware acceleration: 执行模型与硬件加速
+            Memory and weight offloading: 内存管理与权重卸载
+            Speculative decoding and sampling: 推测解码与采样
+            Quantization and checkpoint formats: 量化格式与权重导入
+            Multi-chip distributed execution: 多芯片分布式执行
+            Core Foundations: 系统底座
+            System layering and taxonomy: 系统分层与目录规范
+            Core IR, fusion, and dialects: 核心 IR、融合与方言
+            Staged pipeline, rewrites, and selection: 分阶段流水线、重写与选择
+            Targets, codegen, and microkernels: 目标、代码生成与微内核
+            ABI, artifacts, and runtime: ABI、Artifact 与运行时
+            Numerical contracts, lint, and query: 数值契约、Lint 与查询
+            Code Atlas: 代码图谱
+            Review Radar: 评审雷达
+            Subsystems: 子系统
+            Reference: 参考手册
+            CLI: CLI 命令参考
+            Stages: 编译阶段表
+            Artifact format: Artifact 格式
+            Environment: 环境变量与依赖
+            FAQ: 常见问题 (FAQ)
+            Troubleshooting: 故障排查
+            Community (QQ): 社区交流 (QQ)
+            Contributing: 参与贡献
+
 nav:
   - Home: README.md
   - Models & Artifacts:
@@ -57,6 +133,7 @@ nav:
           - Serving text: guides/serving.md
           - Benchmarking: guides/benchmarking.md
           - Multi-GPU distributed: guides/distributed.md
+          - Hexagon: guides/hexagon.md
       - Agent Optimization:
           - Agent guide: agents/README.md
           - Prompt library: agents/prompts.md
@@ -64,14 +141,29 @@ nav:
   - Hardware Vendors:
       - vendors/index.md
       - Live target and extension matrix: vendors/matrix.md
-  - Architecture & Atlas:
+      - Live schedules & decision trees: vendors/schedules/index.md
+      - ListenAI Nebula: vendors/listenai.md
+      - ListenAI typed source roots: vendors/listenai-typed-pool-design.md
+  - Review & Architecture:
       - design/index.md
-      - System layering and taxonomy: design/00-architecture.md
-      - Core IR, fusion, and dialects: design/01-ir-and-dialects.md
-      - Staged pipeline, rewrites, and selection: design/02-pipeline-and-selection.md
-      - Targets, codegen, and microkernels: design/03-targets-and-codegen.md
-      - ABI, artifacts, and runtime: design/04-abi-artifacts-and-runtime.md
-      - Numerical contracts, lint, and query: design/05-numerics-and-gates.md
+      - Reviewing changes: guides/reviewing-changes.md
+      - Features:
+          - features/index.md
+          - Compiler core, IR, and governance: features/compiler-core.md
+          - Codegen backends and packaging: features/backends-and-packaging.md
+          - Shape, batching, and serving: features/serving-and-batching.md
+          - Execution and hardware acceleration: features/execution-and-acceleration.md
+          - Memory and weight offloading: features/memory-and-offloading.md
+          - Speculative decoding and sampling: features/speculative-and-sampling.md
+          - Quantization and checkpoint formats: features/quantization-and-formats.md
+          - Multi-chip distributed execution: features/distributed.md
+      - Core Foundations:
+          - System layering and taxonomy: design/00-architecture.md
+          - Core IR, fusion, and dialects: design/01-ir-and-dialects.md
+          - Staged pipeline, rewrites, and selection: design/02-pipeline-and-selection.md
+          - Targets, codegen, and microkernels: design/03-targets-and-codegen.md
+          - ABI, artifacts, and runtime: design/04-abi-artifacts-and-runtime.md
+          - Numerical contracts, lint, and query: design/05-numerics-and-gates.md
       - Code Atlas:
           - atlas/index.md
           - Review Radar: atlas/radar.md
@@ -80,6 +172,7 @@ nav:
               - Pattern matching and contracts: atlas/subsystems/contracts.md
               - Core IR: atlas/subsystems/ir.md
               - ABI: atlas/subsystems/abi.md
+              - Weight quantization: atlas/subsystems/weight_quantization.md
               - Evaluation and rewrite engines: atlas/subsystems/engines.md
               - Passes and stages: atlas/subsystems/passes.md
               - Artifacts: atlas/subsystems/artifacts.md
@@ -100,7 +193,6 @@ nav:
       - Troubleshooting: troubleshooting.md
       - Community (QQ): community/qq.md
       - Contributing: https://github.com/flagos-ai/FlagMega/blob/main/CONTRIBUTING.md
-      - 中文 README: https://github.com/flagos-ai/FlagMega/blob/main/README.zh-CN.md
 
 markdown_extensions:
   - admonition

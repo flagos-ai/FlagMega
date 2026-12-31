@@ -16,7 +16,7 @@ def vector_lane_count(dtype: DataType) -> int:
 def unpack_dim_to_scalar(value, value_type: TensorType, dim_axis: int):
     if not isinstance(value_type.dtype, VectorType):
         return value
-    from flagmega.ir.ops.tensors.unpack import unpack_physical
+    from flagmega.ir.types.vector_storage import unpack_physical
 
     return unpack_physical(
         value,
@@ -29,7 +29,7 @@ def unpack_dim_to_scalar(value, value_type: TensorType, dim_axis: int):
 def pack_dim_from_scalar(value, dtype: DataType, dim_axis: int):
     if not isinstance(dtype, VectorType):
         return value
-    from flagmega.ir.ops.tensors.pack import pack_physical
+    from flagmega.ir.types.vector_storage import pack_physical
 
     return pack_physical(
         value,
@@ -107,3 +107,19 @@ def ordinary_paged_attention_domain(node, module):
     return (effective_execution_mesh(module, node) in (None, ExecutionMesh.fixed((1,)))
             and node.metadata.get("kernel_program_kind", module.metadata.get("kernel_program_kind"))
             in (None, "ordinary"))
+
+
+def direct_paged_attention_supported(node, module):
+    """Admit complete query heads over an ordinary two-plane K/V cache."""
+    if node.attrs.get("compute_profile", "default") != "default":
+        return False
+    query, state = (logical_type(module.node_map[value].type) for value in node.inputs[:2])
+    cache = paged_attention_state_config_from_type(state)
+    seq, head, dim = (query.shape[node.attrs["layout"].index(axis)] for axis in ("seq", "head", "dim"))
+    return (
+        cache.pooled_ratio is None and (cache.kv_quant is None or len(node.inputs) == 4)
+        and (cache.is_ragged or len(node.inputs) == 4 or (seq.is_fixed and seq.fixed_value >= 1))
+        and head.is_fixed and head.fixed_value % cache.num_kv_heads == 0
+        and dim.is_fixed and dim.fixed_value * vector_lane_count(query.dtype) == cache.head_dim
+        and (len(node.inputs) == 4 or node.attrs.get("probability_rounding") != "online_fp16")
+    )

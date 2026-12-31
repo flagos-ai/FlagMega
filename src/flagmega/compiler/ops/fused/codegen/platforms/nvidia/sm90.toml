@@ -1,0 +1,10 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm90 fusion rules.
+
+[[fusion_rules]]
+pattern = "norm_quant"
+action = "prefer"
+weight_encoding = "q8_0"
+m_range = [1, 8]
+rationale = "Decode RMSNorm+Q8_0 quantization saves launch and HBM round-trip on SM90"

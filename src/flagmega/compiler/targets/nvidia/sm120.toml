@@ -1,0 +1,60 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+extends = "../base_gpu.toml"
+target_name = "nvidia-sm120"
+vendor = "nvidia"
+arch = "sm120"
+execution_model = "simt"
+default_backend = "triton"
+supported_backends = ["triton", "cpp"]
+reference_device = "RTX 5060 Ti 16 GB"
+sources = ["src/flagmega/targets/core/topology.py"]
+features = ["tma", "dp4a", "bf16_mma", "fp8_mma", "fp4_mma", "cuda_graph"]
+quant_encodings = ["q4_0", "q6_k", "iq4_xs", "q8_0", "q8_1", "nvfp4", "block_fp8"]
+interconnect_gbps = 31.5
+
+[compute]
+name = "sm"
+count = 36
+vector_width_bits = 32
+warp_or_lane_width = 32
+max_threads_per_block = 1024
+max_resident_threads = 1536
+registers_per_unit = 65536
+max_blocks_per_unit = 24
+
+[compute.mma_shapes]
+bf16 = [[16, 8, 16]]
+fp4 = [[16, 8, 64]]
+
+[compute.peak_tflops]
+fp32 = 23.703552
+
+[[memory]]
+name = "gddr"
+capacity_bytes = 17179869184
+bandwidth_gbps = 448
+alignment_bytes = 128
+
+[[memory]]
+name = "smem"
+capacity_bytes = 101376
+alignment_bytes = 16
+supports_async_dma = true
+
+[calibration]
+launch_overhead_us = 1.1
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "conv_epilogue", "norm_quant", "norm_epilogue", "norm_rope", "elementwise_chain", "routed_moe_mlp", "residual_stream_mix", "attention_epilogue"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.5
+max_region_ops = 20
+max_live_intermediates = 10
+max_sram_fraction = 0.75
+
+[catalog]
+name = "nvidia-sm120/v1"
+inherit_portable = true
+include_ordinary_decode = true
+use_cost_model = true
+bound_transfer_pipeline = true

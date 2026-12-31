@@ -1,0 +1,111 @@
+{% if no_shared %}
+{% for stage in pipeline_schedule.stages %}{% for channel in stage.channels %}
+    {{ channel.reader_name }} = tl.full((),0,tl.int32)
+    {{ channel.writer_name }} = tl.full((),0,tl.int32)
+{% endfor %}{% endfor %}
+{% else %}
+    _flagmega_shared_arena = tle.gpu.alloc(
+        [{{ pipeline_schedule.shared_arena_nbytes + (arena_phase_pad_bytes if cp_phase else 0) }}],
+        dtype=tl.uint8,
+        layout=None,
+        scope=tle.gpu.smem,
+        nv_mma_shared_layout=False,
+        alignment_bytes={{ pipeline_schedule.shared_arena_alignment_bytes }},
+    )
+{% for stage in pipeline_schedule.stages %}
+{% for workspace in stage.workspaces %}
+{% if workspace.reuse_view is defined and not cp_aligned and not cp_phase %}
+    {{ workspace.variable }} = {{ workspace.reuse_view }}
+{% else %}
+{% if cp_aligned %}
+    {{ workspace.variable }}__raw = tle.gpu.alloc(
+        [{{ workspace.shape | join(", ") }}], dtype={{ workspace.dtype }},
+        layout=None, scope=tle.gpu.smem, alias=_flagmega_shared_arena,
+        alias_offset_bytes={{ workspace.offset_bytes }}, nv_mma_shared_layout=True,
+    )
+{% endif %}
+{% if cp_phase and phase_count > 1 and workspace.shape[-2] != 32 %}
+    # Match the global row's shared-memory bank phase.
+{% for phase in range(phase_count) %}
+    {{ 'else:' if loop.last else ('if' if loop.first else 'elif') ~ ' (tl.program_id(0) * ' ~ cp_phase[0].rows_per_transaction ~ ') % ' ~ phase_count ~ ' == ' ~ phase ~ ':' }}
+        {{ workspace.variable }} = tle.gpu.alloc(
+            [{{ workspace.shape | join(", ") }}],
+            dtype={{ workspace.dtype }},
+            layout=None,
+            scope=tle.gpu.smem,
+            alias=_flagmega_shared_arena,
+            alias_offset_bytes={{ workspace.offset_bytes + phase * phase_step_bytes }},
+            nv_mma_shared_layout={{ "True" if workspace.matrix_compatible else "False" }},
+        )
+{% endfor %}
+{% else %}
+    {{ workspace.variable }} = tle.gpu.alloc(
+        [{{ workspace.shape | join(", ") }}],
+        dtype={{ workspace.dtype }},
+        layout=None,
+        scope=tle.gpu.smem,
+        alias=_flagmega_shared_arena,
+        alias_offset_bytes={{ workspace.offset_bytes }},
+        nv_mma_shared_layout={{ "True" if workspace.matrix_compatible else "False" }},
+    )
+{% endif %}
+{% endif %}
+{% endfor %}
+{% if single_epoch %}
+    _paired_pipe_{{ stage.id | replace("-", "_") }} = tle.pipe(
+        capacity={{ stage.channels[0].capacity }}, scope="cta", name="{{ stage.id }}/{{ stage.channels | map(attribute='name') | join('_') }}",
+{% for channel in stage.channels %}{% for field in channel.fields %}
+        {{ field.name }}={{ field.workspace.variable }},
+{% endfor %}{% endfor %}
+    )
+{% for channel in stage.channels %}
+    {{ channel.reader_name }} = tle.gpu.types.paired_bank_endpoint(_paired_pipe_{{ stage.id | replace("-", "_") }}, "{{ channel.name }}")
+    {{ channel.writer_name }} = (tle.gpu.types.paired_bank_endpoint(_paired_pipe_{{ stage.id | replace("-", "_") }}, "{{ channel.name }}", writer=True), {{ channel.fields[0].workspace.variable }}__raw)
+{% endfor %}
+{% else %}
+{% for channel in stage.channels %}
+{% if named_transport %}
+{% if loop.first %}
+    _transport_ready = tle.gpu.alloc_barrier(arrive_count={{ channel.arrive_count | default(pipeline_schedule.transport_arrive_count | default((num_warps + (pipeline_schedule.producer_warps | default(1))) * 32)) }})
+    _transport_free = tle.gpu.alloc_barrier(arrive_count={{ channel.arrive_count | default(pipeline_schedule.transport_arrive_count | default((num_warps + (pipeline_schedule.producer_warps | default(1))) * 32)) }})
+{% endif %}
+    {{ channel.reader_name }} = ({{ channel.fields[0].workspace.variable }}, _transport_ready, _transport_free)
+    {{ channel.writer_name }} = {{ channel.reader_name }}
+{% elif not channel.omit_reused_pipe | default(false) %}
+    {{ channel.pipe_name }} = tle.pipe(
+        capacity={{ channel.capacity }},
+        scope="cta",
+        name="{{ stage.id }}/{{ channel.name }}",
+{% for field in channel.fields %}
+        {{ field.name }}={{ field.workspace.variable }},
+{% endfor %}
+    )
+    {{ channel.reader_name }} = {{ channel.pipe_name }}.reader()
+{% if cp_aligned %}
+    {{ channel.writer_name }} = ({{ channel.pipe_name }}.writer(), {{ channel.fields[0].workspace.variable }}__raw)
+{% else %}
+    {{ channel.writer_name }} = {{ channel.pipe_name }}.writer()
+{% endif %}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% for handoff in pipeline_schedule.handoffs if not handoff.omit_reused_pipe | default(false) %}
+{# A wrap-around handoff's wait and commit are one index apart: the trip's
+   producer waits on index i while its consumer commits index i+1 for the
+   next trip.  With capacity 1 both indices map to slot 0, so the commit
+   overwrites the slot being waited on; two slots keep them apart. #}
+    {{ handoff.pipe_name }} = tle.pipe(
+        capacity={{ handoff.capacity | default(2 if handoff.wrap_around | default(false) else 1) }},
+        scope="cta",
+        name="{{ handoff.id }}",
+{% if handoff.repeated | default(false) %}
+    )
+{% else %}
+        one_shot=True,
+    )
+{% endif %}
+    {{ handoff.reader_name }} = {{ handoff.pipe_name }}.reader()
+    {{ handoff.writer_name }} = {{ handoff.pipe_name }}.writer()
+{% endfor %}

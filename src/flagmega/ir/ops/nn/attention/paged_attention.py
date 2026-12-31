@@ -17,6 +17,7 @@ from flagmega.ir.ops.core import (
     attribute_parameter,
     input_parameter,
     op_definition,
+    variadic_input_parameter,
 )
 from flagmega.ir.ops.nn.attention.attention_layout import normalize_attention_layout
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, paged_attention_state_config_from_type
@@ -33,6 +34,8 @@ from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tenso
     display_name="NN.PagedAttention",
 )
 class PagedAttention(OpDefinition):
+    distribution_strategy = "type_inference"
+    ordinary_local_family = "ragged_paged_attention"
     q = input_parameter(is_tensor() & has_rank(3))
     state = input_parameter(
         is_ref(), parameter_kind=ParameterKind.ATTRIBUTE,
@@ -42,6 +45,7 @@ class PagedAttention(OpDefinition):
         is_tensor() & has_rank(0) & has_dtype(DType.INT32),
         parameter_kind=ParameterKind.ATTRIBUTE,
     )
+    indices = variadic_input_parameter(is_tensor() & has_rank(2) & has_dtype(DType.INT32))
     scale = attribute_parameter()
     layout = attribute_parameter()
     hidden_size = attribute_parameter()
@@ -49,6 +53,12 @@ class PagedAttention(OpDefinition):
     softmax_block_size = attribute_parameter(default=64)
     softmax_traversal = attribute_parameter(default="forward")
     compute_profile = attribute_parameter(default="default")
+
+    @classmethod
+    def supports_standalone_task_domain(cls, node, module) -> bool:
+        from flagmega.ir.schemas.paged_attention_layout import direct_paged_attention_supported
+
+        return direct_paged_attention_supported(node, module)
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
@@ -69,15 +79,23 @@ class PagedAttention(OpDefinition):
     def _infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object], *, singleton_split=False) -> IRType:
         query_type = cls.q.type_of(inputs)
         query = tensor_of(query_type)
+        if len(inputs) > 4 or len(inputs) == 4 and tensor_of(inputs[3].type).shape[0] != query.shape[
+            tuple(attrs["layout"]).index("seq")
+        ]:
+            raise IRSchemaError("PagedAttention accepts one sparse index row per query token.")
         scalar = query.dtype.elem_type if isinstance(query.dtype, VectorType) else query.dtype
         if attrs.get("probability_rounding", "normalized") == "online_bf16" and scalar != DType.BFLOAT16:
             raise IRSchemaError("PagedAttention online BF16 probabilities require BF16 queries.")
+        if attrs.get("probability_rounding", "normalized") == "online_fp16" and scalar not in {
+            DType.FLOAT16, DType.FLOAT32,
+        }:
+            raise IRSchemaError("PagedAttention online FP16 probabilities require FP16 or FP32 queries.")
         layout = tuple(attrs["layout"])
         if attrs.get("compute_profile", "default") != "default":
             verify_complete_f32(query_type, "PagedAttention")
             config = paged_attention_state_config_from_type(cls.state.type_of(inputs))
             tokens = query.shape[layout.index("seq")].value
-            rowwise = attrs["compute_profile"] == "ggml_cpu_f16_rowwise_1t_v1"
+            rowwise = attrs["compute_profile"] == "ggml_f16_rowwise_1t_v1"
             if (
                 config.cache_dtype != DType.FLOAT16
                 or (tokens not in range(2, 9) if rowwise else tokens != 1)
@@ -146,7 +164,7 @@ def normalize_paged_attention_attrs(
     attributes: Mapping[str, object],
 ) -> dict[str, object]:
     profile = normalize_compute_profile(
-        attributes, "PagedAttention", supported=("ggml_cpu_f16_1t_v1", "ggml_cpu_f16_rowwise_1t_v1")
+        attributes, "PagedAttention", supported=("ggml_f16_1t_v1", "ggml_f16_rowwise_1t_v1")
     )
     scale = float(attributes["scale"])
     hidden_size = attributes["hidden_size"]
@@ -160,15 +178,15 @@ def normalize_paged_attention_attrs(
         raise IRSchemaError("PagedAttention hidden_size must be a positive integer.")
     rounding = attributes.get("probability_rounding", "normalized")
     block = attributes.get("softmax_block_size", 64)
-    if rounding not in {"normalized", "online_bf16"}:
-        raise IRSchemaError("PagedAttention probability_rounding must be normalized or online_bf16.")
+    if rounding not in {"normalized", "online_bf16", "online_fp16"}:
+        raise IRSchemaError("PagedAttention probability_rounding must be normalized, online_bf16 or online_fp16.")
     if isinstance(block, bool) or not isinstance(block, int) or block < 16 or block % 16:
         raise IRSchemaError("PagedAttention softmax_block_size must be a positive multiple of 16.")
     traversal = attributes.get("softmax_traversal", "forward")
     if traversal not in {"forward", "reverse"}:
         raise IRSchemaError("PagedAttention softmax_traversal must be forward or reverse.")
     if profile and (rounding != "normalized" or block != 64 or traversal != "forward"):
-        raise IRSchemaError("PagedAttention ggml_cpu_f16_1t_v1 does not use GPU softmax overrides.")
+        raise IRSchemaError("PagedAttention native arithmetic requires the default softmax settings.")
     return {
         **profile,
         "scale": scale,

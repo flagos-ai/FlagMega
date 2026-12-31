@@ -1,0 +1,27 @@
+{% set gemv_family = "dense_matmul" %}
+{% if gemv_helper_only | default(false) %}
+{% set helper = dense_matmul_accumulate_helper %}
+{% else %}
+# flagmega-kernel: {{ gemv_family }}/{{ gemv_variant }} {{ gemv_label }}
+{% set helper = "_flagmega_" ~ gemv_family ~ "_" ~ gemv_variant ~ "_accumulate" %}
+{% endif %}
+@triton.jit
+def {{ helper }}(
+    source, weight, source_offsets, weight_offsets, k_mask, n_mask,
+):
+    """Multiply in FP32 so BF16 products retain their full precision."""
+    source_value = tl.load(
+        source + source_offsets, mask=k_mask, other=0.0,
+    ).to(tl.float32)
+    weight_value = tl.load(
+        weight + weight_offsets,
+        mask=n_mask[:, None] & k_mask[None, :],
+        other=0.0,
+    ).to(tl.float32)
+    return tl.sum(weight_value * source_value[None, :], axis=1)
+{% if not gemv_helper_only | default(false) and render_calls is defined %}
+{% set dense_matmul_variant = gemv_variant %}
+{% set dense_matmul_accumulate_helper = helper %}
+{% set dense_matmul_uses_descriptor = false %}
+{% include "kernels/matmul/dense_matmul/_function.py.jinja" %}
+{% endif %}

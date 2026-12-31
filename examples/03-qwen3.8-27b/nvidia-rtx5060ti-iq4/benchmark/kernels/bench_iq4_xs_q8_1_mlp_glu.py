@@ -88,7 +88,7 @@ def workload():
 
 
 def default_config():
-    from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.glu_wpr import GLU_CONFIG, PREPARE_WARPS
+    from flagmega.compiler.core.codegen.triton.renderers.quantized.iq4_xs_q8_1.glu_wpr import GLU_CONFIG, PREPARE_WARPS
 
     return (*GLU_CONFIG, PREPARE_WARPS)
 

@@ -43,6 +43,7 @@ class RotaryEmbedding(OpDefinition):
     those general broadcasting primitives are present; RoPE itself remains a
     separate operation and the pair is editable in Python IR.
     """
+    distribution_strategy = "broadcast"
     @classmethod
     def normalize_pattern_attr(cls, name, value):
         return DType(value).value if name == "output_dtype" else value
@@ -52,7 +53,9 @@ class RotaryEmbedding(OpDefinition):
         is_tensor() & (has_rank(1) | has_rank(2)), memory_effect=MemoryEffect.NONE
     )
     state = input_parameter(
-        is_ref() | (is_tensor() & has_rank(1) & (has_dtype(DType.INT32) | has_dtype(DType.INT64))),
+        is_ref() | (is_tensor() & has_rank(1) & (
+            has_dtype(DType.INT32) | has_dtype(DType.INT64) | has_dtype(DType.FLOAT32)
+        )),
         memory_effect=MemoryEffect.CHIP_READ,
     )
     cache = variadic_input_parameter(is_tensor() & has_rank(3), memory_effect=MemoryEffect.CHIP_READ)
@@ -65,6 +68,12 @@ class RotaryEmbedding(OpDefinition):
     inverse_frequencies = attribute_parameter(default=())
     broadcast_heads = attribute_parameter(default=False)
     compact = attribute_parameter(default=False)
+
+    @classmethod
+    def supports_standalone_task_domain(cls, node, module) -> bool:
+        from flagmega.ir.core.model import RefType
+
+        return not isinstance(module.node_map[node.inputs[1]].type, RefType)
 
     @classmethod
     def construct_functional(cls, reference: Node | None = None, state: Node | None = None, *cache: Node,
@@ -169,6 +178,8 @@ class RotaryEmbedding(OpDefinition):
                 raise IRSchemaError("Explicit RotaryEmbedding positions require fast or accurate math.")
         if attrs.get("math_mode") == "ggml" and caches:
             raise IRSchemaError("RotaryEmbedding ggml mode requires direct angle recurrence.")
+        if explicit and tensor_of(source).dtype == DType.FLOAT32 and caches:
+            raise IRSchemaError("Continuous rotary positions require direct angle computation.")
         if len(caches) > 1:
             raise IRSchemaError("RotaryEmbedding accepts at most one precomputed cache.")
         if caches:

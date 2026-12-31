@@ -1,0 +1,25 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# amd/gfx1151 implementations and schedule rules for attention operators.
+
+[[implementations]]
+id = "tir.dsa_paged_attention.amd_prefill_rows"
+family = "dsa_paged_attention"
+variant = "prefill_rows"
+parameters = { rows_per_cta = 4, compute_num_warps = 8 }
+contract = { tokens_min = 16 }
+facts = { internal_grid_barriers = 0, portable_triton = false, isolated_launch = true }
+
+[[implementations]]
+id = "tir.rms_norm_rope.amd_query_norm_rope"
+family = "rms_norm_rope"
+variant = "query_norm_rope"
+parameters = { tokens_per_cta = 1, compute_num_warps = 8 }
+facts = { internal_grid_barriers = 0, portable_triton = false, isolated_launch = true }
+
+[[implementations]]
+id = "tir.paged_attention_gated_combine.amd_gated_attention"
+family = "paged_attention_gated_combine"
+variant = "gated_attention"
+parameters = { tokens_per_cta = 1, compute_num_warps = 8 }
+facts = { internal_grid_barriers = 0, portable_triton = false, isolated_launch = true }

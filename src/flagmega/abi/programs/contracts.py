@@ -7,7 +7,10 @@ from collections.abc import Mapping
 from pathlib import PurePath
 
 from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.package.provider import launch_policy, layout_flag
 from flagmega.errors import ArtifactError, CodegenError
+from flagmega.ir.schemas.shape_bucket import BINDING_KEY, SPECULATIVE_VERIFY_ROLE
+from flagmega.ir.schemas.states.speculative_verify import MAX_SMALL_T
 
 PROGRAM_SOURCE_LAYOUT = "flagmega.triton-program-sources/v2"
 
@@ -22,14 +25,14 @@ KERNEL_PROGRAM_MESH_SCHEMA = "flagmega.kernel-programs/v5-mesh"
 
 KERNEL_PROGRAM_MESH_DAG_SCHEMA = "flagmega.kernel-programs/v7-mesh-dag"
 
-ASCEND_PROGRAM_OPTIONS = (
+VECTOR_CORE_PROGRAM_OPTIONS = (
     "num_stages", "set_workspace_multibuffer", "enable_hivm_auto_cv_balance", "unit_flag",
     "enable_ubuf_saving", "multibuffer",
 )
 
-def ascend_launch_options(spec, *, error_type=CodegenError):
-    """Validate the Ascend fields shared by packaging and runtime preparation."""
-    options = {key: spec[key] for key in ASCEND_PROGRAM_OPTIONS if key in spec}
+def vector_core_launch_options(spec, *, error_type=CodegenError):
+    """Validate the Vector-core fields shared by packaging and runtime preparation."""
+    options = {key: spec[key] for key in VECTOR_CORE_PROGRAM_OPTIONS if key in spec}
     for key, value in options.items():
         if key == "num_stages":
             valid = type(value) is int and 1 <= value <= 8
@@ -40,7 +43,7 @@ def ascend_launch_options(spec, *, error_type=CodegenError):
         else:
             valid = type(value) is bool
         if not valid:
-            raise error_type(f"Invalid Ascend launch option {key}={value!r}.")
+            raise error_type(f"Invalid vector-core launch option {key}={value!r}.")
     return options
 
 
@@ -48,6 +51,56 @@ KERNEL_PROGRAM_FUNCTION_SCHEMA = "flagmega.kernel-programs/v4-functions"
 
 
 KERNEL_PROGRAM_STRUCTURED_SCHEMA = 'flagmega.kernel-programs/v6-structured'
+
+
+def is_bounded_pdl_bucket(metadata):
+    binding = metadata.get(BINDING_KEY, {})
+    token_range = binding.get("ranges", {}).get("tokens")
+    return (binding.get("role") == SPECULATIVE_VERIFY_ROLE
+            and token_range is not None and token_range[1] <= MAX_SMALL_T)
+
+
+def is_static_pdl_eligible(metadata, capability, runtime_binding, *, minimum_major: int = 9):
+    """Capability-driven static opt-in for fixed-shape single-stream PDL execution."""
+    binding = metadata.get(BINDING_KEY)
+    cc = capability.get("compute_capability", (0,))
+    major = cc[0] if isinstance(cc, (tuple, list)) and cc else 0
+    return (
+        layout_flag(metadata, "bounded_programmatic_launch")
+        and capability.get("supports_pdl") is True
+        and major >= minimum_major
+        and (binding is None or binding.get("is_static_point") is True)
+        and not runtime_binding.get("runtime_dim_symbols")
+    )
+
+
+def is_static_pdl_schedule(launches):
+    """Verify every launch in a static PDL schedule is an ordinary single-stream program."""
+    return bool(launches) and all(
+        launch.get("program_kind") == "ordinary"
+        and launch.get("invocation_kind", "program") == "program"
+        and launch.get("stream_index", 0) == 0
+        and launch.get("requires_grid_wide_sync") is False
+        and not launch.get("dynamic_grid_expressions")
+        and not any(value for key, value in launch.items() if key.startswith(("fork_", "join_")))
+        for launch in launches
+    )
+
+
+def pdl_ordered_entries(launches):
+    """All invocations of a PDL entry must use ordinary same-stream program edges."""
+    # A shared-expert fork records its event before this launch. The forked
+    # branch reads inputs already published by the preceding program.
+    entries = {launch["entry_symbol"] for launch in launches}
+    entries.difference_update(
+        launch["entry_symbol"] for launch in launches
+        if (launch.get("program_kind") != "ordinary"
+            or launch.get("invocation_kind") != "program"
+            or launch.get("requires_grid_wide_sync") or launch.get("stream_index", 0)
+            or any(value for key, value in launch.items()
+                   if key != "fork_shared" and key.startswith(("fork_", "join_"))))
+    )
+    return entries
 
 
 def program_source_records(codegen):
@@ -123,7 +176,8 @@ def verify_source_program_literals(codegen, raw, kernels):
         expected = raw
         if scoped:
             filename = getattr(getattr(function, "__code__", None), "co_filename", "")
-            if not matches(filename, codegen["source"]):
+            combined_source = codegen.get("source")
+            if not combined_source or not matches(filename, combined_source):
                 record = record_for(spec["symbol"])
                 if not matches(filename, record["source"]):
                     raise ArtifactError("Kernel program does not resolve its declared source file.")
@@ -133,19 +187,19 @@ def verify_source_program_literals(codegen, raw, kernels):
             raise ArtifactError("Kernel program launch resources differ from the verified source.")
 
 
-def ascend_program_options(platform, calls):
-    if platform != "ascend":
+def vector_core_program_options(platform, calls):
+    fields = launch_policy(platform).vector_core
+    if fields is None:
         return {}
     options = {}
     for call in calls:
         parameters = call["parameters"]
-        selected = ascend_launch_options({
-            key: parameters[f"ascend_{key}"] for key in ASCEND_PROGRAM_OPTIONS
-            if f"ascend_{key}" in parameters
+        selected = vector_core_launch_options({
+            key: parameters[field] for key, field in fields.selection_fields.items() if field in parameters
         })
         for key, value in selected.items():
             if key in options and options[key] != value:
-                raise CodegenError(f"Ascend program has conflicting {key} selections.")
+                raise CodegenError(f"Vector-core program has conflicting {key} selections.")
             options[key] = value
     return options
 

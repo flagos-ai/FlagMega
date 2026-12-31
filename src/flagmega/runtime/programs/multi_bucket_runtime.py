@@ -2,22 +2,39 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dispatch compact runtime tensors over one readonly image and scratch arena."""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from threading import RLock
 
 from flagmega.errors import IRSchemaError, RuntimeContractError
 from flagmega.ir import Dimension, VectorType
+from flagmega.ir.bufferization.memory_pool import AffinePoolSize
 from flagmega.ir.schemas.shape_bucket import bucket_index_for
 from flagmega.ir.types import data_type_from_data
-from flagmega.runtime.core.device_backend import device_namespace, stream_handle, torch_stream
 from flagmega.runtime.core.lifecycle import RuntimeModule, RuntimeState
-from flagmega.runtime.entries.shape_unification import (
+from flagmega.runtime.core.shape_unification import (
     evaluate_external_shape,
     external_strides,
     resolve_runtime_dims,
 )
-from flagmega.runtime.entries.tensor_abi import _resolve_runtime_device, _torch
-from flagmega.runtime.memory.shared_readonly import SharedReadonlyPool
+from flagmega.runtime.core.tensor_abi import _resolve_runtime_device, _torch
+from flagmega.runtime.hal import (
+    device_context,
+    device_graph_pool_handle,
+    device_namespace,
+    make_stream,
+    stream_handle,
+    torch_stream,
+)
+from flagmega.runtime.memory.readonly.shared import SharedReadonlyPool
+from flagmega.runtime.programs.extension import create_shared_extension_state
+
+
+def _allocate_aligned_bytes(torch, nbytes: int, device: str, alignment: int):
+    if alignment <= 1 or nbytes <= 0 or torch.device(device).type != "cpu":
+        return torch.empty(nbytes, dtype=torch.uint8, device=device)
+    raw = torch.empty(nbytes + alignment, dtype=torch.uint8, device=device)
+    pad = (-raw.data_ptr()) % alignment
+    return raw.narrow(0, pad, nbytes)
 
 
 class MultiBucketCallGraphRuntime(RuntimeModule):
@@ -32,6 +49,10 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
         self._runtimes = {spec.id: runtime for spec, runtime in buckets}
         self._bucket_by_index = {spec.index: spec.id for spec in self._specs}
         self._descriptors = {item["id"]: item for item in manifest["buckets"]}
+        self._small_t_bucket_id = next(
+            (desc["id"] for desc in self._descriptors.values() if desc["ranges"].get("tokens", [0])[0] == 1),
+            None,
+        )
         self._arguments = abi["arguments"]
         self._dim_bounds = abi["dim_bounds"]
         self._input_indices = tuple(i for i, arg in enumerate(self._arguments) if arg["role"] == "parameter")
@@ -50,7 +71,7 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
         self._prefill_borrow_plans: dict[str, dict[str, int]] = {}
         self._lock = RLock()
         self._last_stream = None
-        self._cuda_stream = None
+        self._cuda_stream = self._graph_pool = None
         self.last_bucket_id = None
 
     @property
@@ -83,135 +104,69 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
                 raise RuntimeContractError("Multi-bucket loading requires a fresh runtime.")
             torch = _torch()
             anchor = self.bucket_runtime(self.manifest["anchor_bucket_id"])
-            anchor.hal.validate_device(torch, device, self.manifest["target"])
+            resolve_device = getattr(anchor.hal, "runtime_device", None)
+            target = self.manifest["target"]
+            if resolve_device is None:
+                anchor.hal.validate_device(torch, device, target)
+            else:
+                device = resolve_device(torch, device, target)
             device = _resolve_runtime_device(torch, device)
             self._mark_loaded(device)
             try:
                 if self.shared_rdata_nbytes:
                     tensor = anchor._load_rdata(torch, device, self.shared_rdata_nbytes)
                     self._readonly = SharedReadonlyPool._from_artifact_tensor(self.artifact, tensor)
-                borrow_prefill_ws = self._should_borrow_prefill_workspace(torch, device)
-                ws_nbytes = (
-                    int(self._descriptors["decode"]["workspace_nbytes"])
-                    if borrow_prefill_ws
-                    else self.shared_workspace_nbytes
+                ws_align = max(
+                    (
+                        int(layout["alignment"])
+                        for desc in self._descriptors.values()
+                        for layout in desc["workspace_pools"].values()
+                    ),
+                    default=1,
                 )
-                self._workspace = torch.empty(ws_nbytes, dtype=torch.uint8, device=device)
-                if torch.device(device).type == "cuda":
-                    self._cuda_stream = torch.cuda.Stream(device=device)
-                    self._cuda_stream.wait_stream(torch.cuda.current_stream(device))
-                shared_bank = {} if "expert_bank" in self.manifest else None
-                order = sorted(self._runtimes, key=lambda bucket: self._descriptors[bucket]["execution_mode"]
-                               != "cuda_graph")
-                prefill_plans = {}
-                if borrow_prefill_ws:
-                    prefill_plans = self._build_prefill_borrow_plans()
-                    self._runtimes["decode"]._extra_borrow_bytes = max(
-                        plan["total_bytes"] for plan in prefill_plans.values()
-                    )
-                    self._runtimes["decode"]._bank_headroom_bytes = 276 * 1024 * 1024
+                namespace = device_namespace(torch, device)
+                if namespace is not None:
+                    self._cuda_stream = make_stream(torch, device)
+                    self._cuda_stream.wait_stream(namespace.current_stream(device))
+                    if self._should_use_shared_graph_pool():
+                        with device_context(torch, device):
+                            self._graph_pool = device_graph_pool_handle(torch, device)
+                load_state = self._prepare_bucket_load(torch, device, ws_align)
+                shared_extension_state = create_shared_extension_state(self.manifest)
+                order = sorted(self._runtimes, key=lambda bucket: (
+                    self._descriptors[bucket]["execution_mode"] != "cuda_graph", bucket != self._small_t_bucket_id,
+                ))
                 for bucket_id in order:
                     runtime = self._runtimes[bucket_id]
-                    slab = self._workspace
-                    if borrow_prefill_ws and bucket_id in prefill_plans:
-                        plan = prefill_plans[bucket_id]
-                        tail_borrow = getattr(self._runtimes["decode"], "_tail_borrow", None)
-                        if tail_borrow is not None and tail_borrow.max_borrow_bytes >= plan["total_bytes"]:
-                            full_placeholder = tail_borrow.placeholder_workspace(plan["total_bytes"])
-                            slab = full_placeholder.narrow(0, 0, plan["ws_nbytes"])
-                            if plan["cold_nbytes"] > 0:
-                                runtime._borrowed_cold_staging = (
-                                    full_placeholder.narrow(0, plan["cold_offset"], plan["cold_nbytes"]),
-                                    plan["cold_banks"],
-                                    plan["cold_slots"],
-                                )
-                            self._borrowed_prefill_workspace = True
-                            self._prefill_borrow_plans[bucket_id] = plan
-                            self._prefill_workspace_nbytes = max(self._prefill_workspace_nbytes, plan["total_bytes"])
-                        else:
-                            ws_need = plan["ws_nbytes"]
-                            if self._prefill_workspace is None or self._prefill_workspace.numel() < ws_need:
-                                self._prefill_workspace = torch.empty(ws_need, dtype=torch.uint8, device=device)
-                            slab = self._prefill_workspace.narrow(0, 0, ws_need)
+                    slab = self._bucket_workspace_slab(bucket_id, runtime, torch, device, ws_align, load_state)
                     views = self._workspace_pool_views(bucket_id, slab)
                     graph_stream = (self._cuda_stream if self._descriptors[bucket_id]["execution_mode"] == "cuda_graph"
                                     else None)
                     runtime._load_bucket_pools(
                         device, shared_rdata=self._readonly, workspace_pools=views, graph_stream=graph_stream,
-                        shared_expert_bank=shared_bank,
+                        shared_extension_state=shared_extension_state,
+                        graph_pool=self._graph_pool if graph_stream is not None else None,
                     )
             except BaseException:
                 self.close()
                 raise
             return self
 
-    def _should_borrow_prefill_workspace(self, torch, device) -> bool:
-        if (not isinstance(self, HostStagedMultiBucketRuntime)
-                or "expert_bank" not in self.manifest
-                or torch.device(device).type != "cuda"):
-            return False
-        decode_ws = int(self._descriptors["decode"]["workspace_nbytes"])
-        prefill_ids = self._prefill_bucket_ids
-        max_prefill_ws = max(int(self._descriptors[bucket]["workspace_nbytes"]) for bucket in prefill_ids)
-        if max_prefill_ws <= decode_ws:
-            return False
-        from flagmega.ir.tir import WorkspaceLifetime
+    def _should_use_shared_graph_pool(self) -> bool:
+        return False
 
-        zeroed_role = WorkspaceLifetime.PERSISTENT_ZEROED.buffer_role
-        for bucket in prefill_ids:
-            prefill_rt = self._runtimes[bucket]
-            if any(value.role == zeroed_role for value in getattr(prefill_rt.buffer_plan, "buffers", ())):
-                return False
-            if prefill_rt._expert_bank is None or prefill_rt._expert_bank.nvfp4 is None:
-                return False
-        return True
+    def _allocate_workspace_slab(self, torch, device: str, nbytes: int, alignment: int):
+        return _allocate_aligned_bytes(torch, nbytes, device, alignment)
 
-    def _prefill_staging_slot_nbytes(self, tokens: int) -> int:
-        from math import prod
+    def _allocate_shared_workspace(self, torch, device: str, nbytes: int, alignment: int):
+        self._workspace = self._allocate_workspace_slab(torch, device, nbytes, alignment)
 
-        descriptor = self.manifest.get("host_staging") or {}
-        dtype_sizes = {"float32": 4, "bfloat16": 2, "float16": 2, "int32": 4, "int64": 8, "uint8": 1}
-        extent = -(-(tokens * 4) // 256) * 256
-        for table in descriptor.get("tables", ()):
-            width = prod(table["host_shape"][1:]) if len(table["host_shape"]) > 1 else 1
-            itemsize = dtype_sizes[table["host_dtype"]]
-            extent = -(-(extent + tokens * width * itemsize) // 256) * 256
-        embedding = descriptor.get("token_embedding")
-        if embedding is not None:
-            width = prod(embedding["host_shape"][1:]) if len(embedding["host_shape"]) > 1 else int(embedding["width"])
-            extent = -(-(extent + tokens * width * 2) // 256) * 256
-        return extent
+    def _prepare_bucket_load(self, torch, device, ws_align):
+        self._allocate_shared_workspace(torch, device, self.shared_workspace_nbytes, ws_align)
+        return {}
 
-    def _build_prefill_borrow_plans(self) -> dict[str, dict[str, int]]:
-        plans = {}
-        bank = self._runtimes["decode"]._expert_bank
-        slot_bytes = bank.nvfp4.slot_bytes if bank is not None and bank.nvfp4 is not None else 0
-        has_cold = bank is not None and bank.cold_bytes > 0 and slot_bytes > 0
-        for bucket_id in self._prefill_bucket_ids:
-            desc = self._descriptors[bucket_id]
-            cap = int(desc["ranges"]["tokens"][1])
-            ws_nbytes = int(desc["workspace_nbytes"])
-            ws_aligned = -(-ws_nbytes // 256) * 256
-            if has_cold:
-                cold_banks, cold_slots = (4, 32) if cap >= 2048 else (2, 8)
-                cold_nbytes = cold_banks * cold_slots * slot_bytes
-            else:
-                cold_banks = cold_slots = cold_nbytes = 0
-            cold_offset = ws_aligned
-            staging_offset = -(-(cold_offset + cold_nbytes) // 256) * 256
-            staging_slot = self._prefill_staging_slot_nbytes(cap)
-            staging_nbytes = 2 * staging_slot
-            plans[bucket_id] = {
-                "ws_nbytes": ws_nbytes,
-                "cold_offset": cold_offset,
-                "cold_nbytes": cold_nbytes,
-                "cold_banks": cold_banks,
-                "cold_slots": cold_slots,
-                "staging_offset": staging_offset,
-                "staging_nbytes": staging_nbytes,
-                "total_bytes": staging_offset + staging_nbytes,
-            }
-        return plans
+    def _bucket_workspace_slab(self, bucket_id, runtime, torch, device, ws_align, load_state):
+        return self._workspace
 
     def _workspace_nbytes_for(self, bucket_id: str, tokens: int | None = None) -> int:
         desc = self._descriptors[bucket_id]
@@ -223,47 +178,12 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
             if affine is not None and affine.get("symbol") == "tokens":
                 need = min(
                     int(layout["nbytes"]),
-                    int(affine["fixed_bytes"]) + int(affine["linear_bytes"]) * int(tokens),
+                    AffinePoolSize.from_data(affine).nbytes_for(tokens),
                 )
             else:
                 need = int(layout["nbytes"])
             end = max(end, int(layout["offset"]) + need)
         return end
-
-    def _dynamic_prefill_borrow_plan(self, bucket_id: str, tokens: int) -> dict[str, int]:
-        max_plan = self._prefill_borrow_plans[bucket_id]
-        bank = self._runtimes["decode"]._expert_bank
-        slot_bytes = bank.nvfp4.slot_bytes if bank is not None and bank.nvfp4 is not None else 0
-        has_cold = max_plan["cold_nbytes"] > 0 and slot_bytes > 0
-        ws_nbytes = self._workspace_nbytes_for(bucket_id, tokens)
-        ws_aligned = -(-ws_nbytes // 256) * 256
-        if has_cold:
-            if tokens <= 512:
-                want_banks, want_slots = 2, 8
-            elif tokens <= 1024:
-                want_banks, want_slots = 2, 16
-            elif tokens <= 2048:
-                want_banks, want_slots = 4, 16
-            else:
-                want_banks, want_slots = 4, 32
-            cold_banks = min(want_banks, max_plan["cold_banks"])
-            cold_slots = min(want_slots, max_plan["cold_slots"])
-            cold_nbytes = cold_banks * cold_slots * slot_bytes
-        else:
-            cold_banks = cold_slots = cold_nbytes = 0
-        cold_offset = ws_aligned
-        staging_offset = -(-(cold_offset + cold_nbytes) // 256) * 256
-        staging_nbytes = 2 * self._prefill_staging_slot_nbytes(tokens)
-        return {
-            "ws_nbytes": ws_nbytes,
-            "cold_offset": cold_offset,
-            "cold_nbytes": cold_nbytes,
-            "cold_banks": cold_banks,
-            "cold_slots": cold_slots,
-            "staging_offset": staging_offset,
-            "staging_nbytes": staging_nbytes,
-            "total_bytes": staging_offset + staging_nbytes,
-        }
 
     def _workspace_pool_views(self, bucket_id: str, slab, *, tokens: int | None = None):
         views = {}
@@ -272,7 +192,7 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
             if tokens is not None and affine is not None and affine.get("symbol") == "tokens":
                 nbytes = min(
                     int(layout["nbytes"]),
-                    int(affine["fixed_bytes"]) + int(affine["linear_bytes"]) * int(tokens),
+                    AffinePoolSize.from_data(affine).nbytes_for(tokens),
                 )
             else:
                 nbytes = int(layout["nbytes"])
@@ -281,6 +201,7 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
                 raise RuntimeContractError(f"Workspace pool {name!r} has an unaligned device base.")
             views[name] = view
         return views
+
 
     def select_bucket(self, runtime_dims) -> str:
         try:
@@ -358,7 +279,7 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
                 with nullcontext() if launch_stream is None else namespace.stream(launch_stream):
                     self._last_stream = launch_stream
                     if not runtime.prepared:
-                        runtime.prepare(*arguments)
+                        runtime._prepare_external(tuple(arguments))
                     if cuda_graph and self._descriptors[bucket_id]["execution_mode"] == "cuda_graph":
                         runtime.run_into(*arguments)
                     else:
@@ -381,187 +302,4 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
         self._borrowed_prefill_workspace = False
         self._prefill_workspace_nbytes = 0
         self._prefill_borrow_plans = {}
-        self._last_stream = self._cuda_stream = None
-
-
-class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
-    """Stage a causal prompt and hand the same state to the decode graph."""
-
-    result_kind = "host_staged_logits_token_state"
-
-    def __init__(self, artifact, manifest, ir_module, abi, buckets):
-        super().__init__(artifact, manifest, ir_module, abi, buckets)
-        if ("decode" not in self._descriptors
-                or len(self.bucket_ids) < 2
-                or self._descriptors["decode"]["ranges"] != {"tokens": [1, 1]}
-                or self._descriptors["decode"]["execution_mode"] != "cuda_graph"):
-            raise RuntimeContractError("Host staging requires a decode point and a contiguous prefill interval.")
-        prefill_ids = sorted(
-            (bucket for bucket in self.bucket_ids if bucket != "decode"),
-            key=lambda bucket: self._descriptors[bucket]["ranges"]["tokens"][0],
-        )
-        expected_start = 2
-        for bucket in prefill_ids:
-            desc = self._descriptors[bucket]
-            lo, hi = desc["ranges"]["tokens"]
-            if (desc["runtime_dim_symbols"] != ["tokens"]
-                    or desc["execution_mode"] != "eager_dynamic"
-                    or lo != expected_start or hi < lo):
-                raise RuntimeContractError("Host staging requires a decode point and a contiguous prefill interval.")
-            expected_start = hi + 1
-        self._prefill_bucket_ids = tuple(prefill_ids)
-        self._decode = self.bucket_runtime("decode")
-        self.max_prefill_tokens = self._descriptors[self._prefill_bucket_ids[-1]]["ranges"]["tokens"][1]
-
-    def create_state(self):
-        return self._decode.create_state()
-
-    def create_outputs(self):
-        return self._decode.create_outputs()
-
-    def reset_state(self, state, *, preserve_graphs=False):
-        with self._lock:
-            tail_borrow = getattr(self._decode, "_tail_borrow", None)
-            if tail_borrow is not None:
-                tail_borrow.finish_workspace_restore()
-            self._decode.reset_state(state, preserve_graphs=preserve_graphs)
-
-    def read_next_token(self, token, state):
-        return self._decode.read_next_token(token, state)
-
-    @contextmanager
-    def _host_submission(self):
-        with self._lock:
-            self._require_loaded()
-            if self._cuda_stream is None:
-                yield
-                return
-            torch = _torch()
-            caller = torch.cuda.current_stream(self.device)
-            if caller.cuda_stream == self._cuda_stream.cuda_stream:
-                yield
-                return
-            if not caller.query():
-                self._cuda_stream.wait_stream(caller)
-            try:
-                with torch.cuda.stream(self._cuda_stream):
-                    yield
-            finally:
-                caller.wait_stream(self._cuda_stream)
-
-    def prepare(self, input_ids, state, *, logits=None, next_token=None):
-        with self._host_submission():
-            self._decode.prepare(input_ids, state, logits=logits, next_token=next_token)
-            self._mark_prepared()
-        return self
-
-    def run_into(self, logits, next_token, input_ids, state, *, stream=None, capture_graph=True, token_value=None):
-        if stream is not None:
-            raise RuntimeContractError("Host staging uses the current PyTorch device stream.")
-        with self._host_submission():
-            tail_borrow = getattr(self._decode, "_tail_borrow", None)
-            if tail_borrow is not None:
-                tail_borrow.poll_workspace_restore(
-                    stream=getattr(self._decode, "_bank_stream", None) or self._cuda_stream,
-                )
-            if not self._decode.prepared:
-                self._decode.prepare(input_ids, state, logits=logits, next_token=next_token)
-            self._decode.run_into(
-                logits, next_token, input_ids, state, capture_graph=capture_graph, token_value=token_value,
-            )
-            self.last_bucket_id = "decode"
-            self._mark_prepared()
-
-    def prefill_into(self, logits, next_token, prompt_tokens, state):
-        torch = _torch()
-        with self._host_submission():
-            tokens = torch.as_tensor(prompt_tokens, device="cpu")
-            if (tokens.ndim != 1 or not tokens.numel()
-                    or tokens.dtype not in (torch.int32, torch.int64)
-                    or tokens.min().item() < 0 or tokens.max().item() >= self._decode._config["vocab_size"]):
-                raise RuntimeContractError("Host prefill requires a nonempty vector of valid token IDs.")
-            if state.length + tokens.numel() > self._decode._capacity:
-                raise RuntimeContractError("Host prefill exceeds artifact cache capacity.")
-            self._decode.ensure_kv_capacity(state, state.length + tokens.numel())
-            chunks = list(tokens.to(dtype=torch.int64).split(self.max_prefill_tokens))
-            peak_chunk = max(chunk.numel() for chunk in chunks)
-            tail_borrow = getattr(self._decode, "_tail_borrow", None) if self._borrowed_prefill_workspace else None
-            staging_slab = None
-            if tail_borrow is not None and peak_chunk >= 2:
-                peak_bucket = self.select_bucket({"tokens": peak_chunk})
-                peak_plan = self._dynamic_prefill_borrow_plan(peak_bucket, peak_chunk)
-                borrowed = tail_borrow.borrow_workspace(peak_plan["total_bytes"])
-                for bucket_id in self._prefill_bucket_ids:
-                    if bucket_id not in self._prefill_borrow_plans:
-                        continue
-                    rt = self.bucket_runtime(bucket_id)
-                    b_cap = int(self._descriptors[bucket_id]["ranges"]["tokens"][1])
-                    b_tokens = min(peak_chunk, b_cap)
-                    b_plan = (
-                        peak_plan
-                        if bucket_id == peak_bucket
-                        else self._dynamic_prefill_borrow_plan(bucket_id, b_tokens)
-                    )
-                    if b_plan["ws_nbytes"] <= borrowed.numel():
-                        rt._pool_values.update(
-                            self._workspace_pool_views(
-                                bucket_id, borrowed.narrow(0, 0, b_plan["ws_nbytes"]), tokens=b_tokens,
-                            )
-                        )
-                    if b_plan["cold_nbytes"] > 0 and b_plan["cold_offset"] + b_plan["cold_nbytes"] <= borrowed.numel():
-                        rt._active_cold_staging = (
-                            borrowed.narrow(0, b_plan["cold_offset"], b_plan["cold_nbytes"]),
-                            b_plan["cold_banks"],
-                            b_plan["cold_slots"],
-                        )
-                staging_slab = borrowed.narrow(0, peak_plan["staging_offset"], peak_plan["staging_nbytes"])
-            context_size = len(state.context)
-            contexts = []
-            cur_ctx = list(state.context)
-            for chunk in chunks:
-                contexts.append(list(cur_ctx))
-                cur_ctx = (cur_ctx + chunk.tolist())[-context_size:] if context_size else []
-            if peak_chunk >= 2:
-                self._decode._ensure_prefill_staging(state, peak_chunk, slots=2, device_slab=staging_slab)
-            from concurrent.futures import ThreadPoolExecutor
-
-            use_prefetch = len(chunks) > 1
-            pool = ThreadPoolExecutor(max_workers=1) if use_prefetch else None
-            try:
-                future = None
-                for idx, (chunk, chunk_ctx) in enumerate(zip(chunks, contexts, strict=True)):
-                    slot = idx & 1
-                    if future is not None:
-                        views, extent, slot = future.result()
-                        future = None
-                    else:
-                        views, extent, slot = self._decode._prefill_rows_host(
-                            chunk, chunk_ctx, state, peak_chunk, slot=slot,
-                        )
-                    ids, rows = self._decode._prefill_rows_commit(views, extent, state, slot=slot)
-                    if use_prefetch and idx + 1 < len(chunks) and chunks[idx + 1].numel() > 1:
-                        future = pool.submit(
-                            self._decode._prefill_rows_host,
-                            chunks[idx + 1], contexts[idx + 1], state, peak_chunk, (idx + 1) & 1,
-                        )
-                    size = chunk.numel()
-                    if size == 1:
-                        self.run_into(logits, next_token, ids, state)
-                        continue
-                    bucket_id = self.select_bucket({"tokens": size})
-                    runtime = self.bucket_runtime(bucket_id)
-                    arguments = self._decode._prefill_arguments(runtime, ids, rows, logits, next_token, state)
-                    self._submit(bucket_id, arguments, cuda_graph=False)
-                    if size % 2:
-                        state.history, state.next_history = state.next_history, state.history
-                    else:
-                        for history, updated in zip(state.history, state.next_history, strict=True):
-                            history.copy_(updated, non_blocking=True)
-                    state.context[:] = (state.context + chunk.tolist())[-context_size:] if context_size else []
-                    state.length += size
-                    state.staged_token = state.staged_token_value = None
-            finally:
-                if pool is not None:
-                    pool.shutdown(wait=True)
-                if tail_borrow is not None:
-                    tail_borrow.release_workspace_async(wait_stream=self._cuda_stream)
+        self._last_stream = self._cuda_stream = self._graph_pool = None

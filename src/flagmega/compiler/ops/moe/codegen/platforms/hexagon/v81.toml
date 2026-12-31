@@ -1,0 +1,9 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# hexagon/v81 implementations and schedule rules for moe operators.
+
+[[implementations]]
+family = "routed_experts"
+variant = "hvx"
+priority = 10
+contract = { routing = "softmax_top_k_renormalized" }

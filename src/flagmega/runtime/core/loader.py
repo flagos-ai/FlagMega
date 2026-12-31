@@ -17,13 +17,14 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from flagmega.artifacts.manifest import resolve_artifact_path
-from flagmega.artifacts.program_sources import program_source_records
-from flagmega.artifacts.reader import VerifiedMultiBucketPackage
-from flagmega.artifacts.reader import _read_artifact as load_artifact
+from flagmega.abi.programs.contracts import program_source_records
+from flagmega.artifacts.package.reader import _read_artifact as load_artifact
 from flagmega.contracts.runtime import load_runtime_host
 from flagmega.errors import ArtifactError
+from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.runtime.core.registry import package_registry as package_registry
+from flagmega.runtime.core.registry import resolve_package_loader
+from flagmega.runtime.programs.extension import validate_extension_adapters
 
 _SOURCE_LINES_LOCK = threading.RLock()
 _SOURCE_LINES_MAP: dict[str, list[str]] = {}
@@ -167,19 +168,20 @@ def _compile_cached_source(source: Path, raw: bytes):
 
 
 def load(path: str | Path, *, device: str | None = None, shared_rdata=None, diagnostic_resources=None,
-         frozen_native=None, expert_bank_pins=None, trust_verified: bool = False):
+         frozen_native=None, expert_bank_pins=None, trust_verified: bool = False, worker_count=None):
     return load_runtime_host().load(
         path, device=device, shared_rdata=shared_rdata, diagnostic_resources=diagnostic_resources,
         frozen_native=frozen_native, expert_bank_pins=expert_bank_pins, trust_verified=trust_verified,
+        worker_count=worker_count,
     )
 
 
 def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata=None,
                        diagnostic_resources=None, frozen_native=None, expert_bank_pins=None,
-                       trust_verified: bool = False):
+                       trust_verified: bool = False, worker_count=None):
     artifact = Path(path).resolve()
     if frozen_native is not None:
-        from flagmega.runtime.backends.triton.frozen_native import FrozenNativeSpecializations
+        from flagmega.runtime.backends.triton.precompiled.frozen_native import FrozenNativeSpecializations
         if type(frozen_native) is not FrozenNativeSpecializations:
             raise ArtifactError("frozen_native requires typed FrozenNativeSpecializations.")
     if diagnostic_resources is not None:
@@ -192,40 +194,27 @@ def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata
         artifact, verify_rdata_payload=False, expert_bank_pins=expert_bank_pins,
         trust_verified=trust_verified,
     )
-    if isinstance(package, VerifiedMultiBucketPackage):
-        if any(value is not None for value in (shared_rdata, diagnostic_resources, frozen_native)):
-            raise ArtifactError("Multi-bucket artifacts own their shared pools and program contracts.")
-        from flagmega.runtime.programs.multi_bucket_runtime import (
-            HostStagedMultiBucketRuntime,
-            MultiBucketCallGraphRuntime,
+    package_loader = resolve_package_loader(package)
+    if package_loader is not None:
+        return package_loader(
+            artifact, manifest, module, package, packages, resolve_hal,
+            create_runtime=_create_runtime, device=device, shared_rdata=shared_rdata,
+            diagnostic_resources=diagnostic_resources, frozen_native=frozen_native,
+            trust_verified=trust_verified,
         )
-
-        shared = {"rdata": manifest["shared_readonly"]}
-        shared.update({key: manifest[key] for key in ("host_staging", "expert_bank") if key in manifest})
-        host_staged = "host_staging" in shared
-
-        from flagmega.runtime.backends.triton.precompiled_cubins import artifact_semantic_hash_of
-
-        root_hash = artifact_semantic_hash_of(manifest)
-        children = tuple(
-            (bucket.spec, _create_runtime(
-                artifact, {**bucket.manifest, **shared}, bucket.module, bucket.package, packages, resolve_hal,
-                multi_bucket=not (host_staged and bucket.spec.id == "decode"),
-                trust_verified=trust_verified,
-                root_semantic_hash=root_hash,
-            ))
-            for bucket in package.buckets
-        )
-        runtime = HostStagedMultiBucketRuntime if host_staged else MultiBucketCallGraphRuntime
-        result = runtime(artifact, manifest, module, package.abi, children)
-        if trust_verified:
-            result._trust_verified = True
-        return result.load(device) if device is not None else result
     result = _create_runtime(
         artifact, manifest, module, package, packages, resolve_hal,
         diagnostic_resources=diagnostic_resources, frozen_native=frozen_native,
         trust_verified=trust_verified,
     )
+    if worker_count is not None:
+        hal = resolve_hal(str(manifest.get("target", "")))
+        if hal is None:
+            raise ArtifactError("Runtime worker_count requires a target HAL supporting worker overrides.")
+        hal.validate_worker_count(manifest, device=device, worker_count=worker_count)
+        if shared_rdata is not None:
+            return result.load(device, shared_rdata=shared_rdata, worker_count=worker_count)
+        return result.load(device, worker_count=worker_count)
     if shared_rdata is not None:
         if device is None:
             raise ArtifactError("Shared readonly loading requires a device and a TIR call graph.")
@@ -247,9 +236,7 @@ def _create_runtime(artifact, manifest, module, package, packages, resolve_hal, 
         # Bind source/config/evidence bytes before source import or device load.
         diagnostic_context = diagnostic_resources.bind(artifact, manifest)
     adapter = packages.resolve(f"multi_bucket.{kind}" if multi_bucket else kind, target)
-    if module is not None and module.metadata.get("expert_bank") is not None and (
-            not adapter.supports_specializations or manifest.get("expert_bank") is None):
-        raise ArtifactError("Expert bank requires a verified Triton artifact and its packed assets.")
+    validate_extension_adapters(module, manifest, adapter)
     if frozen_context is not None and not adapter.supports_specializations:
         raise ArtifactError("Frozen native selection requires the normal TIR call-graph adapter.")
     if diagnostic_context is not None and not adapter.supports_specializations:
@@ -258,6 +245,7 @@ def _create_runtime(artifact, manifest, module, package, packages, resolve_hal, 
     if adapter.configure_host:
         hal = resolve_hal(target)
         hal.prepare_process_environment(target)
+        hal.validate_artifact_storage(manifest, target)
         options = {"hal": hal, "package_descriptor": package}
         if trust_verified:
             options["trust_verified"] = True
@@ -266,7 +254,7 @@ def _create_runtime(artifact, manifest, module, package, packages, resolve_hal, 
     else:
         kernel = None
         if frozen_context is None and diagnostic_context is None:
-            from flagmega.runtime.backends.triton.precompiled_cubins import PrecompiledCubinBundle
+            from flagmega.runtime.backends.triton.precompiled import PrecompiledCubinBundle
 
             kernel = PrecompiledCubinBundle.try_build_direct_proxies(
                 artifact,
@@ -274,12 +262,13 @@ def _create_runtime(artifact, manifest, module, package, packages, resolve_hal, 
                 manifest,
             )
         if kernel is None:
-            source = resolve_artifact_path(artifact, str(codegen.get("source", "")))
             module_name = f"_flagmega_artifact_{manifest['semantic_hash'][:16]}"
             records = program_source_records(codegen)
             if records:
                 generated = _load_program_sources(artifact, codegen, records, module_name)
+                source = artifact
             else:
+                source = resolve_artifact_path(artifact, str(codegen.get("source", "")))
                 generated = _import_source(source, module_name)
             kernel = _resolve_kernel(generated, codegen, source)
     result = adapter.factory(artifact, manifest, module, kernel, **options)
@@ -314,6 +303,15 @@ def _import_source(source, module_name, *, registered_lines=None, use_bytecode_c
             registered_lines.append(filename)
         code = _compile_cached_source(source, raw) if use_bytecode_cache else compile(raw, filename, "exec")
         exec(code, vars(generated))
+    except ModuleNotFoundError as error:
+        missing = str(getattr(error, "name", "") or "")
+        if missing.startswith(("flagmega.compiler.codegen", "flagmega.codegen")):
+            raise ArtifactError(
+                f"Generated kernel source {source} imports retired module {missing!r}; "
+                "refresh or re-emit this artifact from its verified IR checkpoint "
+                "(flagmega.artifacts.refresh_artifact_codegen or `flagmega resume`)."
+            ) from error
+        raise ArtifactError(f"Cannot import generated kernel source {source}: {error}.") from error
     except Exception as error:
         raise ArtifactError(f"Cannot import generated kernel source {source}: {error}.") from error
     return generated

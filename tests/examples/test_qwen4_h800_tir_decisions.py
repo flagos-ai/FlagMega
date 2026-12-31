@@ -21,8 +21,9 @@ def _flagmega(*args: str) -> None:
     )
 
 
+@pytest.mark.full_model
 def test_qwen4_h800_tir_decisions_match_published_ir(tmp_path):
-    published_ir = EXAMPLE / "artifacts" / "ir" / "unused_functions_removed" / "final.py"
+    published_ir = EXAMPLE / "artifacts" / "ir" / "plan-layout" / "final.py"
     if not published_ir.is_file():
         pytest.skip("requires the local H800 decision input checkpoint")
     proposal = tmp_path / "proposal"
@@ -34,13 +35,13 @@ def test_qwen4_h800_tir_decisions_match_published_ir(tmp_path):
         "--input", str(published_ir),
         "--target", "nvidia-sm90",
         "--codegen-backend", "triton",
-        "--stop-after", "propose-tir",
+        "--stop-after", "fuse-regions",
         "--dump-stages", "none",
         "--output", str(proposal),
     )
     _flagmega(
         "verify", str(proposal_ir),
-        "--expect-stage", "selected_tir_variants",
+        "--expect-stage", "fuse-regions",
         "--expect-dialect", "high_level",
     )
     _flagmega(
@@ -52,6 +53,6 @@ def test_qwen4_h800_tir_decisions_match_published_ir(tmp_path):
     )
     _flagmega(
         "verify", str(selected_ir),
-        "--expect-stage", "selected_tir",
+        "--expect-stage", "lower-tir",
         "--expect-dialect", "semantic_tir",
     )

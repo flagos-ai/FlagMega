@@ -31,7 +31,7 @@ from safetensors.torch import load_file, save_file
 from flagmega import ir
 from flagmega.ir.formats.quantized import native_linear
 from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
-from flagmega.runtime.states.gdn import create_gdn_state
+from flagmega.runtime.states import create_gdn_state
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
 
 TARGET = "ascend-910"
@@ -210,7 +210,7 @@ def compile_artifact(workload, directory, *, verify_all_stages=False, selections
     verify_boundary(cli, source, "imported", "high_level", directory / "verify-input.log")
     command = "compile"
     if selections:
-        from flagmega.selection import SelectionPlan, emit_plan, load_plan
+        from flagmega.compiler.core.selection import SelectionPlan, emit_plan, load_plan
 
         proposed, lowered = directory / "proposed", directory / "lowered.py"
         proposal_log = directory / "propose.log"

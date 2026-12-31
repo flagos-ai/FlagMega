@@ -1,6 +1,6 @@
-# Copyright 2025- FlagOS Contributors
+# Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Explicit generated-package adapter registry."""
+"""Explicit generated-package adapter and artifact-package loader registries."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from pathlib import Path
 from flagmega.errors import ArtifactError
 
 RuntimeFactory = Callable[[Path, dict[str, object], object, object], object]
+PackageLoader = Callable[..., object]
 
 
 @dataclass(frozen=True)
@@ -84,12 +85,43 @@ class RuntimePackageRegistry:
         return tuple(sorted(self._specs.values(), key=lambda value: (value.target, value.kind)))
 
 
+_PACKAGE_LOADERS: dict[type, PackageLoader] = {}
+_BUILTIN_LOADERS_REGISTERED = False
+
+
+def register_package_loader(package_type: type, loader: PackageLoader) -> None:
+    _PACKAGE_LOADERS[package_type] = loader
+
+
+def _ensure_builtin_package_loaders() -> None:
+    global _BUILTIN_LOADERS_REGISTERED
+    if _BUILTIN_LOADERS_REGISTERED:
+        return
+    _BUILTIN_LOADERS_REGISTERED = True
+    from flagmega.runtime.host_staged.loader import register_host_staged_loaders
+    from flagmega.runtime.programs.multi_bucket_loader import register_multi_bucket_loader
+
+    register_multi_bucket_loader()
+    register_host_staged_loaders()
+
+
+def resolve_package_loader(package: object) -> PackageLoader | None:
+    _ensure_builtin_package_loaders()
+    for package_type, loader in _PACKAGE_LOADERS.items():
+        if isinstance(package, package_type):
+            return loader
+    return None
+
+
 package_registry = RuntimePackageRegistry()
 
 
 __all__ = [
+    "PackageLoader",
     "RuntimeFactory",
     "RuntimePackageRegistry",
     "RuntimePackageSpec",
     "package_registry",
+    "register_package_loader",
+    "resolve_package_loader",
 ]

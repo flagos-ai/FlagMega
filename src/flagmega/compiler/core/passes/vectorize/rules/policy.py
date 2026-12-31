@@ -1,0 +1,52 @@
+# Copyright 2025- FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""FTT AutoVectorize rule registration and orchestration.
+
+The rule set is backend-level policy parameterized by target vector width; it
+is intentionally independent of a GPU vendor or architecture generation.
+"""
+
+from __future__ import annotations
+
+from flagmega.compiler.core.passes.vectorize.rules.binary import VectorizeBinary
+from flagmega.compiler.core.passes.vectorize.rules.unary import VectorizeUnary
+from flagmega.compiler.core.rewrite.engine.vectorize import VectorizeRuleRegistry
+
+
+class FttVectorizationPolicy:
+
+    def __init__(
+        self,
+        *,
+        lane_bytes: int,
+        max_axes: int = 2,
+    ) -> None:
+        if lane_bytes <= 0:
+            raise ValueError("FTT vector lane width must be positive.")
+        if max_axes <= 0:
+            raise ValueError("FTT vector max_axes must be positive.")
+        self.lane_bytes = lane_bytes
+        self.max_axes = max_axes
+
+    @property
+    def identity(self) -> str:
+        """Readable rule-set identity, deliberately independent of a machine."""
+
+        return ("ftt-auto-vectorize/v3"
+                f"(lane_bytes={self.lane_bytes},max_axes={self.max_axes})")
+
+    def register_rules(self, registry: VectorizeRuleRegistry) -> None:
+        registry.add(VectorizeBinary(
+            lane_bytes=self.lane_bytes,
+            max_axes=self.max_axes,
+        ))
+        registry.add(VectorizeUnary(
+            lane_bytes=self.lane_bytes,
+            max_axes=self.max_axes,
+        ))
+
+    def register_propagation_rules(self, registry: VectorizeRuleRegistry) -> None:
+        return None
+
+
+__all__ = ["FttVectorizationPolicy"]

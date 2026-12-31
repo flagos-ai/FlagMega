@@ -14,7 +14,7 @@ from flagmega.ir.schemas.states.paged_attention import (
     is_ragged_paged_type,
     paged_attention_state_config_from_type,
 )
-from flagmega.runtime.entries.tensor_abi import _fixed_shape, _single_tensor_output
+from flagmega.runtime.core.tensor_abi import _fixed_shape, _single_tensor_output
 
 
 def _gdn_state_config_from_entry(ir_module) -> GatedDeltaNetStateConfig:

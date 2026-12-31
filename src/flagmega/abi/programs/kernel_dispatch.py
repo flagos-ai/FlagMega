@@ -57,7 +57,7 @@ def selected_kernel_node(module: IRModule, value: str | Node) -> Node:
     if dispatch.microkernel is None:
         raise CodegenError(
             f"Semantic TIR node {node.id!r} has no selected microkernel; resume at "
-            "propose-microkernels/select-microkernels before code generation.",
+            "schedule-kernels before code generation.",
             stage=module.stage,
             node_id=node.id,
         )

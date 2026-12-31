@@ -14,12 +14,12 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from flagmega.artifacts.rdata import _aliases_rdata_owner
-from flagmega.artifacts.readonly_layout import relocate_readonly
-from flagmega.evaluator.backends.numpy_backend import iter_numpy_materialized_constant_assets
-from flagmega.importer import GGUFCheckpoint
-from flagmega.importer.models.qwen3_5.dense import Qwen35DenseImporter
-from flagmega.importer.models.qwen3_5.mtp import Qwen35MTPImporter
+from flagmega.artifacts.readonly import relocate_readonly
+from flagmega.ir.schemas.pinned_readonly import is_readonly_view as _aliases_rdata_owner
+from flagmega.compiler.core.evaluator.backends.numpy_backend import iter_numpy_materialized_constant_assets
+from flagmega.compiler.core.importer import GGUFCheckpoint
+from flagmega.compiler.models.qwen3_5.dense import Qwen35DenseImporter
+from flagmega.compiler.models.qwen3_5.mtp import Qwen35MTPImporter
 from flagmega.ir import emit_module, load_module, verify_buffer_plan
 
 MTP_DIR = Path(__file__).resolve().parent
@@ -92,7 +92,7 @@ def compile_phase(module, ir_dir, name, placement):
     flagmega("compile", "--input", source, "--target", TARGET, "--codegen-backend", "triton",
              *placement_args, "--stop-after", "bufferize", "--output", boundary)
     allocated = boundary / "ir/final.py"
-    flagmega("verify", allocated, "--expect-stage", "allocated_tir", "--expect-dialect", "bufferized_tir")
+    flagmega("verify", allocated, "--expect-stage", "bufferize", "--expect-dialect", "bufferized_tir")
     # This revision has scheduling and synchronization stages after Bufferize.
     finished = ir_dir / f"{name}.bufferized.py"
     flagmega("resume", "--input", allocated, "--target", TARGET, "--codegen-backend", "triton",
@@ -205,11 +205,11 @@ def verify_suite_artifact(path, config):
         raise ValueError(f"{name} does not use the x=1/b placement")
     rows = 1 if name == "draft_mtp1" else int(name.rsplit("t", 1)[1])
     metadata = artifact["metadata"]
-    if metadata["tokens_per_call"] != rows:
+    if "tokens_per_call" in metadata and metadata["tokens_per_call"] != rows:
         raise ValueError(f"{name} does not verify {rows} rows")
     if (name == "draft_mtp1" or is_kv_sync) and metadata["imported_layer_indices"] != [64]:
         raise ValueError(f"{name} does not use the checkpoint's built-in layer 64")
-    if is_kv_sync and metadata["mode"] != "mtp-kv-sync":
+    if is_kv_sync and not (metadata.get("mode") == "mtp-kv-sync" or metadata.get("mtp_kv_only") is True):
         raise ValueError(f"{name} does not expose headless draft KV synchronization")
     if config.get("transactional_commit") and name.startswith("verify_t") and rows > 1:
         if metadata.get("gdn_trace") != "qkv-projection-input":

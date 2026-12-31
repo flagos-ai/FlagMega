@@ -6,7 +6,7 @@
   <a href="https://github.com/flagos-ai/FlagMega/actions/workflows/flagmega-ci.yml"><img src="https://github.com/flagos-ai/FlagMega/actions/workflows/flagmega-ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/flagos-ai/FlagMega/actions/workflows/docs.yml"><img src="https://github.com/flagos-ai/FlagMega/actions/workflows/docs.yml/badge.svg?branch=main" alt="Docs"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a>
-  <a href="docs/start/installation.md"><img src="https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-3776AB" alt="Python 3.10–3.12"></a>
+  <a href="docs/start/installation.md"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB" alt="Python 3.10+"></a>
   <a href="docs/design/03-targets-and-codegen.md"><img src="https://img.shields.io/badge/backends-NVIDIA%20%7C%20AMD%20%7C%20Iluvatar-76B900" alt="Backends"></a>
   <a href="docs/community/qq.md"><img src="https://img.shields.io/badge/QQ%20group-1085142103-12B7F5" alt="QQ group 1085142103"></a>
 </p>
@@ -36,7 +36,7 @@ compiler's decisions; you can open the decision, change it, and continue from wh
 | | |
 | --- | --- |
 | **Editable at every stage** | Python IR is an executable serialization format, not a debug dump. Emit a stage, edit it, verify it, resume. `flagmega stage`, `resume`, `replay`, `diff`, `select`. |
-| **One IR, two codegen backends** | The same buffer plan and call ABI produce Triton Python (default) or C++ against FTT, a small C++20 header library for static-shape vector and tensor ops (see [the third-party license](src/flagmega/codegen/cpp/ftt/THIRD-PARTY-LICENSE)). Backend choice is recorded in the artifact. |
+| **One IR, two codegen backends** | The same buffer plan and call ABI produce Triton Python (default) or C++ against FTT, a small freestanding C++17/C++20 header library for static-shape vector and tensor ops (see [the third-party license](src/ftt/THIRD-PARTY-LICENSE)). Backend choice is recorded in the artifact. |
 | **Numerical contracts are explicit** | Import profiles name their source runtime (`nncase`, vLLM levels). Rounding boundaries are preserved through fusion and lowering; relaxed transforms are labeled as relaxed. |
 | **Agent-ready by construction** | Every command has a stable JSON envelope (`flagmega.cli/v1`) and typed exit codes. `AGENTS.md`, `llms.txt`, and the `flagmega-developer` skill give an agent a short contract; `flagmega opt` enforces the optimization workflow in code. |
 | **Proof, not adjectives** | Examples ship measured numbers, matched baselines, and artifacts you can inspect. Where the result is a tie, it is reported as a tie. |
@@ -184,12 +184,13 @@ that only shows wins is not a benchmark page.
 | [03 · Qwen3.8 27B IQ4_XS (AMD)](examples/03-qwen3.8-27b/amd-rdna-iq4/README.md) | Qwen3.8 27B | AMD R9700 / W7900 (RDNA4/RDNA3) | A 64-layer IQ4 megakernel on RDNA, 1.12-1.15x llama.cpp HIP |
 
 All examples are runnable; each README states its checkpoint, environment, commands, and
-what is measured. [`examples/README.md`](examples/README.md) is the index.
+what is measured. [`examples/README.md`](examples/README.md) indexes all 15 runnable examples.
 
 ## Supported today
 
-**Models** — importers resolve by `config.json` (`architectures` / `model_type`). Format
-support is `safetensors` (directory) or `GGUF`, installed as extras.
+**Models** — 12 registered importers resolve by `config.json` (`architectures` / `model_type`)
+or GGUF metadata (full config-key matrix in [Import](docs/guides/import.md)). Format support is
+`safetensors` (directory or component) or `GGUF`, installed as extras.
 
 | Family | Importer | Entry |
 | --- | --- | --- |
@@ -197,13 +198,23 @@ support is `safetensors` (directory) or `GGUF`, installed as extras.
 | Qwen3 | `qwen3` | `main` |
 | Qwen3.5 dense | `qwen3.5` | `main`, optional `mtp_draft` for NextN GGUF |
 | Qwen3.5 / Qwen3.8 MoE | `qwen3.5_moe` | `main` |
+| Qwen4 dense | `qwen4` | `main` (native GGUF) |
+| Qwen4 MoE | `qwen4_moe` | `main` |
+| GLM5 MoE | `glm5_moe` | `main` |
+| MiniCPM5 MoE | `minicpm5_moe` | `main` (in-place GGUF) |
+| DFlash | `dflash` | `main` (draft / import plan) |
+| Qwen3-VL text conditioning | `qwen3_vl` | `main` |
 | Qwen Image 2.1 transformer | `qwen_image_21_dit` | `encode_condition`, `denoise_step` |
+| Qwen Image 2.1 RGBA VAE | `qwen_image_21_vae` | `main` |
 
 Text decoders use bounded Ragged token, sequence, and logits dimensions. Select `--bucket decode`
 for a single-token artifact, or compile the enabled interval buckets into one executable.
 
-**Targets** — `nvidia-sm90`, `nvidia-sm89`, `nvidia-sm120`, `amd-gfx1100`,
-`amd-gfx1201`, `iluvatar-bi-v150`, `ascend-910`, `espressif-esp32p4`. See [Targets](docs/design/03-targets-and-codegen.md).
+**Targets (15 built-in)** — `nvidia-sm89`, `nvidia-sm90`, `nvidia-sm120`, `amd-gfx1100`,
+`amd-gfx1151`, `amd-gfx1201`, `ascend-910`, `iluvatar-bi-v150`, `iluvatar-mr100`,
+`enflame-gcu400`, `hexagon-v73`, `hexagon-v81`, `cpu-aarch64`, `spacemit-k3`,
+`espressif-esp32p4`. See the [Feature matrix](docs/features/index.md) and
+[Targets](docs/design/03-targets-and-codegen.md).
 
 **Backends** — Triton Language Extensions (TLE) kernels by default; an ahead-of-time C++
 backend through FTT. Both consume the same buffer plan and call ABI.
@@ -223,7 +234,7 @@ Start with the path that matches what you are doing:
 | Review a design change | [Design Review Hub](docs/design/index.md) → [Code Atlas](https://flagos-ai.github.io/FlagMega/atlas/) → [Review Radar](https://flagos-ai.github.io/FlagMega/atlas/radar/) | ~10 min to get oriented |
 | Change decisions | [Edit and resume](docs/guides/edit-and-resume.md) → [Artifacts](docs/guides/artifacts.md) | ~20 min |
 | Drive it with an agent | [Agent guide](docs/agents/README.md) → [Prompts](docs/agents/prompts.md) → [Skill](docs/agents/skill.md) | ~15 min |
-| Look up a command | [CLI reference](docs/reference/cli.md) → [Stages](docs/reference/stages.md) | — |
+| Look up features & commands | [Feature matrix](docs/features/index.md) → [CLI reference](docs/reference/cli.md) → [Stages](docs/reference/stages.md) | — |
 
 The [model and artifact catalog](https://flagos-ai.github.io/FlagMega/models/) lists runnable
 configurations and published downloads. The [vendor guide](docs/vendors/index.md) covers
@@ -233,8 +244,9 @@ backend integration. See [`llms.txt`](llms.txt) for the machine-readable index.
 
 | Directory | Contents |
 | --- | --- |
-| [`src/flagmega/`](src/flagmega/) | Python package and CLI: importers, IR, passes, targets, codegen, artifacts, runtime, serving |
-| [`tests/`](tests/) | Compiler, codegen, runtime, numerical, and CLI tests, organized by subsystem |
+| [`src/flagmega/`](src/flagmega/) | Python package and CLI: importers, IR, passes, targets, codegen, artifacts, runtime, serving (with colocated `<module>/tests/`) |
+| [`src/ftt/`](src/ftt/) | Standalone freestanding C++20 header library (FTT) and its CMake test suite under [`src/ftt/tests/`](src/ftt/tests/) |
+| [`tests/`](tests/) | Cross-layer integration, feature matrix, architecture, example, and generalization test suites |
 | [`examples/`](examples/) | Runnable model tutorials with measured results and figure provenance |
 | [`skills/flagmega-developer/`](skills/flagmega-developer/) | The optimization skill: orchestrator contract, references, and expert/job prompts for `flagmega opt` |
 | [`docs/`](docs/) | The documentation set this README routes into |

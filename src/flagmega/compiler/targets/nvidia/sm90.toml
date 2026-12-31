@@ -1,0 +1,64 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "nvidia-sm90"
+vendor = "nvidia"
+arch = "sm90"
+execution_model = "simt"
+default_backend = "triton"
+supported_backends = ["triton", "cpp"]
+reference_device = "H800 SXM"
+sources = ["src/flagmega/targets/core/topology.py", "https://forgather.readthedocs.io/en/latest/trainers/training-performance-metrics/"]
+features = ["pdl", "tma", "dp4a", "bf16_mma", "fp8_mma", "cuda_graph"]
+quant_encodings = ["q8_0", "block_fp8"]
+interconnect_gbps = 200
+
+[compute]
+name = "sm"
+count = 132
+vector_width_bits = 32
+warp_or_lane_width = 32
+max_threads_per_block = 1024
+max_resident_threads = 2048
+registers_per_unit = 65536
+max_blocks_per_unit = 32
+
+[compute.mma_shapes]
+bf16 = [[16, 8, 16]]
+
+[compute.peak_tflops]
+bf16 = 989
+fp16 = 989
+
+[[memory]]
+name = "hbm"
+capacity_bytes = 85899345920
+bandwidth_gbps = 3352.32
+alignment_bytes = 128
+
+[[memory]]
+name = "smem"
+capacity_bytes = 232448
+alignment_bytes = 16
+supports_async_dma = true
+
+[calibration]
+launch_overhead_us = 1.6
+dependent_launch_overhead_us = 0.8
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.5
+max_region_ops = 6
+max_live_intermediates = 6
+max_sram_fraction = 0.75
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "nvidia-sm90/v1"
+inherit_portable = true
+include_ordinary_decode = true
+use_cost_model = true
+bounded_accurate_trig = true
+grids = [
+  { kind = "split_n_gemv", dtypes = ["float32"], transpose_b_values = [true], tiles = [1, 2, 4], block_ks = [256, 512, 1024, 2048], warps = [1, 2, 4, 8], evicts = [false, true], when = { flag = "hopper_decode" } },
+]

@@ -1,0 +1,31 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+         dense_element_base < {{ call.local_n_capacity }}LL;
+         dense_element_base += {{ block_threads // coop_width }}LL) {
+        const ftt::dim_t dense_coop_id = ftt_thread % {{ coop_width }}LL;
+        const ftt::dim_t dense_local_n_offsets =
+            dense_element_base + ftt_thread / {{ coop_width }}LL;
+        const ftt::dim_t dense_k_half = dense_coop_id % {{ halves }}LL;
+        const ftt::dim_t dense_k_slice = dense_coop_id / {{ halves }}LL;
+        const ftt::dim_t dense_k_in_lane = dense_k_half * {{ chunk }}LL;
+        const ftt::dim_t dense_global_n = {{ call.global_n | cppexpr }};
+        (void)dense_global_n;
+        if (!({{ call.result_active | cppexpr }})) {
+            continue;
+        }
+        float dense_accumulator = ftt::kernels::stream_projection<{{ streams }}, float, true>(
+            {{ kgroups // kslice }}LL, [&](ftt::dim_t group, float &sum) {
+                const ftt::dim_t dense_local_k_offsets =
+                    (group * {{ kslice }}LL + dense_k_slice) * {{ lane }}LL + dense_k_in_lane;
+                [[maybe_unused]] const ftt::dim_t dense_global_k = {{ call.global_k | cppexpr }};
+{% if not call.k_predicate_redundant %}
+                if (!({{ call.source_active | cppexpr }})) return;
+{% endif %}
+                sum += ftt::dot_run(
+                    ftt::{{ run_load }}<{{ chunk }}>(&ftt_weight[{{ call.weight_offset | cppexpr }}]),
+                    ftt::{{ run_load }}<{{ chunk }}>(&ftt_source[{{ call.source_offset | cppexpr }}]), 0.0f);
+            });
+        dense_accumulator =
+            ftt::arch::lane_group_reduce_sum<{{ coop_width }}>(
+                dense_accumulator);
+        if (dense_coop_id != 0) {
+            continue;

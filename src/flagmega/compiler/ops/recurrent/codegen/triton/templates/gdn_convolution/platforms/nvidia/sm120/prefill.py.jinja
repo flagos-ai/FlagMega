@@ -1,0 +1,127 @@
+# flagmega-kernel: gdn_convolution/sm120_prefill platform=nvidia architecture=sm120
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% if render_calls | selectattr("verify_conv_trace", "defined") | list %}
+from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.verify_state import _verify_conv
+{% endif %}
+{% if render_calls | selectattr("family", "equalto", "gated_delta_net") | selectattr("variant", "equalto", "sm120_chunked_wy") | list %}
+from flagmega.compiler.ops.recurrent.codegen.triton.kernels.platforms.nvidia.sm120.gdn_chunked_wy import (
+    dispatch_sm120_chunked_wy_phase as _sm120_chunked_wy_phase,
+)
+{% endif %}
+{% if render_calls | selectattr("family", "equalto", "gated_delta_net") | selectattr("variant", "equalto", "sm120_verify_scan") | list %}
+from flagmega.compiler.ops.recurrent.codegen.triton.kernels.platforms.nvidia.sm120.gdn_chunked_wy import (
+    sm120_verify_scan_head as _sm120_verify_scan_head,
+)
+{% endif %}
+{% for call in render_calls if call.family == "gated_delta_net" and call.variant == "sm120_chunked_wy" %}
+{% set wy_phase_map = {"prepare": 0, "update": 1, "norm": 2} %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _sm120_chunked_wy_phase({{ call.qkv }}, {{ call.z }}, {{ call.b_weight }}, {{ call.a_weight }}, {{ call.a_log }}, {{ call.dt_bias }}, {{ call.norm_weight }}, {{ call.state }}, {{ call.state_out }}, {{ call.output }}, {{ call.wy }}, {{ call.wy_qk }}, {{ call.wy_core }}, {{ call.tokens }}, {{ call.heads }}, {{ call.key_heads }}, {{ call.qkv_stride }}, {{ call.qkv_dtype }}, {{ call.gate_dtype }}, {{ call.output_dtype }}, {{ call.tiled }}, {{ call.add_epsilon }}, {{ call.round_qk }}, {{ call.round_beta }}, {{ call.round_core }}, {{ call.sigmoid_gate }}, {{ call.epsilon }}, {{ call.qk_epsilon }}, {{ wy_phase_map[call.native_phase] }})
+{% endfor %}
+{% for call in render_calls if call.family == "gated_delta_net" and call.variant == "sm120_verify_scan" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _sm120_verify_scan_head({{ call.qkv }}, {{ call.z }}, {{ call.b_weight }}, {{ call.a_weight }}, {{ call.a_log }}, {{ call.dt_bias }}, {{ call.norm_weight }}, {{ call.state }}, {{ call.trace_k }}, {{ call.trace_delta }}, {{ call.trace_decay }}, {{ call.output }}, {{ call.tokens }}, {{ call.heads }}, {{ call.key_heads }}, {{ call.qkv_stride }}, {{ call.qkv_dtype }}, {{ call.gate_dtype }}, {{ call.output_dtype }}, {{ call.tiled }}, {{ call.add_epsilon }}, {{ call.round_qk }}, {{ call.round_beta }}, {{ call.round_core }}, {{ call.sigmoid_gate }}, {{ call.epsilon }}, {{ call.qk_epsilon }})
+{% endfor %}
+{% for call in render_calls if call.family == "gdn_convolution" and call.variant == "sm120_prefill" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% if call.verify_conv_trace is defined %}
+    _verify_conv({{ call.state }}, {{ call.qkv }}, {{ call.weight }}, {{ call.result }},
+                 {{ call.verify_conv_trace }}, 0, (0, {{ call.source_strides[0] }}),
+                 (0, {{ call.result_strides[0] }}), 8, {{ call.history_stride }},
+                 {{ call.current_first }}, {{ call.round_products }}, {{ call.round_before_activation }}, {{ call.tokens }}, {{ call.trace_tokens }})
+{% else %}
+{% set rows = call.conv_parallel_rows | default(16) %}
+{% set read_history_tail %}
+    # All initial-history reads for this channel tile precede its replacement.
+    tail = tl.arange(0, 4)
+    tail_position = {{ call.tokens }} - 3 + tail
+    tail_source = {{ call.qkv }} + tail_position[:, None] * {{ call.source_strides[0] }} + channel[None, :] * {{ call.source_strides[1] }}
+    ending = tl.load(tail_source, (tail_position[:, None] >= 0) & (tail[:, None] < 3), 0).to(tl.float32)
+    initial_tail = tl.load(history[None, :] + (tail_position[:, None] + 3) * {{ call.history_stride }},
+                      (tail_position[:, None] < 0) & (tail[:, None] < 3), 0).to(tl.float32)
+{% endset %}
+{% set write_history_tail %}
+    tl.debug_barrier()
+    tl.store(history[None, :] + tail[:, None] * {{ call.history_stride }},
+             tl.where(tail_position[:, None] < 0, initial_tail, ending), tail[:, None] < 3)
+{% endset %}
+{% if call.conv_parallel_rows is defined %}
+    channel_tile = tl.program_id(0) % {{ call.channel_tiles }}
+    time_tile = tl.program_id(0) // {{ call.channel_tiles }}
+{% else %}
+    channel_tile = tl.program_id(0)
+{% endif %}
+    channel = channel_tile * {{ call.tile }} + tl.arange(0, {{ call.tile }})
+    history = {{ call.state }} + (channel // 8) * 24 + channel % 8
+    weight = {{ call.weight }} + channel * {{ call.weight_strides[0] }}
+    w_current = tl.load(weight + 3 * {{ call.weight_strides[-1] }}).to(tl.float32)
+{% if call.conv_parallel_rows is defined %}
+    if time_tile * {{ rows }} < {{ call.tokens }}:
+        token = time_tile * {{ rows }} + tl.arange(0, {{ rows }})
+{% elif call.conv_inplace | default(false) %}
+{{ read_history_tail }}
+    # Keep raw taps available by traversing each channel tile from the end.
+    for step in range(tl.cdiv({{ call.tokens }}, {{ rows }})):
+        start = (tl.cdiv({{ call.tokens }}, {{ rows }}) - 1 - step) * {{ rows }}
+        token = start + tl.arange(0, {{ rows }})
+{% else %}
+    for start in range(0, {{ call.tokens }}, 16):
+        token = start + tl.arange(0, 16)
+{% endif %}
+        source = {{ call.qkv }} + channel[None, :] * {{ call.source_strides[1] }}
+        current = tl.load(source + token[:, None] * {{ call.source_strides[0] }},
+                          token[:, None] < {{ call.tokens }}, 0).to(tl.float32)
+        accumulator = tl.full(({{ rows }}, {{ call.tile }}), 0.0, tl.float32)
+{% if call.current_first %}
+        accumulator = current * w_current[None, :]
+{% if call.round_products %}
+        accumulator = accumulator.to(tl.bfloat16).to(tl.float32)
+{% endif %}
+{% endif %}
+        for step in tl.static_range(3):
+            previous = token - (3 - step)
+            raw = tl.load(source + previous[:, None] * {{ call.source_strides[0] }},
+                          (previous[:, None] >= 0) & (previous[:, None] < {{ call.tokens }}), 0).to(tl.float32)
+            initial = tl.load(history[None, :] + (previous[:, None] + 3) * {{ call.history_stride }},
+                              previous[:, None] < 0, 0).to(tl.float32)
+            raw = tl.where(previous[:, None] < 0, initial, raw)
+            coefficient = tl.load(weight + step * {{ call.weight_strides[-1] }}).to(tl.float32)
+{% if call.round_products %}
+            accumulator += (raw * coefficient[None, :]).to(tl.bfloat16).to(tl.float32)
+{% else %}
+            accumulator = tl.fma(raw, coefficient[None, :], accumulator)
+{% endif %}
+{% if not call.current_first %}
+{% if call.round_products %}
+        accumulator += (current * w_current[None, :]).to(tl.bfloat16).to(tl.float32)
+{% else %}
+        accumulator = tl.fma(current, w_current[None, :], accumulator)
+{% endif %}
+{% endif %}
+{% if call.round_before_activation %}
+        accumulator = accumulator.to(tl.bfloat16).to(tl.float32)
+{% endif %}
+        destination = {{ call.result }} + token[:, None] * {{ call.result_strides[0] }} + channel[None, :] * {{ call.result_strides[1] }}
+{% if call.conv_inplace | default(false) %}
+        tl.debug_barrier()
+{% endif %}
+        tl.store(destination, _flagmega_silu(accumulator), token[:, None] < {{ call.tokens }})
+
+{% if call.conv_parallel_rows is defined %}
+    # Earlier taps can only read the initial state in the first time tile.
+    if time_tile == 0:
+{{ read_history_tail | indent(4, true) }}
+{{ write_history_tail | indent(4, true) }}
+{% else %}
+{% if not call.conv_inplace | default(false) %}
+{{ read_history_tail }}
+{% endif %}
+{{ write_history_tail }}
+{% endif %}
+{% endif %}
+
+{% endfor %}

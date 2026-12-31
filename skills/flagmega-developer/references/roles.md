@@ -45,7 +45,9 @@ or `flagmega opt validate --kind result --file result.json`. Specify
 `--work-dir` when the job is outside the owning run directory.
 
 Experts and executors start source investigation with `flagmega query kernel NAME
---artifact DIR --json` and `flagmega query artifact DIR --kernel NAME --section source`.
+--artifact DIR --json`, `flagmega query schedule --target TARGET --json`,
+`flagmega query fusion --target TARGET --json`, and
+`flagmega query artifact DIR --kernel NAME --section source`.
 Use `--section ir` for matching checkpoint calls. Inspect resources and
 instruction widths with `flagmega analyze cubin --artifact DIR --cache-dir DIR
 --disassemble`. Save JSON with `--output`, then compare before and after using
@@ -83,8 +85,11 @@ target. Output: the smallest change that can close the gap, the theoretical
 bound on this device (bytes and FLOPs per launch), the measurement the kernel
 loop will record (metric, unit, direction, boundary), and the numerical check
 that must pass first. A bound is a hypothesis, not a result. It may select or
-author the kernel's reviewed launch geometry (`launch.<node>`) without changing
-data ownership; mesh and SBP remain graph-level decisions.
+author the kernel's reviewed launch geometry (`launch.<node>`) or propose a
+declarative `[[schedule_rules]]` entry in `targets/<vendor>/<arch>.toml`
+(exported with `flagmega opt tuning export` and verified with
+`flagmega opt tuning validate`) without changing data ownership; mesh and SBP
+remain graph-level decisions.
 
 ## Executors — `assets/prompts/executor.md`
 

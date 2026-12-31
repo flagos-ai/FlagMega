@@ -15,12 +15,7 @@ from dataclasses import dataclass
 
 from flagmega.ir import IRModule, Node, logical_type
 
-_DIRECT_PROJECTION_OPS = frozenset({
-    "math.matmul",
-    "math.packed_dense_matmul",
-    "math.block_scaled_matmul",
-    "math.packed_block_scaled_matmul",
-    "ftt.packed_matmul"})
+_DIRECT_PROJECTION_OPS = frozenset({'math.matmul'})
 _TUPLE_PROJECTION_OPS = frozenset({
 })
 _PROJECTION_OPS = _DIRECT_PROJECTION_OPS | _TUPLE_PROJECTION_OPS
@@ -33,16 +28,7 @@ _TRANSPARENT_ADAPTERS = frozenset({
 def _is_rms_consumer(node: Node, input_id: str) -> bool:
     if node.attrs.get("compute_profile", "default") != "default":
         return False
-    return (
-        node.op == "nn.rms_norm"
-        and node.inputs
-        and node.inputs[0] == input_id
-    ) or (
-        node.op == "nn.norm_apply"
-        and len(node.inputs) == 4
-        and node.inputs[0] == input_id
-        and not bool(node.attrs["use_mean"])
-    )
+    return node.op == "nn.rms_norm" and bool(node.inputs) and node.inputs[0] == input_id
 
 
 def _is_add(node: Node) -> bool:

@@ -12,6 +12,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 
 @op_definition("nn.elu", namespace="nn", functional_name="elu", display_name="NN.Elu")
 class Elu(SameTypePointwiseOp):
+    distribution_strategy = "type_inference"
     const_evaluable = True
     value = input_parameter(is_tensor())
 

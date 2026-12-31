@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from flagmega.abi.native.program_abi import identity
 from flagmega.abi.package.package_descriptor import ExecutionPackageDescriptor
 from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.package.provider import attestation_fields
 from flagmega.errors import ArtifactError
 
 SECTION_NAME = "abi.programs"
@@ -15,7 +16,8 @@ DIGEST_FIELD = "launch_contract_sha256"
 _FIELDS = (
     "kind", "kernel_program_schema", "kernels", "program_execution", "cpp_programs",
     "cpp_codegen_config", "cpp_counter_epoch_plan", "program_profile", "q8_schedule",
-    "native_runner", "runtime_binding", "signature_arguments", "dynamic_argument_indices",
+    "native_runner",
+    "sequence_launch_plan", "runtime_binding", "signature_arguments", "dynamic_argument_indices",
     "num_warps", "block_threads", "grid", "function_offset_tables",
     "device_context_abi", "distributed_device_dptr", "counter_slots", "counter_slot_argument",
     "host_tensor_descriptor_specs", "device_window_storage", "persistent_window_resources",
@@ -31,7 +33,7 @@ class VerifiedExecutionPackage:
 
 def launch_facts(codegen, semantic_hash):
     return {"schema": SECTION_KIND, "semantic_hash": semantic_hash,
-            **{key: plain_package_value(codegen[key]) for key in _FIELDS if key in codegen}}
+            **{key: plain_package_value(codegen[key]) for key in (*_FIELDS, *attestation_fields()) if key in codegen}}
 
 
 def launch_identity(codegen, semantic_hash):

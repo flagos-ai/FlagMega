@@ -1,0 +1,176 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "spacemit-k3"
+vendor = "spacemit"
+arch = "k3"
+execution_model = "simd"
+default_backend = "cpp"
+supported_backends = ["cpp"]
+reference_device = "Key Stone K3 A100 cluster"
+sources = ["https://github.com/spacemit-com/docs-chip/blob/main/en/key_stone/k3/k3_docs/root_overview.md", "https://www.aipaipai.wiki/spacemit/K3/user-manual/09_memory_storage"]
+features = ["rvv", "matrix_int8"]
+quant_encodings = ["q4_0", "q8_0", "int4_gs32"]
+
+[compute]
+name = "rvv_core"
+count = 8
+vector_width_bits = 1024
+warp_or_lane_width = 32
+max_threads_per_block = 1
+max_blocks_per_unit = 1
+max_warps_per_block = 1
+# Published aggregate AI throughput has no stated precision.
+peak_tops = 60.0
+# No per-dtype throughput figure is available from the cited sources.
+
+[[memory]]
+name = "ddr"
+capacity_bytes = 34359738368
+bandwidth_gbps = 51.2
+alignment_bytes = 128
+
+[[memory]]
+name = "sram"
+capacity_bytes = 524288
+alignment_bytes = 16
+supports_async_dma = false
+
+[calibration]
+launch_overhead_us = 1.0
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.2
+max_region_ops = 4
+max_live_intermediates = 3
+max_sram_fraction = 0.60
+
+[catalog]
+name = "spacemit-k3-native-abi/v1"
+inherit_portable = false
+
+[[implementations]]
+id = "tir.math.add.buffer_plan"
+family = "buffer_plan"
+variant = "add"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.div.buffer_plan"
+family = "buffer_plan"
+variant = "div"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.matmul.buffer_plan"
+family = "buffer_plan"
+variant = "matmul"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.mul.buffer_plan"
+family = "buffer_plan"
+variant = "mul"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.reduce_sum.buffer_plan"
+family = "buffer_plan"
+variant = "reduce_sum"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.sigmoid.buffer_plan"
+family = "buffer_plan"
+variant = "sigmoid"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.silu.buffer_plan"
+family = "buffer_plan"
+variant = "silu"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.sub.buffer_plan"
+family = "buffer_plan"
+variant = "sub"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.vectorized_binary.buffer_plan"
+family = "buffer_plan"
+variant = "vectorized_binary"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.math.vectorized_unary.buffer_plan"
+family = "buffer_plan"
+variant = "vectorized_unary"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.nn.embedding.buffer_plan"
+family = "buffer_plan"
+variant = "embedding"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.nn.gdn_convolution.buffer_plan"
+family = "buffer_plan"
+variant = "gdn_convolution"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.nn.greedy_sample.buffer_plan"
+family = "buffer_plan"
+variant = "greedy_sample"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.nn.rms_norm.buffer_plan"
+family = "buffer_plan"
+variant = "rms_norm"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.nn.rotary_embedding.buffer_plan"
+family = "buffer_plan"
+variant = "rotary_embedding"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.nn.update_paged_attention_kv_cache.buffer_plan"
+family = "buffer_plan"
+variant = "update_paged_attention_kv_cache"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.tensors.broadcast_to.buffer_plan"
+family = "buffer_plan"
+variant = "broadcast_to"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.tensors.cast.buffer_plan"
+family = "buffer_plan"
+variant = "cast"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.tensors.concat.buffer_plan"
+family = "buffer_plan"
+variant = "concat"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.tensors.reshape.buffer_plan"
+family = "buffer_plan"
+variant = "reshape"
+facts = { buffer_plan_only = true }
+
+[[implementations]]
+id = "tir.tensors.slice.buffer_plan"
+family = "buffer_plan"
+variant = "slice"
+facts = { buffer_plan_only = true }

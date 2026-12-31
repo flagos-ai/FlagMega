@@ -41,6 +41,7 @@ class ForLoop(OpDefinition):
     functional_signature = functional_signature.replace(parameters=tuple(functional_signature.parameters.values())[1:])
 
     supports_broadcast_lifting = False
+    cross_device_domain = True
     lower = input_parameter(is_ir_type(), parameter_kind="attribute")
     upper = input_parameter(is_ir_type(), parameter_kind="attribute")
     step = input_parameter(is_ir_type(), parameter_kind="attribute")

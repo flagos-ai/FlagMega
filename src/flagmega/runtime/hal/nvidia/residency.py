@@ -15,7 +15,6 @@ from flagmega.abi.formats.iq4_xs_q8_1.launch_recipes import (
 from flagmega.abi.memory.residency_contracts import (
     MULTIROW_ABI,
     OCCUPANCY_PTX_OPTIONS,
-    SM120_MAX_SHARED_MEMORY_BYTES,
     V2,
     V2_MIN_CTAS_PER_SM,
     V2_STATIC_SHARED_BYTES,
@@ -25,6 +24,8 @@ from flagmega.abi.memory.residency_contracts import (
 from flagmega.errors import ArtifactError
 from flagmega.ir.schemas.decode_geometry import entry_token_dimension
 from flagmega.ir.types.dim_expr import DimConst
+
+SM120_MAX_SHARED_MEMORY_BYTES = 101376
 
 
 def four_row_calls(ir_module):
@@ -153,11 +154,13 @@ def apply_program_compile_options(module, spec, target, options):
                 or (declared.get('num_warps') != 4 and not occupancy_staging) or declared.get('num_ctas') != 1):
                 raise ArtifactError('Invalid consumer barrier ABI declaration.')
             allowed.add('consumer_barrier_abi')
-        stages_only = (
-            isinstance(declared, Mapping) and set(declared) == {"num_stages"}
-            and type(declared["num_stages"]) is int and declared["num_stages"] >= 1
+        simple_options = (
+            isinstance(declared, Mapping) and bool(declared)
+            and declared.keys() <= {"num_stages", "enable_fp_fusion"}
+            and type(declared.get("num_stages", 1)) is int and declared.get("num_stages", 1) >= 1
+            and type(declared.get("enable_fp_fusion", True)) is bool
         )
-        if not isinstance(declared, Mapping) or (set(declared) != allowed and not stages_only):
+        if not isinstance(declared, Mapping) or (set(declared) != allowed and not simple_options):
             raise ArtifactError('Invalid checked program compile options.')
         for key, value in declared.items():
             overrides_ptx = (

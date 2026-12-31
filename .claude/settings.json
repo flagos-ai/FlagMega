@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v python3 >/dev/null 2>&1 || exit 0; f=\"$CLAUDE_PROJECT_DIR/src/flagmega/optimize/hook.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\" context",
+            "command": "command -v python3 >/dev/null 2>&1 || exit 0; f=\"$CLAUDE_PROJECT_DIR/src/flagmega/optimize/harness/hook.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\" context",
             "timeout": 30
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v python3 >/dev/null 2>&1 || exit 0; f=\"$CLAUDE_PROJECT_DIR/src/flagmega/optimize/hook.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\" context",
+            "command": "command -v python3 >/dev/null 2>&1 || exit 0; f=\"$CLAUDE_PROJECT_DIR/src/flagmega/optimize/harness/hook.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\" context",
             "timeout": 30
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v python3 >/dev/null 2>&1 || exit 0; f=\"$CLAUDE_PROJECT_DIR/src/flagmega/optimize/hook.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\" guard",
+            "command": "command -v python3 >/dev/null 2>&1 || exit 0; f=\"$CLAUDE_PROJECT_DIR/src/flagmega/optimize/harness/hook.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\" guard",
             "timeout": 10
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v python3 >/dev/null 2>&1 || exit 0; f=\"$CLAUDE_PROJECT_DIR/src/flagmega/optimize/hook.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\" stop",
+            "command": "command -v python3 >/dev/null 2>&1 || exit 0; f=\"$CLAUDE_PROJECT_DIR/src/flagmega/optimize/harness/hook.py\"; [ -f \"$f\" ] || exit 0; exec python3 \"$f\" stop",
             "timeout": 10
           }
         ]

@@ -45,14 +45,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install -e '.[test]'
       - run: ruff check src/flagmega
       - run: python -m flagmega lint --json
+        env:
+          FLAGMEGA_DEBT_BASE_REF: ${{ github.event.pull_request.base.sha }}
       - run: python scripts/generate_op_stubs.py --check
+      - run: python scripts/generate_quant_specs.py --check
       - run: python scripts/check_docs_links.py
+      - name: Build and run freestanding FTT C++ tests
+        run: |
+          cmake -S src/ftt -B /tmp/ftt-tests -DFTT_SANITIZE=ON
+          cmake --build /tmp/ftt-tests -j
+          ctest --test-dir /tmp/ftt-tests --output-on-failure
 
   nvidia:
     name: nvidia (cpu)
@@ -64,5 +74,6 @@ jobs:
       cpu-only: true
       # Match the hosted runner so CPU-heavy tests do not starve the hook subprocess.
       cpu-workers: 4
+      cpu-marker-expr: 'not gpu and not multi_gpu and not full_model'
       python-version: '3.12'
       flagtree-ref: ${{ inputs.flagtree-ref }}

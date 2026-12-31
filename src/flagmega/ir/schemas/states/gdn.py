@@ -10,10 +10,12 @@ from enum import Enum
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import RefType, TensorType, tensor_type
 from flagmega.ir.schemas.states.ragged import batch_axis, field_shape, slot_metadata
+from flagmega.ir.schemas.states.speculative_verify import GDN_TRACE_LAYOUT, split_verify_trace
 from flagmega.ir.types import DType, VectorType
 from flagmega.ir.types.dim_expr import Dimension
 
-GDN_STATE_REF_KIND = "qwen3_5_gated_delta_net_state"
+GDN_STATE_REF_KIND = "gated_delta_net_state"
+GDN_UPDATES_REF = "gated_delta_net_updates"
 
 
 class GatedDeltaNetStateKind(str, Enum):
@@ -28,6 +30,9 @@ class GatedDeltaNetStateDimKind(str, Enum):
     NUM_VALUE_HEADS = "num_value_heads"
     KEY_HEAD_DIM = "key_head_dim"
     VALUE_HEAD_DIM = "value_head_dim"
+
+
+GDN_ACTIVATION_DTYPES = frozenset({DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32})
 
 
 @dataclass(frozen=True)
@@ -87,8 +92,9 @@ class GatedDeltaNetStateConfig:
             raise IRSchemaError("GDN convolution kernel size must be at least two.")
         if self.num_value_heads % self.num_key_heads:
             raise IRSchemaError("GDN value heads must be divisible by key heads.")
-        if self.activation_dtype not in (DType.BFLOAT16, DType.FLOAT32):
-            raise IRSchemaError("GDN state requires BF16 or F32 activations.")
+        object.__setattr__(self, "activation_dtype", DType(self.activation_dtype))
+        if self.activation_dtype not in GDN_ACTIVATION_DTYPES:
+            raise IRSchemaError("GDN convolution state requires BF16, FP16 or FP32 activations.")
         self._validate_layout(
             GatedDeltaNetStateKind.CONVOLUTION,
             self.convolution_layout,
@@ -176,6 +182,12 @@ class GatedDeltaNetStateConfig:
             if self.is_ragged else (),
         )
 
+    def updates_type(self, capacity: int) -> RefType:
+        """The updates a verify step leaves for the next one."""
+        record = self.key_head_dim + self.value_head_dim + 4
+        return RefType(GDN_UPDATES_REF, (
+            ("recurrent", tensor_type("float32", (self.num_layers, capacity, self.num_value_heads, record))),))
+
     def _parts(self, kind: GatedDeltaNetStateKind):
         if kind == GatedDeltaNetStateKind.CONVOLUTION:
             return self.convolution_layout, self.convolution_vectorized_axes, self.convolution_lanes
@@ -239,6 +251,7 @@ def gdn_state_config_from_type(value_type, *, hidden_size: int | None = None) ->
     if convolution.rank != 3 + ragged or recurrent.rank != 4 + ragged:
         raise IRSchemaError("GDN state pools have incompatible ranks.")
     layers = convolution.shape[0].fixed_value
+    value_type, _ = split_verify_trace(value_type, GDN_TRACE_LAYOUT, sliced=layers == 1)
     conv_channels, history = (axis.fixed_value for axis in convolution.shape[-2:])
     heads, value_dim, key_dim = (axis.fixed_value for axis in recurrent.shape[-3:])
     channels = conv_channels * _product(convolution.dtype.lanes)

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Offline SM120 audit and cold-L2 RTX 5060 Ti timing for the fused DiT blocks."""
 
 import argparse
@@ -17,9 +19,9 @@ import tempfile
 
 import triton
 
-from flagmega.codegen.triton.renderers.tensor.static_tensor import fused_tensor_fields
-from flagmega.codegen.triton.families.static_tensor import plan_task_geometry
-from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+from flagmega.compiler.core.codegen.triton.renderers.tensor.static_tensor import fused_tensor_fields
+from flagmega.compiler.core.codegen.triton.families.static_tensor import plan_task_geometry
+from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.ir import TupleType, tensor_type
 
 from offline_probe import compile_case, passes, require_sm120, verify_loaded_kernel

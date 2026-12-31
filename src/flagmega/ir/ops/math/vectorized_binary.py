@@ -20,13 +20,13 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.pointwise import SameTypePointwiseOp
-from flagmega.ir.ops.tensors.pack import Pack, axis_lane_products, normalize_axes
 from flagmega.ir.ops.tensors.pad import Pad
+from flagmega.ir.ops.tensors.repack import Repack
 from flagmega.ir.ops.tensors.slice_to_shape import SliceToShape
-from flagmega.ir.ops.tensors.unpack import Unpack
 from flagmega.ir.types import VectorType
 from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.type_pattern import is_tensor
+from flagmega.ir.types.vector_storage import Pack, Unpack, axis_lane_products, normalize_axes
 
 
 @op_definition(
@@ -44,6 +44,7 @@ class VectorizedBinary(SameTypePointwiseOp):
     Optional result unpacking writes those arithmetic lanes to an explicit
     public representation; its shape can mask only the minimum lane tail.
     """
+    vectorizable_semantic = True
     const_evaluable = True
     lhs = input_parameter(is_tensor())
     rhs = input_parameter(is_tensor())
@@ -64,7 +65,7 @@ class VectorizedBinary(SameTypePointwiseOp):
             if packing is not None:
                 if not isinstance(packing, Mapping):
                     raise IRSchemaError(f"VectorizedBinary {name} must be a lane/axis mapping.")
-                result[name] = Pack.normalize_attrs({k: v for k, v in packing.items() if k != 'padding'})
+                result[name] = Repack.normalize_attrs({k: v for k, v in packing.items() if k != 'padding'})
                 if 'padding' in packing:
                     if not isinstance(packing['padding'], Mapping):
                         raise IRSchemaError('Operand padding must declare pad_end and pad_value.')
@@ -73,7 +74,7 @@ class VectorizedBinary(SameTypePointwiseOp):
         if output is not None:
             if not isinstance(output, Mapping):
                 raise IRSchemaError('VectorizedBinary result_unpack must declare lanes and axes.')
-            result['result_unpack'] = Pack.normalize_attrs({k: v for k, v in output.items() if k != 'shape'})
+            result['result_unpack'] = Repack.normalize_attrs({k: v for k, v in output.items() if k != 'shape'})
             if 'shape' in output:
                 result['result_unpack'].update(SliceToShape.normalize_attrs({'shape': output['shape']}))
         return result
@@ -246,7 +247,7 @@ class VectorizedBinary(SameTypePointwiseOp):
         written = tensor_nbytes(local(return_type))
         if elements is None or any(size is None for size in (*reads, written)):
             return None
-        return OpCostFactors(cpu_cycles=elements,
+        return OpCostFactors(host_cycles=elements,
                              block_local_memory_load_bytes=sum(reads),
                              block_local_memory_store_bytes=written)
 

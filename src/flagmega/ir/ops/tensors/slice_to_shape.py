@@ -28,6 +28,7 @@ from flagmega.ir.types.type_pattern import is_tensor
     display_name="Tensors.SliceToShape",
 )
 class SliceToShape(OpDefinition):
+    distribution_strategy = "type_inference"
     const_evaluable = True
     numpy_materializable = True
     value = input_parameter(is_tensor())

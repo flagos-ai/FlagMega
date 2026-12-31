@@ -1,0 +1,4 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Portable Triton catalog header; op implementations live in compiler/ops/<category>/codegen/catalog.toml.
+name = "nvidia-sm90/v46"

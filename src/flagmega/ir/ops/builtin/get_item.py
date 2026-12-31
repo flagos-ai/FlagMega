@@ -32,6 +32,7 @@ class GetItem(OpDefinition):
     # scalar field of an otherwise distributed tuple into a broadcast
     # DistributedType, corrupting checkpoint rebuilds at distributed stages.
     supports_broadcast_lifting = False
+    cross_device_domain = True
     value = input_parameter(is_tuple())
     index = attribute_parameter(positional=True)
 

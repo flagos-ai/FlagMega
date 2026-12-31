@@ -64,16 +64,20 @@ jobs:
           required = (
               "flagmega/__main__.py",
               "flagmega/ir/functional.pyi",
-              "flagmega/pattern_match/functional.pyi",
-              "flagmega/serving/server.py",
+              "flagmega/compiler/core/rewrite/pattern_match/functional.pyi",
+              "flagmega/serving/transport/server.py",
           )
           missing = [entry for entry in required if entry not in names]
           if missing:
               raise SystemExit(f"wheel is missing required files: {missing}")
           if not any(name.endswith(".jinja") for name in names):
               raise SystemExit("wheel is missing Jinja templates")
-          if not any(name.startswith("flagmega/codegen/cpp/ftt/include/") and name.endswith(".h") for name in names):
+          if not any(name.startswith("flagmega/_ftt/include/") and name.endswith(".h") for name in names):
               raise SystemExit("wheel is missing C++/FTT headers")
+          if any(name.startswith("flagmega/_ftt/tests/") or name.startswith("ftt/") for name in names):
+              raise SystemExit("wheel must not package FTT tests or top-level ftt package")
+          if "flagmega/abi/native/include/flagmega/runtime.h" not in names:
+              raise SystemExit("wheel is missing FlagMega native ABI headers")
           checksum_file = wheel.parent / "SHA256SUMS.txt"
           checksum_file.write_text(f"{digest}  {wheel.name}\n", encoding="utf-8")
           print(f"wheel: {wheel.name} ({wheel.stat().st_size} bytes)")

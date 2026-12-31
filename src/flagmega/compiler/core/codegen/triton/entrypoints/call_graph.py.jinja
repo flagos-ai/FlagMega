@@ -1,0 +1,233 @@
+{% set render_calls = render_calls | default(()) %}
+{% set no_shared = render_calls | selectattr('no_shared_staging','defined') | selectattr('no_shared_staging') | list %}
+{% set bounded_prefetch = render_calls | selectattr('bounded_prefetch','defined') | selectattr('bounded_prefetch') | list %}
+{% set padding_prefetch = render_calls | selectattr('padding_prefetch','defined') | selectattr('padding_prefetch') | list %}
+{% set payload_observe = render_calls | selectattr("payload_observe", "defined") | selectattr("payload_observe") | list %}
+{% set single_epoch = render_calls | selectattr("single_epoch", "defined") | selectattr("single_epoch") | list %}
+{% set cp_aligned = render_calls | selectattr("cp_aligned_carrier", "defined") | selectattr("cp_aligned_carrier") | list %}
+{% set cp_phase = render_calls | selectattr("cp_phase_alignment", "defined") | selectattr("cp_phase_alignment") | list %}
+{% set named_transport = render_calls | selectattr("transport_kind", "defined") | selectattr("transport_kind", "in", ("vector_named","cp_named","global_named","global_idle")) | list %}
+{% if pipeline_schedule | default(none) %}
+{% set channel_names = pipeline_schedule.stages[0].channels | map(attribute='name') | list if pipeline_schedule.stages else [] %}
+{% set producer_partitions = pipeline_schedule.producer_partitions | default(channel_names if pipeline_schedule.producer_warps > 1 and pipeline_schedule.producer_warps == channel_names | length else [none]) %}
+{% endif %}
+{% if cp_phase %}
+{% set phase_geometry = phase_alignment(cp_phase[0].transport_row_bytes | default(32)) if phase_alignment is defined else {'phase_step_bytes': 32, 'phase_count': 4, 'arena_phase_pad_bytes': 96} %}
+{% set phase_step_bytes = cp_phase[0].phase_step_bytes | default(phase_geometry.phase_step_bytes) %}
+{% set phase_count = cp_phase[0].phase_count | default(phase_geometry.phase_count) %}
+{% set arena_phase_pad_bytes = cp_phase[0].arena_phase_pad_bytes | default(phase_geometry.arena_phase_pad_bytes) %}
+{% endif %}
+{% set prefetch_slots = prefetch_slots | default({'next_row': 0, 'issued_row': 1, 'available_rows': 2, 'released_row': 3, 'observed_row': 5, 'completed_rows': 6, 'workspace_address': 8, 'cross_layer': 10, 'lookahead_rows': 11, 'stream_row': 12, 'stream_epoch': 13}) %}
+{# The entrypoint owns only call/event scheduling and shared pipeline resource
+   construction.  Selected TIR templates own every algorithm wrapper. #}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% if launch_helpers_template | default(none) %}
+{% import launch_helpers_template as launch_helpers %}
+{{ launch_helpers.prefetch_helpers(render_calls) -}}
+{% endif %}
+{% from "entrypoints/_call_graph_events.py.jinja" import stage_barrier, runtime_device_context, scoped_barrier, pipeline_role_events with context %}
+{% for definition in device_functions | default(()) %}
+@triton.jit(noinline={{ definition.function != (entry_inline_function | default(none)) }})
+def {{ definition.symbol }}__consumer(
+    {{ (definition.schedule.consumer_endpoints + (definition.typed_signature_arguments | default(definition.signature_arguments))) | join(",\n    ") }}
+):
+{{ entry.mesh_coordinates() }}
+{{ pipeline_role_events(definition.schedule.consumer_events) }}
+
+{% if definition.schedule.producer_events %}
+{% for bank in (definition.schedule.producer_partitions | default([none])) %}
+@triton.jit(noinline={{ definition.function != (entry_inline_function | default(none)) }})
+def {{ definition.symbol }}__producer{% if bank is not none %}_{{ bank }}{% endif %}(
+    {{ (definition.schedule.producer_endpoints + (definition.typed_signature_arguments | default(definition.signature_arguments))) | join(",\n    ") }}
+):
+{{ entry.mesh_coordinates() }}
+{{ pipeline_role_events(definition.schedule.producer_events, bank) }}
+
+{% endfor %}
+{% endif %}
+{% if definition.schedule.auxiliary_events %}
+@triton.jit(noinline={{ definition.function != (entry_inline_function | default(none)) }})
+def {{ definition.symbol }}__auxiliary_consumer(
+    {{ (definition.schedule.auxiliary_endpoints + (definition.typed_signature_arguments | default(definition.signature_arguments))) | join(",\n    ") }}
+):
+{{ entry.mesh_coordinates() }}
+{{ pipeline_role_events(definition.schedule.auxiliary_events) }}
+
+{% endif %}
+{% endfor %}
+{% if pipeline_schedule | default(none) %}
+@triton.jit
+def {{ symbol }}__consumer(
+    {{ (pipeline_schedule.consumer_endpoints + (typed_signature_arguments | default(signature_arguments)) + (['_prefetch_progress'] if bounded_prefetch else [])) | join(",\n    ") }}
+):
+{{ runtime_device_context() }}
+{{ entry.mesh_coordinates() }}
+{% if triton_trace is defined and triton_trace.schema == 'flagmega.triton-census/v1' %}
+    tle.gpu.census_mapping(0, 0)
+{% endif %}
+{{ pipeline_role_events(pipeline_schedule.consumer_events) }}
+{% if triton_trace is defined and triton_trace.schema == 'flagmega.triton-census/v1' %}
+    tle.gpu.census_mapping(0, 1)
+{% endif %}
+
+{% for bank in producer_partitions %}
+@triton.jit
+def {{ symbol }}__producer{% if bank is not none %}_{{ bank }}{% endif %}(
+    {{ (pipeline_schedule.producer_endpoints + (typed_signature_arguments | default(signature_arguments)) + (['_prefetch_progress'] if bounded_prefetch else [])) | join(",\n    ") }}
+):
+{{ runtime_device_context() }}
+{{ entry.mesh_coordinates() }}
+{% if triton_trace is defined and triton_trace.schema == 'flagmega.triton-census/v1' %}
+    tle.gpu.census_mapping(1, 0)
+{% endif %}
+{{ pipeline_role_events(pipeline_schedule.producer_events, bank) }}
+{% if triton_trace is defined and triton_trace.schema == 'flagmega.triton-census/v1' %}
+    tle.gpu.census_mapping(1, 1)
+{% endif %}
+
+{% endfor %}
+{% if padding_prefetch %}
+{% for nw in (2,1) %}
+@triton.jit
+def {{ symbol }}__producer_prefetch{{ nw }}(
+    {{ (pipeline_schedule.producer_endpoints + (typed_signature_arguments | default(signature_arguments)) + (['_prefetch_progress'] if bounded_prefetch else [])) | join(', ') }}
+):
+{{ entry.mesh_coordinates() }}
+{{ pipeline_role_events(pipeline_schedule.producer_events, 'prefetch' ~ nw) }}
+{% endfor %}
+{% endif %}
+{% if pipeline_schedule.auxiliary_events %}
+@triton.jit
+def {{ symbol }}__auxiliary_consumer(
+    {{ (pipeline_schedule.auxiliary_endpoints + (typed_signature_arguments | default(signature_arguments))) | join(",\n    ") }}
+):
+{{ runtime_device_context() }}
+{{ entry.mesh_coordinates() }}
+{{ pipeline_role_events(pipeline_schedule.auxiliary_events) }}
+
+{% endif %}
+{% if scalar_arguments | default(()) %}
+@triton.jit(do_not_specialize={{ scalar_arguments }})
+{% else %}
+@triton.jit
+{% endif %}
+def {{ symbol }}(
+    {{ signature }}
+):
+{{ runtime_device_context() }}
+{% if payload_observe %}
+    tle.gpu.trace_configure(capacity={{ 4096 if render_calls[0].rows_per_transaction == 8 else 2048 }}, typed_ctas=(0, {{ render_calls[0].grid[0] // 3 }}, {{ 2 * render_calls[0].grid[0] // 3 }}, {{ render_calls[0].grid[0] - 1 }}))
+{% endif %}
+{% if triton_trace is defined and triton_trace.schema == 'flagmega.triton-census/v1' %}
+    tle.gpu.census_configure(occurrences={{ triton_trace.native_contract.occurrences }}, ctas={{ triton_trace.native_contract.ctas }})
+{% elif triton_trace is defined and triton_trace.schema == 'flagmega.triton-trace/v1' %}
+    tle.gpu.trace_configure(capacity={{ triton_trace.native_contract.capacity }}, typed_ctas={{ triton_trace.native_contract.typed_ctas }})
+{% endif %}
+{% for argument in scoped_entry_arguments | default(()) %}
+    {{ argument.name }} = _flagmega_block_scope_base({{ argument.name }}.to(tl.pointer_type(tl.uint8)), {{ argument.stride }}).to(tl.pointer_type({{ argument.dtype }}))
+{% endfor %}
+{% include "entrypoints/_call_graph_shared_arena.py.jinja" %}
+{% if bounded_prefetch %}
+    _prefetch_progress = tle.gpu.alloc(({{ 32 if no_shared or render_calls | selectattr("cross_layers","defined") | list else 8 }},),tl.int32,layout=None,nv_mma_shared_layout=False,alignment_bytes=4)
+    tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.next_row }},tl.int32),)),0)
+{% endif %}
+{% if no_shared %}
+    tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.cross_layer }},tl.int32),)),0)
+{% else %}
+{% if bounded_prefetch %}
+    tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.issued_row }},tl.int32),)),-1)
+    tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.available_rows }},tl.int32),)),0)
+    tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.released_row }},tl.int32),)),-1)
+    tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.observed_row }},tl.int32),)),-1)
+    tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.completed_rows }},tl.int32),)),0)
+{% endif %}
+{% if no_shared or render_calls | selectattr('cross_layers','defined') | list %}
+    tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.workspace_address }},tl.int32),)).to(tl.pointer_type(tl.uint64,3)),{{ pool_arguments.workspace }}.to(tl.uint64))
+    tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.cross_layer }},tl.int32),)),0)
+{% if render_calls[0].cross_lookahead_rows | default(0) %}
+    tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.lookahead_rows }},tl.int32),)),0)
+{% endif %}
+{% endif %}
+{% if no_shared %}
+    tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.stream_row }},tl.int32),)),0)
+    tl.store(tle.gpu.local_ptr(_prefetch_progress,(tl.full((),{{ prefetch_slots.stream_epoch }},tl.int32),)),0)
+{% endif %}
+{% endif %}
+    tle.gpu.warp_specialize(
+        [
+            (
+                {{ symbol }}__consumer,
+                (
+                    {{ (pipeline_schedule.consumer_endpoints + signature_arguments + (['_prefetch_progress'] if bounded_prefetch else [])) | join(",\n                    ") }},
+                ),
+            ),
+{% if pipeline_schedule.auxiliary_events %}
+            (
+                {{ symbol }}__auxiliary_consumer,
+                (
+                    {{ (pipeline_schedule.auxiliary_endpoints + signature_arguments) | join(",\n                    ") }},
+                ),
+            ),
+{% endif %}
+{% for bank in producer_partitions %}
+            (
+                {{ symbol }}__producer{% if bank is not none %}_{{ bank }}{% endif %},
+                (
+                    {{ (pipeline_schedule.producer_endpoints + signature_arguments + (['_prefetch_progress'] if bounded_prefetch else [])) | join(",\n                    ") }},
+                ),
+            ),
+{% endfor %}
+{% if padding_prefetch %}
+{% for nw in (2,1) %}
+            ({{ symbol }}__producer_prefetch{{ nw }}, ({{ (pipeline_schedule.producer_endpoints + signature_arguments + (['_prefetch_progress'] if bounded_prefetch else [])) | join(', ') }},)),
+{% endfor %}
+{% endif %}
+        ],
+        [{% if pipeline_schedule.auxiliary_events %}{{ pipeline_schedule.auxiliary_consumer_warps }}, {% endif %}{% for partition in producer_partitions %}{{ pipeline_schedule.producer_warps // (producer_partitions | length) }}{% if not loop.last %}, {% endif %}{% endfor %}{% if padding_prefetch %}, 2, 1{% endif %}],
+        [{% if pipeline_schedule.auxiliary_events %}{{ pipeline_schedule.auxiliary_consumer_registers }}, {% endif %}{% for partition in producer_partitions %}{{ pipeline_schedule.producer_registers }}{% if not loop.last %}, {% endif %}{% endfor %}{% if padding_prefetch %}, {{ render_calls[0].cross_prefetch_registers | default(24) }}, {{ render_calls[0].cross_prefetch_registers | default(24) }}{% endif %}],
+    )
+{% else %}
+{% if unspecialized_pointer_arguments | default(()) %}
+@triton.jit(do_not_specialize={{ scalar_arguments }}, do_not_specialize_on_alignment={{ unspecialized_pointer_arguments }})
+{% else %}
+{% if scalar_arguments | default(()) %}
+@triton.jit(do_not_specialize={{ scalar_arguments }})
+{% else %}
+@triton.jit
+{% endif %}
+{% endif %}
+def {{ symbol }}(
+    {{ signature }}
+):
+{{ runtime_device_context() }}
+{% for argument in scoped_entry_arguments | default(()) %}
+    {{ argument.name }} = _flagmega_block_scope_base({{ argument.name }}.to(tl.pointer_type(tl.uint8)), {{ argument.stride }}).to(tl.pointer_type({{ argument.dtype }}))
+{% endfor %}
+{% set wrap_pdl = launch_pdl | default(false) and not (handles_pdl | default(false)) %}
+{% if wrap_pdl %}
+{{ launch_helpers.wait() }}
+{% endif %}
+{{ entry.mesh_coordinates() }}
+{{ pipeline_role_events(entry_events) }}
+{% if wrap_pdl %}
+{{ launch_helpers.launch_dependents() }}
+{% endif %}
+{% endif %}
+{% if render_calls | length == 1 and render_calls[0].cold_stage_phase is defined and not scoped_entry_arguments | default(()) %}
+{% set call = render_calls[0] %}
+{% set phase = call.cold_stage_phase %}
+{% for mode in ((1,) if phase == 1 else (1, 2)) %}
+@triton.jit(do_not_specialize={{ scalar_arguments }})
+def {{ symbol }}_stage_{{ mode }}({{ signature }}, _fm_stage_map{% if phase in (4, 6) %}, _fm_stage_weights, _fm_slot_bytes: tl.constexpr{% endif %}):
+    {{ call.symbol }}_stage_{{ mode }}({{ entry_events[0].arguments }}, _fm_stage_map{% if phase in (4, 6) %}, _fm_stage_weights, _fm_slot_bytes{% endif %})
+{% endfor %}
+{% if call.resident_gate_grid is defined %}
+{{ symbol }}_stage_1.flagmega_stage_grid = {{ call.resident_gate_grid }}
+{% endif %}
+{% set layer = call.grouped_entry_layer | tojson if call.grouped_layer_operand else call.grouped_layer %}
+{{ symbol }}.flagmega_cold_stage = ({{ phase }}, {{ layer }}, {{ call.grouped_experts }},
+    {{ symbol }}_stage_1, {% if phase == 1 %}None{% else %}{{ symbol }}_stage_2{% endif %})
+{% if call.packed_activation_stage | default(false) %}
+{{ symbol }}_stage_2.flagmega_packed_activation = True
+{% endif %}
+{% endif %}

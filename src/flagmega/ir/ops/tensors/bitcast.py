@@ -35,6 +35,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 )
 class Bitcast(OpDefinition):
     """Reinterpret bytes as ``dtype`` without numeric conversion."""
+    distribution_strategy = "type_inference"
     @classmethod
     def normalize_pattern_attr(cls, name, value):
         if name == "dtype":

@@ -1,14 +1,27 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""The staged optimization workflow behind ``flagmega opt``.
-
-The package is deliberately independent of the compiler import path: only
-``flagmega opt`` loads it, so an ordinary compile never pays for the
-workflow state machine.
-"""
+"""Stateful, evidence-gated optimization workflow behind ``flagmega opt``."""
 
 from __future__ import annotations
 
-OPTIMIZE_SCHEMA = "flagmega.optimize/v1"
+from flagmega.optimize.core.errors import (
+    ArtifactCheckError,
+    DecisionRequired,
+    FigureError,
+    JobError,
+    OptimizeError,
+    ResourceError,
+    StateError,
+    TaskError,
+)
 
-__all__ = ["OPTIMIZE_SCHEMA"]
+__all__ = [
+    "ArtifactCheckError",
+    "DecisionRequired",
+    "FigureError",
+    "JobError",
+    "OptimizeError",
+    "ResourceError",
+    "StateError",
+    "TaskError",
+]

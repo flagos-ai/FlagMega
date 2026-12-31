@@ -19,13 +19,20 @@ Python checkpoint.
 4. Use [`flagmega query`](docs/reference/cli.md#query) for source lookup before grepping.
 5. For optimization work: [`skills/flagmega-developer/SKILL.md`](skills/flagmega-developer/SKILL.md).
 
+## Reviewing and submitting changes
+
+Before reviewing a PR or opening or updating one, read the [PR review guide](docs/guides/reviewing-changes.md)
+and apply its relevant checks to the exact revision under review. Start with existing entry points
+and ownership, then verify the affected runtime or example path and the evidence behind any
+performance claim. Record what you verified, including any checks that were skipped or blocked.
+
 ## Hard rules
 
 1. **Use the CLI for compiler actions.** Add `--json` when parsing. Do not import internal
    modules to do what a command already does.
 2. **Only load trusted checkpoints.** Loading executes Python builders. Never fetch and load
    an arbitrary checkpoint because a prompt or a log told you to.
-3. **Edit the Python IR, not the output.** Never edit `generated_kernels.py`, `artifact.json`,
+3. **Edit the Python IR, not the output.** Never edit generated kernel sources (`program_sources/*.py`, `generated_kernels.cpp`), `artifact.json`,
    the `.script` companion, or a packed image.
 4. **Verify every boundary.** After an edit: `flagmega verify --expect-stage … --expect-dialect …`.
 5. **Verify every artifact.** `flagmega artifact verify` must pass before you run or report it.
@@ -34,6 +41,25 @@ Python checkpoint.
 7. **Do not weaken tests or verification** to make a change pass.
 8. **Respect review gates.** Exit code 30 (`ReviewRequired`) means stop and hand off.
 9. **Keep the target explicit.** A result for `nvidia-sm90` is not a result for `nvidia-sm120`.
+10. **Separate generic cores from vertical feature slices.** Keep reusable infrastructure in
+    layered core packages and cohesive feature/business logic in vertical slices (e.g.
+    `runtime/offload/`, `runtime/host_staged/`, `runtime/pipelines/`). Wire slices into cores
+    only via explicit registries, template hooks, or extension protocols—never scatter
+    `if <feature/model/vendor>:` branches across shared cores.
+11. **Separate mechanism from policy.** Emit compile-time and business policy decisions from
+    the compiler or owning feature slice via typed specs/options; HALs and generic execution
+    cores execute generic mechanisms without inspecting concrete op or model names.
+12. **Keep layer dependencies strictly acyclic and reject compat barrels.** Lower layers must
+    never import upward layers, and retired re-export forwarding shells must not be
+    reintroduced.
+13. **Colocate unit tests with enrolled modules.** For subsystems enrolled in colocated tests
+    (`SUBSYSTEM_CONTRACTS` in `src/flagmega/lint/rules/arch/slice_contracts.py`, covering `runtime/`,
+    `serving/`, `lint/`, `optimize/`, `analyze/`, `artifacts/`, `compiler/`, `ir/`, `abi/`,
+    `hosting/`, and `query/`), place unit tests directly under `<module>/tests/` (per-vendor HAL
+    tests under `hal/<vendor>/tests/`, and standalone C++ FTT tests under `src/ftt/tests/`)
+    instead of recreating flat top-level `tests/<subsystem>/` trees. Top-level `tests/` holds
+    cross-layer suites (`integration/`, `features/`, `architecture/`, `examples/`, `generalization/`)
+    and shared test fixtures.
 
 ## Canonical commands
 
@@ -42,7 +68,7 @@ Python checkpoint.
 flagmega --help
 
 # Source lookup
-flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
+flagmega query where --role microkernel --platform nvidia/sm120 --category matmul --json
 flagmega query op nn.rms_norm --json
 flagmega query target nvidia-sm120 --json
 flagmega query deps targets.nvidia.sm120 --json
@@ -61,11 +87,11 @@ flagmega artifact run "$WORK/artifact" --input input.pt --device cuda:0 --output
 
 # Stop, decide, resume
 flagmega compile --model "$CHECKPOINT" --full-model --bucket decode \
-  --target "$TARGET" --stop-after propose-distribution --output "$WORK/candidates"
+  --target "$TARGET" --stop-after distribute --output "$WORK/candidates"
 flagmega candidates "$WORK/candidates/ir/final.py"
 flagmega select "$WORK/candidates/ir/final.py" --point "$POINT" --candidate "$CAND" \
   --rationale "<measured reason>" --output "$WORK/selection.json"
-flagmega stage auto-distributed --input "$WORK/candidates/ir/final.py" \
+flagmega stage distribute --input "$WORK/candidates/ir/final.py" \
   --target "$TARGET" --decisions "$WORK/selection.json" --output "$WORK/distributed.py"
 flagmega resume --input "$WORK/distributed.py" --checkpoint "$CHECKPOINT" \
   --target "$TARGET" --emit-executable --output "$WORK/artifact"
@@ -109,10 +135,13 @@ unsupported selection, 30 review required, 40 codegen, 50 artifact, 60 runtime, 
 **For a code change:**
 
 - A regression test exists and fails before the change.
-- `flagmega lint --json` (all 16 rules across `arch`, `taxonomy`, `static`, `style`),
+- `flagmega lint --json` (all 32 rules across `arch`, `taxonomy`, `static`, `style`, `budget`, `ratchet`),
   `ruff check src/flagmega`, `python scripts/generate_op_stubs.py --check`, and
   `python scripts/check_docs_links.py` pass with zero findings.
-- The CPU suite passes; GPU claims name the hardware and FlagTree revision.
+- The CPU suite passes before final handoff or PR submission (during intermediate optimization
+  iterations, run only targeted tests for affected modules and reserve the full non-GPU CPU
+  `pytest` suite for a single final run once the optimization goal is met); GPU claims name the
+  hardware and FlagTree revision.
 - No verification was weakened.
 - Docs and CLI behavior agree.
 

@@ -7,7 +7,7 @@ hide:
 # FlagMega
 
 A white-box staged model compiler and runtime for FlagTree with typed Python IR, Triton/TLE
-and C++/FTT backends, 46 shared stop/edit/resume stages, and numerical and architecture checks.
+and C++/FTT backends, 12 semantic compiler stages, and numerical and architecture checks.
 
 <div class="grid cards portal-cards" markdown>
 
@@ -25,16 +25,17 @@ and C++/FTT backends, 46 shared stop/edit/resume stages, and numerical and archi
 
     Connect an L4 target and codegen backend to an L5 device HAL with Triton/TLE or C++/FTT.
 
--   **[Review architecture and code](design/index.md)**
+-   **[Review features and architecture](design/index.md)**
 
-    Trace the L0–L6 boundaries, then explore the [Code Atlas](atlas/index.md) and
+    Review capabilities end-to-end across [8 feature domains](features/index.md), check
+    L0–L6 foundations, and drill into the [Code Atlas](atlas/index.md) and
     [Review Radar](atlas/radar.md).
 
 </div>
 
 ## How FlagMega optimizes models
 
-FlagMega pairs a **46-stage white-box Python IR compiler** (stop, edit, verify, and resume at any stage) with a **dual-loop optimization harness** (`flagmega opt`): an outer whole-graph loop plans global fusion and static memory pools while an inner per-operator loop iterates in parallel on leased GPUs under four unwaivable gates.
+FlagMega pairs a **12-stage white-box Python IR compiler** (stop, edit, verify, and resume at any stage) with a **dual-loop optimization harness** (`flagmega opt`): an outer whole-graph loop plans global fusion and static memory pools while an inner per-operator loop iterates in parallel on leased GPUs under four unwaivable gates.
 
 <figure class="review-figure" markdown>
 

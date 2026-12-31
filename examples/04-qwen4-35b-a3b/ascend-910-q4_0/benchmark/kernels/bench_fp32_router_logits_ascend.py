@@ -79,7 +79,7 @@ def build_artifact(evidence, shape, label, candidate):
     if candidate:
         proposed = evidence / f"{name}-proposed"
         cli(evidence, f"{name}-propose", "compile", "--input", checkpoint, "--target", TARGET,
-            "--stop-after", "propose-tir", "--output", proposed)
+            "--stop-after", "fuse-regions", "--output", proposed)
         checkpoint = proposed / "ir" / "final.py"
         points = cli(evidence, f"{name}-candidates", "candidates", checkpoint)["selection_points"]
         point, = (p["id"] for p in points if any(c["id"] == candidate for c in p["alternatives"]))
@@ -89,7 +89,7 @@ def build_artifact(evidence, shape, label, candidate):
         selected = evidence / f"{name}-selected.py"
         cli(evidence, f"{name}-lower", "stage", "lower-tir", "--input", checkpoint, "--target",
             TARGET, "--decisions", plan, "--output", selected)
-        cli(evidence, f"{name}-selected-verify", "verify", selected, "--expect-stage", "selected_tir",
+        cli(evidence, f"{name}-selected-verify", "verify", selected, "--expect-stage", "lower-tir",
             "--expect-dialect", "semantic_tir")
         checkpoint = selected
     cli(evidence, f"{name}-compile", "compile", "--input", checkpoint, "--target", TARGET,

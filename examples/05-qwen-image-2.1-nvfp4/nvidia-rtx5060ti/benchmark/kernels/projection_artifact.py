@@ -15,6 +15,7 @@ INSTRUCTIONS = {
     "nvfp4_quantize_activation": (*QUANT_PTX, "ld.global.v4"),
     "nvfp4_dot_scaled_matmul": (GEMM_MMA,),
     "dense_projection": (DENSE_MMA,),
+    "dense_matmul": (DENSE_MMA,),
 }
 
 
@@ -57,8 +58,8 @@ class ProjectionArtifact:
         import torch
 
         from flagmega import ir
-        from flagmega.artifacts.rdata import read_rdata_index
-        from flagmega.runtime.memory.source_rdata import load_source_rdata
+        from flagmega.artifacts.readonly import read_rdata_index
+        from flagmega.runtime.memory.readonly.source_loader import load_source_rdata
 
         assets = self.path / "assets"
         index = read_rdata_index(assets)

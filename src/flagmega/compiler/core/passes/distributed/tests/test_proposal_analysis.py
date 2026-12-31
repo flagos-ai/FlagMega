@@ -1,0 +1,54 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+from dataclasses import replace
+
+from flagmega.compiler import Compiler
+from flagmega.compiler.core.passes import FunctionalPass, PassManager
+from flagmega.compiler.core.passes.distributed import AutoDistributedPass
+from flagmega.compiler.core.passes.distributed.search.proposal_analysis import PROPOSAL_ANALYSIS
+from flagmega.compiler.targets import NvidiaSm90Target
+
+from .helpers import matmul_module
+
+
+def _count_builds(monkeypatch):
+    builds = []
+    original = AutoDistributedPass._build_graph
+
+    def build(module, target, **kwargs):
+        builds.append(module)
+        return original(module, target, **kwargs)
+
+    monkeypatch.setattr(AutoDistributedPass, "_build_graph", staticmethod(build))
+    return builds
+
+
+def test_standalone_run_and_unbroken_compiler_pipeline_build_once(monkeypatch):
+    builds = _count_builds(monkeypatch)
+    AutoDistributedPass.run(matmul_module(), NvidiaSm90Target())
+    assert len(builds) == 1
+    module = replace(matmul_module(), stage="plan-layout")
+    Compiler().compile(module, stop_after="distribute", expose_candidates=False)
+    assert len(builds) == 2
+
+
+def test_pause_resume_starts_fresh_analysis(monkeypatch):
+    builds = _count_builds(monkeypatch)
+    module = replace(matmul_module(), stage="plan-layout")
+    proposal = Compiler().compile(module, stop_after="distribute").module
+    Compiler().compile(proposal, stop_after="distribute", expose_candidates=False)
+    assert len(builds) == 2
+
+
+def test_agent_edit_is_checked_even_if_custom_pass_claims_to_preserve(monkeypatch):
+    builds = _count_builds(monkeypatch)
+    target = NvidiaSm90Target()
+    preserve = frozenset({PROPOSAL_ANALYSIS})
+    manager = PassManager("unit")
+    manager.add(FunctionalPass("propose", lambda m: AutoDistributedPass.propose(m, target), preserves=preserve))
+    manager.add(
+        FunctionalPass("edit", lambda m: replace(m, metadata={**m.metadata, "agent_trial": 2}), preserves=preserve))
+    manager.add(FunctionalPass("apply", lambda m: AutoDistributedPass.apply(m, target)))
+    manager.run(matmul_module())
+    assert len(builds) == 2

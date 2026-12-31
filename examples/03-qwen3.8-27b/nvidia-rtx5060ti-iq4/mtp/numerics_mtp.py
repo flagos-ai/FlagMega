@@ -16,7 +16,8 @@ for _path in (Path(__file__).resolve().parent, Path(__file__).resolve().parents[
 
 import torch
 from flagmega.ir import VectorType, kernel_dispatch_for_call
-from flagmega.runtime import SharedReadonlyPool, load, longest_greedy_prefix
+from flagmega.runtime import SharedReadonlyPool, load
+from flagmega.serving.speculative import longest_greedy_prefix
 
 from build_mtp_suite import (
     ARTIFACT_NAMES, BASELINE_SUITE, BASELINE_T6, DRAFT_KV_NAMES, HERE, TARGET, flagmega,
@@ -63,7 +64,13 @@ def external_values(runtime, device, *, shared=None):
     return values
 
 
-def output_name(values, prefix):
+def output_name(runtime, values, prefix):
+    by_name = [
+        arg["buffer"] for arg in runtime.prepare_arguments
+        if arg["role"] == "result" and (arg["name"] == prefix or arg["name"].startswith(f"{prefix}_"))
+    ]
+    if len(by_name) == 1:
+        return by_name[0]
     matches = [name for name in values if name.split(".")[0] == prefix]
     if len(matches) != 1:
         raise ValueError(f"Expected one {prefix} output, found {matches} in {list(values)}")
@@ -90,11 +97,12 @@ class Phase:
         self.inputs = self.values["input_ids"]
         self.rows = self.inputs.numel()
         self.runtime = runtime
-        self.headless = runtime.manifest["metadata"]["mode"] == "mtp-kv-sync"
+        meta = runtime.manifest["metadata"]
+        self.headless = meta.get("mode") == "mtp-kv-sync" or meta.get("mtp_kv_only") is True
         if not self.headless:
-            self.logits = self.values[output_name(self.values, "logits")]
-            self.greedy = self.values[output_name(self.values, "next_token")]
-            hidden = self.values[output_name(self.values, "final_norm")]
+            self.logits = self.values[output_name(runtime, self.values, "logits")]
+            self.greedy = self.values[output_name(runtime, self.values, "next_token")]
+            hidden = self.values[output_name(runtime, self.values, "final_norm")]
             self.hidden = hidden.reshape(self.rows, -1)
             self.host_greedy = torch.empty_like(self.greedy, device="cpu", pin_memory=True)
         self.hidden_input = self.values.get("hidden_input")
@@ -155,7 +163,10 @@ PREFIX_COMMIT_CORE = (16, 8, 80, 0, 1)
 class GdnPrefixCommit:
     def __init__(self, verify, shared_rdata, backups):
         from triton.language import bfloat16, float32
-        from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gdn_q8 import _gdn_commit_prefix_kernel, _gdn_commit_prefix_prep_kernel
+        from flagmega.compiler.ops.recurrent.codegen.triton.kernels.platforms.nvidia.sm120.prefix_commit import (
+            _gdn_commit_prefix_kernel,
+            _gdn_commit_prefix_prep_kernel,
+        )
 
         self.prep = _gdn_commit_prefix_prep_kernel
         self.commit = _gdn_commit_prefix_kernel
@@ -225,7 +236,12 @@ class GdnPrefixCommit:
 
     def sequential_reference(self, count, *, parity=None):
         """Replay each layer's captured inputs with the ordinary one-row kernels."""
-        from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gdn_q8 import _gdn_prep_fused_q8_kernel, _gdn_state_core_q8_kernel
+        from flagmega.compiler.ops.recurrent.codegen.triton.kernels.platforms.nvidia.sm120.fused_q8 import (
+            gdn_core_fused_q8_kernel,
+        )
+        from flagmega.compiler.ops.recurrent.codegen.triton.kernels.platforms.nvidia.sm120.prefix_commit import (
+            _gdn_prep_bf16_single_kernel,
+        )
         source = 1 if parity is None else parity
         histories = self.banks[0][source].reshape(self.layers, 1280, 3, 8)
         states = self.banks[1][source].reshape(self.layers, 48, 128, 128)
@@ -238,21 +254,22 @@ class GdnPrefixCommit:
         scratch = torch.empty((6144,), device=history.device, dtype=torch.float32)
         z = torch.zeros((6144,), device=history.device, dtype=torch.bfloat16)
         gamma = torch.ones((128,), device=history.device, dtype=torch.float32)
-        output = torch.empty((192, 36), device=history.device, dtype=torch.uint8)
+        packed_out = torch.empty((192 * 8,), device=history.device, dtype=torch.uint32)
+        scales_out = torch.empty((192,), device=history.device, dtype=torch.float32)
         _, _, _, products, activation, current, norm_add, eps, round_beta = self.prep_constants
         for layer, (weight, wa, wb, dt, decay) in enumerate(self.weights):
             history.copy_(histories[layer])
             state.copy_(states[layer])
             qkv, projection = self.trace_tensors[2 * layer:2 * layer + 2]
             for row in range(count):
-                _gdn_prep_fused_q8_kernel[(128,)](
+                _gdn_prep_bf16_single_kernel[(128,)](
                     history, qkv[row], weight, conv, projection[row], wa, wb, dt, decay,
-                    beta, gate, done, 1, products, activation, current, norm_add, eps, True,
-                    False, True, True, round_beta, ROWS=1,
+                    beta, gate, done, products, activation, current, norm_add, eps, round_beta,
                     num_warps=4, maxnreg=64, enable_fp_fusion=False)
-                _gdn_state_core_q8_kernel[(48, 16)](
-                    conv, beta, gate, state, scratch, done, z, gamma, output,
-                    8, 4, True, 1e-6, self.tiled_heads, ROWS=1,
+                gdn_core_fused_q8_kernel[(48, 16)](
+                    conv, beta, gate, state, state, scratch, done, z, gamma, packed_out, scales_out,
+                    8, 4, 1e-6, self.tiled_heads, False, False, False,
+                    16, 48, 128, 128, 10240, 1, 6144, 192 * 8, 192,
                     num_warps=4, maxnreg=128, enable_fp_fusion=False)
             yield layer, history, state
 

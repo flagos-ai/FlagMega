@@ -95,12 +95,12 @@ def compile_projection(directory, n, k, encoding, cache):
     command([*cli, "resume", "--input", str(source), "--output", str(selected), "--target", TARGET,
              "--stop-after", "lower-tir", "--dump-stages", "none", "--json"], directory / "lower-tir.json")
     selected_ir = selected / "ir" / "final.py"
-    command([*cli, "verify", str(selected_ir), "--expect-stage", "selected_tir",
+    command([*cli, "verify", str(selected_ir), "--expect-stage", "lower-tir",
              "--expect-dialect", "semantic_tir", "--json"], directory / "verify-selected_tir.json")
     canonicalized = directory / "canonicalized.py"
     command([*cli, "stage", "canonicalize-packed-qkv-weights", "--input", str(selected_ir),
              "--output", str(canonicalized), "--target", TARGET, "--json"], directory / "canonicalize.json")
-    command([*cli, "verify", str(canonicalized), "--expect-stage", "canonicalized_tir",
+    command([*cli, "verify", str(canonicalized), "--expect-stage", "lower-tir",
              "--expect-dialect", "semantic_tir", "--json"], directory / "verify-canonicalized_tir.json")
     command([*cli, "resume", "--input", str(canonicalized), "--output", str(artifact), "--target", TARGET,
              "--checkpoint", str(checkpoint), "--rdata-cache-dir", str(cache), "--emit-executable",

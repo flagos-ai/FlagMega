@@ -5,6 +5,8 @@
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from flagmega.ir.formats.quant_specs import QUANT_FORMAT_SPECS
+
 
 @dataclass(frozen=True)
 class BlockFormatTrait:
@@ -37,13 +39,20 @@ class BlockFormatTrait:
         return logical_n > 0 and logical_k > 0 and logical_k % self.superblock_k == 0
 
 
+def _native_block_trait(encoding, alignment, activation_modes):
+    spec = QUANT_FORMAT_SPECS[encoding.lower()]
+    return BlockFormatTrait(encoding, spec.block_elements, spec.block_bytes, alignment, activation_modes, True, False)
+
+
 BLOCK_FORMAT_TRAITS = MappingProxyType({
     trait.encoding: trait for trait in (
-        BlockFormatTrait("IQ4_XS", 256, 136, 8, ("none", "ggml_q8_1_fp32"), True, False),
-        BlockFormatTrait("Q4_K", 256, 144, 16, ("none", "ggml_q8_1"), True, False),
-        BlockFormatTrait("Q5_K", 256, 176, 16, ("none", "ggml_q8_1_ds4"), True, False),
-        BlockFormatTrait("Q6_K", 256, 210, 2, ("none", "ggml_q8_1"), True, False),
-        BlockFormatTrait("Q8_0", 32, 34, 2, ("none", "ggml_q8_1"), True, False),
+        _native_block_trait("IQ4_XS", 8, ("none", "ggml_q8_1_fp32")),
+        # Eight Q4_0 blocks regrouped as 8 FP16 scales and Q4_K-ordered codes.
+        BlockFormatTrait("Q4_0X8", 256, 144, 16, ("none", "ggml_q8_1"), True, False),
+        _native_block_trait("Q4_K", 16, ("none", "ggml_q8_1")),
+        _native_block_trait("Q5_K", 16, ("none", "ggml_q8_1_ds4")),
+        _native_block_trait("Q6_K", 2, ("none", "ggml_q8_1")),
+        _native_block_trait("Q8_0", 2, ("none", "ggml_q8_1")),
         BlockFormatTrait("FP8", 128, 128, 16, ("none",), False, True),
         BlockFormatTrait("BF16", 1, 2, 2, ("none",), False, True),
         # The older routed packet ABI also supports this packed encoding.

@@ -15,7 +15,7 @@ import sys
 import torch
 
 from flagmega import ir as fm
-from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention_state
+from flagmega.compiler.core.evaluator import PagedAttentionStateConfig, create_paged_attention_state
 from flagmega.runtime import load
 
 LAYERS, QUERY_HEADS, KV_HEADS, HEAD_DIM, LANES = 16, 32, 8, 64, 8
@@ -65,7 +65,7 @@ def build(directory):
     artifact = directory / "attention_artifact"
     fm.emit_module(DecodeAttention(
         dialect="high_level", stage="stats_threaded", entry="main",
-        metadata={"mode": "decode-1", "tokens_per_call": 1},
+        metadata={"tokens_per_call": 1},
     ).build(), source)
     cli("verify", source, "--expect-stage", "stats_threaded", "--expect-dialect", "high_level")
     cli("stage", "decompose-paged-attention", "--input", source, "--target", TARGET, "--output", decomposed)

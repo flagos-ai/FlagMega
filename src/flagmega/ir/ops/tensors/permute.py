@@ -23,6 +23,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 
 @op_definition("tensors.permute", namespace="tensors", functional_name="permute", display_name="Tensors.Permute")
 class Permute(OpDefinition):
+    distribution_strategy = "type_inference"
     const_evaluable = True
     numpy_materializable = True
     value = input_parameter(is_tensor())

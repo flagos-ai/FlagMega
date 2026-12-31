@@ -17,7 +17,7 @@ def main() -> int:
     flagmega = [sys.executable, "-m", "flagmega"]
     compiled = subprocess.run([
         *flagmega, "compile", "--model", args.checkpoint, "--full-model",
-        "--mode", "decode-1", "--target", "nvidia-sm120", "--codegen-backend", "triton",
+        "--bucket", "decode", "--target", "nvidia-sm120", "--codegen-backend", "triton",
         "--placement", "x=1/b", "--emit-executable", "--dump-stages", "none", "--output", args.output,
     ])
     if compiled.returncode:

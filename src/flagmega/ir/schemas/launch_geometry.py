@@ -41,6 +41,7 @@ def is_register_budget(value: object) -> bool:
     return type(value) is int and (value == 255 or 8 <= value <= 256 and value % 8 == 0)
 
 
+_SUPPORTED_CLUSTER_SIZES = frozenset({1, 2, 4, 8, 16})
 _GEOMETRY_FIELDS = frozenset(
     ("schema", "num_warps", "maxnreg", "task_mapping", "base_candidate"))
 _SCHEDULE_KNOBS = {
@@ -53,6 +54,7 @@ _SCHEDULE_KNOBS = {
     "transport_kind": "transport",
     "stage_capacity": "stages",
     "prefetch_window": "prefetch",
+    "cluster_size": "cluster",
 }
 _COMPACT_MAPPING_FIELDS = {"schema", "program_kind", "max_ctas", "ctas_per_sm"}
 
@@ -82,6 +84,7 @@ class LaunchGeometry:
     transport_kind: str | None = field(default=None, kw_only=True)
     stage_capacity: int | None = field(default=None, kw_only=True)
     prefetch_window: int | None = field(default=None, kw_only=True)
+    cluster_size: int | None = field(default=None, kw_only=True)
     _schema: str = field(default=LAUNCH_GEOMETRY_SCHEMA, init=False, repr=False)
     _recipe: TaskLaunchRecipe | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -107,6 +110,8 @@ class LaunchGeometry:
                 raise IRSchemaError(f"Launch geometry {name} has an invalid integer bound.")
             elif name == "consumer_warps" and value not in _SUPPORTED_WARP_COUNTS:
                 raise IRSchemaError("Launch geometry consumer_warps must be a power of two in [1, 32].")
+            elif name == "cluster_size" and value not in _SUPPORTED_CLUSTER_SIZES:
+                raise IRSchemaError("Launch geometry cluster_size must be a power of two in [1, 16].")
         self._normalize_task_launch_mapping()
 
     def _normalize_task_launch_mapping(self):
@@ -180,7 +185,7 @@ class LaunchGeometry:
         schedule = self._schedule_data()
         if isinstance(self._recipe, StagedTaskLaunchRecipe):
             for name in _SCHEDULE_KNOBS:
-                if name == "tile_n":
+                if name in ("tile_n", "cluster_size"):
                     continue
                 value = getattr(self._recipe, name)
                 if value is not None:

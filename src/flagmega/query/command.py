@@ -8,9 +8,9 @@ import argparse
 import json
 import sys
 
+from flagmega.cli_schema import CLI_SCHEMA
 from flagmega.errors import ArtifactError
-from flagmega.lint.command import CLI_SCHEMA
-from flagmega.lint.sources import find_repo_root
+from flagmega.lint.core.sources import find_repo_root
 from flagmega.query import domain
 from flagmega.query.artifact import query_artifact, query_kernel
 from flagmega.query.graph import build_codebase_graph
@@ -48,6 +48,36 @@ def add_query_subparser(subparsers) -> None:
     kernel = queries.add_parser("kernel", help="Trace a kernel or operator name through compiler source")
     kernel.add_argument("name")
     kernel.add_argument("--artifact")
+    schedule = queries.add_parser(
+        "schedule", help="Inspect target TOML hardware limits, calibration, and declarative [[schedule_rules]]"
+    )
+    schedule.add_argument("--target", help="Filter by target name (e.g. nvidia-sm120)")
+    schedule.add_argument("--variant", help="Filter by rule variant (exact or substring)")
+    schedule.add_argument("--op-kind", help="Filter by schedule problem op_kind (e.g. matmul, grouped_matmul)")
+    schedule.add_argument("--weight-encoding", help="Filter by quantization encoding (e.g. q6_k, nvfp4, q4_0, q8_0)")
+    schedule.add_argument("--dtype", help="Resolve a shape with this element dtype (e.g. bfloat16)")
+    schedule.add_argument("--m", type=int, help="Resolve a shape with this M dimension")
+    schedule.add_argument("--n", type=int, help="Resolve a shape with this N dimension")
+    schedule.add_argument("--k", type=int, help="Resolve a shape with this K dimension")
+    schedule.add_argument("--nbytes", type=int, help="Resolve a shape with this tensor byte size")
+    schedule.add_argument("--elements", type=int, help="Resolve a shape with this element count")
+    schedule.add_argument(
+        "--allowed-variants",
+        help="Comma-separated legal variants for TOML variant+tile resolution",
+    )
+    schedule.add_argument(
+        "--format",
+        choices=("text", "table", "tree", "mermaid"),
+        default="text",
+        dest="output_format",
+        help="Visual rendering format for schedule rules (ignored when --json is set)",
+    )
+    fusion = queries.add_parser(
+        "fusion", help="Inspect target TOML [fusion] policies, disabled rewrites, and [[fusion_rules]]"
+    )
+    fusion.add_argument("--target", help="Filter by target name (e.g. nvidia-sm120)")
+    fusion.add_argument("--pattern", help="Filter by fusion pattern (e.g. matmul_epilogue, norm_quant, norm_rope)")
+    fusion.add_argument("--action", choices=("allow", "forbid", "prefer"), help="Filter by rule action")
     for command in queries.choices.values():
         command.add_argument("--json", action="store_true", dest="json_output", help="Emit the stable JSON envelope")
 
@@ -61,6 +91,28 @@ def _result(args: argparse.Namespace) -> dict:
     if command == "artifact":
         return query_artifact(args.artifact_dir, kernel=args.kernel, section=args.section, max_lines=args.max_lines)
     root = find_repo_root()
+    if command == "schedule":
+        allowed = (
+            tuple(item.strip() for item in args.allowed_variants.split(",") if item.strip())
+            if args.allowed_variants
+            else None
+        )
+        return domain.query_schedule(
+            root,
+            target=args.target,
+            variant=args.variant,
+            op_kind=args.op_kind,
+            weight_encoding=args.weight_encoding,
+            dtype=args.dtype,
+            m=args.m,
+            n=args.n,
+            k=args.k,
+            nbytes=args.nbytes,
+            elements=args.elements,
+            allowed_variants=allowed,
+        )
+    if command == "fusion":
+        return domain.query_fusion(root, target=args.target, pattern=args.pattern, action=args.action)
     graph = build_codebase_graph(root)
     if command == "radar":
         return domain.query_radar(graph, args.top)
@@ -113,6 +165,20 @@ def run_query_command(args: argparse.Namespace) -> int:
         return 1
     if args.json_output:
         print(json.dumps({**envelope, "ok": True, "result": result}, sort_keys=True))
+    elif args.query_command == "schedule" and getattr(args, "output_format", "text") != "text":
+        from flagmega.query.schedule_views import (
+            render_schedule_mermaid,
+            render_schedule_table,
+            render_schedule_tree,
+        )
+
+        fmt = args.output_format
+        if fmt == "table":
+            print(render_schedule_table(result))
+        elif fmt == "tree":
+            print(render_schedule_tree(result))
+        else:
+            print(render_schedule_mermaid(result))
     else:
         print("\n".join(_text(result)) or "No matching entries.")
     return 0

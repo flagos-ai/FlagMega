@@ -11,16 +11,16 @@ from flagmega import CompileOptions, Compiler, ir
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.contracts.codegen import ArtifactSectionSpec, CodegenBackend
 from flagmega.contracts.evaluator import EvaluateProvider
-from flagmega.dialects import DialectSpec
+from flagmega.compiler.core.dialects import DialectSpec
 from flagmega.errors import ArtifactError
-from flagmega.evaluator.providers import EvaluateProviderRegistry
+from flagmega.compiler.core.evaluator.providers import EvaluateProviderRegistry
 from flagmega.hosting import CompilerHost, RuntimeHost
 from flagmega.runtime.core.lifecycle import RuntimeModule
 from flagmega.io.file_integrity import hash_file
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.types.type_pattern import is_tensor
-from flagmega.passes.core.pipeline import PipelineGroup, PipelinePass
-from flagmega.stages import Stage
+from flagmega.compiler.core.targets.plugin import BaseTargetPlugin
+from flagmega.compiler.core.stages import Stage
 
 
 def test_external_dialect_target_and_codegen_can_emit_and_verify_an_artifact(tmp_path):
@@ -39,7 +39,7 @@ def test_external_dialect_target_and_codegen_can_emit_and_verify_an_artifact(tmp
         def evaluate(self, node, arguments, context):
             return arguments[0] * node.attrs["factor"]
 
-    class MockTarget:
+    class MockTarget(BaseTargetPlugin):
         name = "mock-target"
         policy_version = "mock/v1"
         codegen_platform = "cpu"
@@ -50,7 +50,7 @@ def test_external_dialect_target_and_codegen_can_emit_and_verify_an_artifact(tmp
         def implementation_catalog(self, backend_name=None):
             return None
 
-        def verify(self, module):
+        def verify_ir(self, module):
             assert module.stage == "mock_compiled"
             assert module.dialect == "mock"
             assert module.metadata["scale"] == 3
@@ -101,17 +101,13 @@ def test_external_dialect_target_and_codegen_can_emit_and_verify_an_artifact(tmp
     evaluators = EvaluateProviderRegistry()
     evaluators.register(MockDialect())
     backend = MockCodegenBackend()
-    host = CompilerHost(pipeline_groups=(PipelineGroup(
-        "MockCompilation", frozenset({"imported"}), "mock_compiled",
-        (PipelinePass("CompileScale", "compile-mock-scale"),),
-    ),))
+    host = CompilerHost()
     host.register_dialect(DialectSpec("mock", __name__))
-    host.register_target(MockTarget.name, lambda context: MockTarget())
+    host.register_target(MockTarget.name, lambda context: MockTarget("nvidia-sm90"))
     host.register_codegen_backend(backend)
     host.register_stage(Stage(
-        "compile-mock-scale", "imported", "mock_compiled", lambda module, target: module,
-        output_dialect="mock",
-        backend_transform=lambda module, target, registered_backend: registered_backend.plan_package(module, target, ()),
+        "compile-mock-scale", "imported", "mock_compiled",
+        lambda module, target: backend.plan_package(module, target, ()), output_dialect="mock",
     ))
 
     class ScaleGraph(ir.Module):

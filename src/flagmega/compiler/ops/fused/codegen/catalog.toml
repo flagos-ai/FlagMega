@@ -1,0 +1,79 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Declarative fused Triton implementation catalog.
+
+[[implementations]]
+family = "swiglu"
+variant = "portable"
+contract = { fusion_kinds = ["swiglu"] }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "norm_rope"
+variant = "portable"
+contract = { fusion_kinds = ["norm_rope"] }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "gated_residual_add"
+variant = "portable"
+contract = { fusion_kinds = ["gated_residual_add"] }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "gated_residual_norm"
+variant = "portable"
+contract = { fusion_kinds = ["gated_residual_norm"] }
+facts = { required_codegen_backend = "triton" }
+
+[[template_recipes]]
+path = "kernels/fused/norm_rope/portable.py.jinja"
+kind = "native_call"
+header = "norm_rope/portable platform=generic"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.portable.norm_rope"
+symbol = "norm_rope_kernel"
+alias = "_norm_rope_kernel"
+family = "norm_rope"
+variant = "portable"
+use_kernel_decorator = true
+operands = ["value", "weight", "table", "result", "rows"]
+kwargs = { HEADS = "heads", HEAD_DIM = "head_dim", ROTARY_DIM = "rotary_dim", HALF = "half", TAIL_DIM = "tail_dim", TILE_TAIL = "tile_tail", TILE_H = "tile_h", TILE_HALF = "tile_half", ROW_STRIDE = "row_stride", HEAD_STRIDE = "head_stride", OUT_ROW_STRIDE = "out_row_stride", TABLE_ROW_STRIDE = "table_row_stride", EPSILON = "epsilon", WEIGHT_BIAS = "weight_bias", INTERLEAVED = "interleaved", PACKED_BF16_INTERLEAVED = "packed_bf16_interleaved", WORK_DTYPE = "work_dtype", NORM_DTYPE = "norm_dtype", ROPE_IN_DTYPE = "rope_in_dtype", ROPE_OUT_DTYPE = "rope_out_dtype", OUT_DTYPE = "out_dtype" }
+
+[[template_recipes]]
+path = "kernels/fused/swiglu/portable.py.jinja"
+kind = "native_call"
+header = "swiglu/portable platform=generic"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.portable.swiglu"
+symbol = "swiglu_kernel"
+alias = "_swiglu_kernel"
+family = "swiglu"
+variant = "portable"
+use_kernel_decorator = true
+operands = ["source", "result", "rows"]
+kwargs = { HALF = "half", FULL_W = "full_w", TILE_N = "tile_n", TILES_PER_ROW = "tiles_per_row", GATE_OFFSET = "gate_offset", UP_OFFSET = "up_offset", OUT_DTYPE = "out_dtype" }
+
+[[template_recipes]]
+path = "kernels/fused/gated_residual_add/portable.py.jinja"
+kind = "native_call"
+header = "gated_residual_add/portable platform=generic"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.portable.gated_residual"
+symbol = "gated_residual_add_kernel"
+alias = "_gated_residual_add_kernel"
+family = "gated_residual_add"
+variant = "portable"
+use_kernel_decorator = true
+operands = ["res", "branch", "gate", "result", "rows"]
+kwargs = { WIDTH = "width", TILE_N = "tile_n", TILES_PER_ROW = "tiles_per_row", OUTER_MODE = "outer_mode", HIDDEN = "hidden", GATE_STRIDE = "gate_stride", GATE_COL_OFFSET = "gate_col_offset", HAS_GATE_SCALE = "has_gate_scale", GATE_IN_SCALE = "gate_in_scale", GATE_OUT_SCALE = "gate_out_scale", OUT_DTYPE = "out_dtype" }
+
+[[template_recipes]]
+path = "kernels/fused/gated_residual_norm/portable.py.jinja"
+kind = "native_call"
+header = "gated_residual_norm/portable platform=generic"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.portable.gated_residual"
+symbol = "gated_residual_norm_kernel"
+alias = "_gated_residual_norm_kernel"
+family = "gated_residual_norm"
+variant = "portable"
+use_kernel_decorator = true
+operands = ["res", "branch", "gate", "scale", "bias", "out_res", "out_norm", "rows"]
+kwargs = { WIDTH = "width", TILE = "tile", EPSILON = "epsilon", USE_MEAN = "use_mean", ROUND_BEFORE_SCALE = "round_before_scale", RES_DTYPE = "res_dtype", NORM_DTYPE = "norm_dtype" }

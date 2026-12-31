@@ -29,11 +29,19 @@ class Gather(OpDefinition):
     broadcast operands, which is exactly that replicated-routing shape.
     A one-dimensional index along axis 0 selects whole rows from a higher-rank tensor.
     """
+    distribution_strategy = "type_inference"
 
     const_evaluable = True
     value = input_parameter(is_tensor())
     indices = input_parameter(is_tensor())
     axis = attribute_parameter(default=-1)
+
+    @classmethod
+    def supports_standalone_task_domain(cls, node, module) -> bool:
+        from flagmega.ir.core.model import logical_type
+
+        value, indices = (logical_type(module.node_map[arg].type) for arg in node.inputs)
+        return value.rank > 1 and indices.rank == 1
 
     @classmethod
     def normalize_attrs(cls, attributes):

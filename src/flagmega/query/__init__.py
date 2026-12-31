@@ -7,9 +7,11 @@ from flagmega.query.atlas import render_atlas_pages
 from flagmega.query.domain import (
     query_deps,
     query_ext,
+    query_fusion,
     query_op,
     query_radar,
     query_recipe,
+    query_schedule,
     query_stage,
     query_symbols,
     query_target,
@@ -17,6 +19,13 @@ from flagmega.query.domain import (
 )
 from flagmega.query.graph import CodebaseGraph, build_codebase_graph
 from flagmega.query.portal import load_example_catalog, render_portal_pages
+from flagmega.query.schedule_views import (
+    render_schedule_mermaid,
+    render_schedule_pages,
+    render_schedule_table,
+    render_schedule_tree,
+    target_schedule_page_uris,
+)
 
 __all__ = [
     "CodebaseGraph",
@@ -25,14 +34,21 @@ __all__ = [
     "query_artifact",
     "query_deps",
     "query_ext",
+    "query_fusion",
     "query_kernel",
     "query_op",
     "query_radar",
     "query_recipe",
+    "query_schedule",
     "query_stage",
     "query_symbols",
     "query_target",
     "query_where",
     "render_atlas_pages",
     "render_portal_pages",
+    "render_schedule_mermaid",
+    "render_schedule_pages",
+    "render_schedule_table",
+    "render_schedule_tree",
+    "target_schedule_page_uris",
 ]

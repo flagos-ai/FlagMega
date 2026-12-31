@@ -1,0 +1,55 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+// flagmega-kernel: ragged_paged_attention/cpu_native platform=cpu
+#include <cmath>
+#include <limits>
+{% for call in render_calls if call.family == "ragged_paged_attention" and call.variant == "cpu_native" %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+    if (ftt::arch::block_id() != 0) return;
+{{ entry.thread_identity() }}
+    constexpr ftt::dim_t token = 0;
+    const auto* query = {{ call.query | cppexpr }};
+    const auto* cache = {{ call.cache | cppexpr }};
+    const auto* pages = {{ call.pages | cppexpr }};
+    auto* output = {{ call.output | cppexpr }};
+    const auto prefix = *({{ call.lengths | cppexpr }});
+    const auto layer = {{ call.layer | cppexpr }};
+    if (!prefix) return;
+{{ entry.strided_loop("head", call.query_heads) }} {
+        const auto kv_head = head / {{ call.query_heads // call.heads }};
+        auto position_base = [&](ftt::dim_t position) {
+            const ftt::dim_t page = pages[position / {{ call.block }}];
+            return ((page * {{ call.layers }} + layer) * 2 * {{ call.block }}
+                    + position % {{ call.block }}) * {{ call.heads * call.width }} + kv_head * {{ call.width }};
+        };
+        auto score = [&](ftt::dim_t position) {
+            const auto base = position_base(position);
+            float sum = 0.0f;
+            for (ftt::dim_t dim = 0; dim < {{ call.width }}; ++dim) {
+                sum += ftt::to_float(query[{{ call.query_offset | cppexpr }}]) * ftt::to_float(cache[base + dim]);
+            }
+            return sum * {{ call.scale | cppfloat }};
+        };
+        float maximum = -std::numeric_limits<float>::infinity();
+        for (ftt::dim_t position = 0; position < prefix; ++position) {
+            const auto value = score(position);
+            maximum = value > maximum ? value : maximum;
+        }
+        float denominator = 0.0f;
+        for (ftt::dim_t position = 0; position < prefix; ++position) {
+            denominator += std::exp(score(position) - maximum);
+        }
+        float values[{{ call.width }}] = {};
+        for (ftt::dim_t position = 0; position < prefix; ++position) {
+            const float weight = std::exp(score(position) - maximum) / denominator;
+            const float probability = ftt::to_float(ftt::store_as(query, weight));
+            const auto base = position_base(position) + {{ call.block * call.heads * call.width }};
+            for (ftt::dim_t dim = 0; dim < {{ call.width }}; ++dim) {
+                values[dim] += probability * ftt::to_float(cache[base + dim]);
+            }
+        }
+        for (ftt::dim_t dim = 0; dim < {{ call.width }}; ++dim) {
+            output[{{ call.output_offset | cppexpr }}] = ftt::store_as(output, values[dim]);
+        }
+    }
+}
+{% endfor %}

@@ -1,0 +1,102 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm120 implementations and schedule rules for recurrent operators.
+
+[[implementations]]
+family = "dynamic_conv"
+variant = "sm120_fast"
+standalone_tasks = true
+parameters = { tile_channels = 256 }
+kernel_scheme = "dynamic_conv_sm120"
+
+[[implementations]]
+family = "gdn_convolution"
+variant = "sm120_conv_l2"
+kernel_scheme = "conv_l2"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, launch_geometry = { num_warps = [2, 4, 8], maxnreg = [48, 64, 80] } }
+
+[[implementations]]
+family = "gdn_convolution"
+variant = "sm120_prefill"
+priority = 200
+parameters = { tile_channels = 64 }
+contract = { multi_token_task = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "gated_delta_net"
+variant = "sm120_chunked_wy"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+kernel_scheme = "sm120_chunked_wy"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "gated_delta_net"
+variant = "sm120_verify_scan"
+standalone_tasks = true
+kernel_scheme = "sm120_verify_scan"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "gdn_fused_q8"
+variant = "sm120_2launch_q8"
+requires_feature = "dp4a"
+requires = ["ptx"]
+fusion_kinds = ["gdn_fused_q8"]
+kernel_scheme = "gdn_2launch_q8"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "recurrent"
+variant = "sm120_2launch_q8"
+m_range = [1, 1]
+tile_m = 1
+tile_n = 8
+tile_k = 128
+num_warps = 4
+maxnreg = 64
+rationale = "SM120 2-launch fused GDN conv+gates+state+RMSNorm-SiLU+Q8_1 for single-token decode (TILE_V=8, 4 warps, 64 regs)"
+
+[[schedule_rules]]
+op_kind = "recurrent"
+variant = "sm120_2launch_q8"
+m_range = [2, 16]
+tile_m = 1
+tile_n = 8
+tile_k = 128
+num_warps = 4
+maxnreg = 64
+rationale = "SM120 2-launch fused GDN conv+gates+state+RMSNorm-SiLU+Q8_1 for multi-row speculative verify (2<=M<=16, TILE_V=8, 4 warps, 64 regs)"
+
+[[schedule_rules]]
+op_kind = "recurrent"
+variant = "sm120_conv_l2"
+tile_m = 1
+tile_n = 128
+tile_k = 1
+num_warps = 4
+maxnreg = 64
+rationale = "SM120 L2-prefetched GDN convolution uses 128-channel tiles, 4 warps, 64 regs"
+
+[[schedule_rules]]
+op_kind = "recurrent"
+variant = "sm120_chunked_wy"
+m_range = [17, 1048576]
+tile_m = 32
+tile_n = 32
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "SM120 3-phase FP16-TC chunked-WY GDN prefill keeping 128x32 state resident in registers (2.6x faster, 0 spill)"
+
+[[schedule_rules]]
+op_kind = "recurrent"
+variant = "sm120_verify_scan"
+m_range = [1, 16]
+tile_m = 1
+tile_n = 128
+tile_k = 128
+num_warps = 8
+num_stages = 1
+rationale = "SM120 single-pass 8-warp register-resident GDN transactional verify scan (BI=0.0, 0 spill)"

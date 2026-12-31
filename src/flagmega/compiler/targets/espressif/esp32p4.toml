@@ -1,0 +1,50 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "espressif-esp32p4"
+vendor = "espressif"
+arch = "esp32p4"
+execution_model = "mcu"
+default_backend = "cpp"
+supported_backends = ["cpp"]
+reference_device = "ESP32-P4 rev. v3.2 with 32 MiB PSRAM"
+sources = ["https://www.espressif.com/en/node/7617", "https://documentation.espressif.com/esp32-p4_datasheet_en.pdf"]
+features = ["xespv", "async_dma"]
+quant_encodings = ["q4_0", "q8_0"]
+
+[compute]
+name = "rv32_core"
+count = 2
+vector_width_bits = 128
+warp_or_lane_width = 4
+max_threads_per_block = 1
+max_blocks_per_unit = 1
+max_warps_per_block = 1
+# No per-dtype throughput figure is available from the cited sources.
+
+[[memory]]
+name = "psram"
+capacity_bytes = 33554432
+bandwidth_gbps = 1.0
+alignment_bytes = 32
+
+[[memory]]
+name = "sram"
+capacity_bytes = 786432
+alignment_bytes = 16
+supports_async_dma = true
+
+[calibration]
+launch_overhead_us = 0.5
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.2
+max_region_ops = 4
+max_live_intermediates = 3
+max_sram_fraction = 0.60
+
+# --- Declarative catalog & implementations ---
+[catalog]
+name = "espressif-esp32p4-scalar/v1"
+inherit_portable = true
+allow_ids = ["tir.dense_matmul.scalar_gemv", "tir.elementwise.add.scalar", "tir.concat.portable128"]

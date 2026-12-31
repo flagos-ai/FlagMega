@@ -1,0 +1,53 @@
+# Board reference profile. Throughput entries are theoretical device peaks.
+target_name = "amd-gfx1151"
+vendor = "amd"
+arch = "gfx1151"
+execution_model = "simt"
+default_backend = "triton"
+supported_backends = ["triton"]
+reference_device = "Ryzen AI Max+ 395 Radeon 8060S"
+sources = ["https://rocm.docs.amd.com/en/latest/reference/gpu-specs.html", "https://www.amd.com/es/products/processors/laptop/ryzen/ai-300-series/amd-ryzen-ai-max-plus-395.html"]
+features = ["bf16_mma", "dp4a"]
+quant_encodings = ["q4_0", "q6_k", "iq4_xs", "q8_0", "q8_1", "block_fp8"]
+disabled_graph_rewrites = ["interleaved_projection", "rms_norm_rope"]
+
+[compute]
+name = "cu"
+count = 40
+vector_width_bits = 32
+warp_or_lane_width = 32
+max_threads_per_block = 1024
+max_resident_threads = 2048
+registers_per_unit = 65536
+max_blocks_per_unit = 16
+
+[compute.peak_tflops]
+fp16 = 60
+
+[[memory]]
+name = "ddr"
+capacity_bytes = 137438953472
+bandwidth_gbps = 256
+alignment_bytes = 128
+
+[[memory]]
+name = "lds"
+capacity_bytes = 65536
+alignment_bytes = 16
+supports_async_dma = false
+
+[calibration]
+launch_overhead_us = 2.0
+
+[fusion]
+enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
+minimum_savings_bytes = 1
+minimum_benefit_us = 0.5
+max_region_ops = 5
+max_live_intermediates = 4
+max_sram_fraction = 0.75
+
+[catalog]
+name = "amd-gfx1151/v1"
+inherit_portable = true
+use_cost_model = true

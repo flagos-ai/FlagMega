@@ -1,0 +1,91 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# amd/gfx1151 implementations and schedule rules for matmul operators.
+
+[[implementations]]
+id = "tir.dense_matmul.scalar_gemv_tn16"
+family = "dense_matmul"
+variant = "gemv"
+parameters = { block_k = 64, tile_n = 16 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.dense_matmul.scalar_split_k_gemv"
+family = "dense_matmul"
+variant = "split_k_gemv"
+priority = 10
+parameters = { block_k = 64, split_k_block_k = 64, tile_n = 16 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "reduction_split" }
+facts = { chip_visible_partial_owners = true, portable_triton = true }
+
+[[implementations]]
+id = "tir.dense_matmul.scalar_split_k_n_gemv"
+family = "dense_matmul"
+variant = "split_k_gemv"
+parameters = { block_k = 64, split_k_block_k = 64, tile_n = 16 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "output_reduction_split" }
+facts = { chip_visible_partial_owners = true, portable_triton = true }
+
+[[implementations]]
+id = "tir.dense_matmul.amd_split_wmma"
+family = "dense_matmul"
+variant = "split_wmma"
+parameters = { tile_m = 64, tile_n = 32, compute_num_warps = 8 }
+contract = { prefill_rows = true }
+facts = { internal_grid_barriers = 0, portable_triton = false, isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "scalar_gemv"
+m_range = [1, 1]
+tile_m = 1
+tile_n = 16
+tile_k = 64
+num_warps = 4
+rationale = "gfx1151 scalar/split-K GEMV baseline tile"
+
+[[implementations]]
+id = "tir.block_fp8.amd_q4_0x8_dp4a_t64"
+family = "block_fp8"
+variant = "simt"
+priority = 198
+parameters = { tile_n = 16, amd_q4_k_dp4a = true, dp4a_tile_n = 64, compute_num_warps = 4 }
+contract = { weight_encoding = "Q4_0X8", min_n = 8192 }
+facts = { internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+id = "tir.block_fp8.amd_q4_0x8_dp4a_t8"
+family = "block_fp8"
+variant = "simt"
+priority = 197
+parameters = { tile_n = 16, amd_q4_k_dp4a = true, dp4a_tile_n = 8, compute_num_warps = 4 }
+contract = { weight_encoding = "Q4_0X8", max_n = 4096 }
+facts = { internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+id = "tir.block_fp8.amd_q4_0x8_dp4a_t4"
+family = "block_fp8"
+variant = "simt"
+priority = 196
+parameters = { tile_n = 16, amd_q4_k_dp4a = true, dp4a_tile_n = 4, compute_num_warps = 4 }
+contract = { weight_encoding = "Q4_0X8", max_n = 4096 }
+facts = { internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+id = "tir.block_fp8.amd_q4_0x8_wmma_128x128"
+family = "block_fp8"
+variant = "q4_wmma"
+priority = 200
+parameters = { tile_n = 128, tile_m = 128, amd_q4_0x8_wmma = true, compute_num_warps = 8 }
+contract = { weight_encoding = "Q4_0X8" }
+facts = { internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+id = "tir.block_fp8.amd_q4_0x8_wmma_32x272"
+family = "block_fp8"
+variant = "q4_wmma"
+priority = 199
+parameters = { tile_n = 272, tile_m = 32, amd_q4_0x8_wmma = true, compute_num_warps = 8 }
+contract = { weight_encoding = "Q4_0X8" }
+facts = { internal_grid_barriers = 0, isolated_launch = true }

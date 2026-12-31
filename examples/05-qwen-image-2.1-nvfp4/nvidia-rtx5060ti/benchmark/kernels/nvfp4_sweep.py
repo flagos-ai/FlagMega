@@ -8,12 +8,12 @@ import os
 
 import triton
 
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_amax_partials import nvfp4_amax_partials
-from flagmega.codegen.triton.microkernels.matmul.platforms.nvidia.sm120.dense_projection import dense_projection_sm120
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_dot_scaled_matmul import nvfp4_dot_scaled_matmul
-from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_quantize_activation import nvfp4_quantize_activation
-from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import mma_warps
-from flagmega.dialects.quantized.nvfp4.ops.ops import AMAX_TILE, decode_operands, quantize_activation
+from flagmega.compiler.core.codegen.triton.families.platforms.nvidia.sm120.projection import mma_warps
+from flagmega.compiler.core.codegen.triton.microkernels.matmul.platforms.nvidia.sm120.contiguous import contiguous_matmul_sm120
+from flagmega.compiler.core.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_amax_partials import nvfp4_amax_partials
+from flagmega.compiler.core.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_dot_scaled_matmul import nvfp4_dot_scaled_matmul
+from flagmega.compiler.core.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_quantize_activation import nvfp4_quantize_activation
+from flagmega.compiler.core.dialects.quantized.nvfp4.ops.ops import AMAX_TILE, decode_operands, quantize_activation
 
 GEMM_MMA = "mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue4m3"
 DENSE_MMA = "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32"
@@ -21,7 +21,7 @@ QUANT_PTX = ("cvt.rn.satfinite.e2m1x2.f32", "cvt.rn.satfinite.e4m3x2.f32")
 AMAX_SIG = dict(X="*bf16", A="*fp32")
 QUANT_SIG = dict(X="*bf16", A="*fp32", Q="*u8", S="*u8", G="*fp32")
 GEMM_SIG = dict(A="*u8", AS="*u8", AG="*fp32", B="*u8", BS="*u8", BG="*fp32", O="*bf16")
-DENSE_SIG = dict(X="*bf16", W="*bf16", O="*bf16")
+DENSE_SIG = dict(X="*bf16", W="*bf16", OUTPUT="*bf16")
 
 TILES = ((64, 64, 128), (128, 64, 128), (128, 128, 128), (128, 256, 128), (128, 128, 256))
 LARGE = ((4096, 4096, 4096), (4096, 24576, 4096), (4096, 4096, 12288))
@@ -81,7 +81,7 @@ def _compile(job):
         "amax": (nvfp4_amax_partials, AMAX_SIG, ()),
         "quant": (nvfp4_quantize_activation, QUANT_SIG, QUANT_PTX),
         "gemm": (nvfp4_dot_scaled_matmul, GEMM_SIG, (GEMM_MMA,)),
-        "dense": (dense_projection_sm120, DENSE_SIG, (DENSE_MMA,)),
+        "dense": (contiguous_matmul_sm120, DENSE_SIG, (DENSE_MMA,)),
     }[kind]
     try:
         row = compile_case(fn, signature, {**constants, "TASK": None}, warps, stages, label, verbose=False)

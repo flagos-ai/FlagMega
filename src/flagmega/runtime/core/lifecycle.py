@@ -7,7 +7,7 @@ from __future__ import annotations
 from enum import Enum
 
 from flagmega.errors import RuntimeContractError
-from flagmega.runtime.core.device_backend import ACCELERATOR_TYPES, device_namespace, synchronize_device
+from flagmega.runtime.hal import ACCELERATOR_TYPES, device_namespace, synchronize_device
 
 
 class RuntimeState(str, Enum):

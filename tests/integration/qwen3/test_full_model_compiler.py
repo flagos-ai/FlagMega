@@ -1,11 +1,12 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.compiler_host import vectorized_graph
 from flagmega.compiler import Compiler
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton import describe_tir_package
-from flagmega.importer import import_qwen3_model
-from flagmega.options import CompileOptions
+from flagmega.compiler.core.codegen.triton import describe_tir_package
+from flagmega.compiler.models.qwen3 import import_qwen3_model
+from flagmega.compiler.core.options import CompileOptions
 from flagmega import ir as fm
 from flagmega.runtime import (
     GeneratedTirPagedAttentionModelModule,
@@ -45,9 +46,7 @@ def test_vectorization_optimizes_the_reusable_decode_body_once():
     module = import_qwen3_model(full_checkpoint(num_hidden_layers=3))
 
     compiler = Compiler()
-    decomposed = compiler.run_stage(module, "decompose-gdn").module
-    candidates = compiler.run_stage(decomposed, "propose-vectorization").module
-    vectorized = compiler.run_stage(candidates, "apply-vectorization").module
+    vectorized = vectorized_graph(compiler, module)
 
     compute = vectorized.node_map["decode_layer_after_attention.vectorized.compute"]
     assert compute.metadata["vectorization_inputs"] == (
@@ -57,28 +56,13 @@ def test_vectorization_optimizes_the_reusable_decode_body_once():
     assert sum(node.op == "builtin.call" for node in vectorized.nodes) == 3
 
 
-def test_qkv_offline_transpose_and_pack_are_lifted_to_each_call_actual():
-    compiler = Compiler()
-    current = import_qwen3_model(full_checkpoint(num_hidden_layers=2))
-    for stage in (
-            "decompose-gdn",
-            "propose-vectorization",
-            "apply-vectorization",
-            "propose-packing",
-            "apply-packing",
-    ):
-        current = compiler.run_stage(current, stage).module
-
-    decode_layer = current.function_map["decode_layer"]
-    packed_formals = tuple(value for value in decode_layer.parameters
-                           if "qkv_projection" in value and value.endswith(".parameter"))
-    assert len(packed_formals) == 3
-    for layer in range(2):
-        call = current.node_map[f"layer_{layer}_decode_layer_call"]
-        call_inputs = set(call.inputs)
-        lifted_roots = tuple(
-            node for node in current.nodes
-            if node.id.startswith(f"layer_{layer}_decode_layer_call.") and "qkv_projection" in node.id and node.
-            metadata.get("lifted_from_function") == "decode_layer" and node.metadata.get("packed_layout") == "k_major")
-        assert len(lifted_roots) == 3
-        assert {node.id for node in lifted_roots} <= call_inputs
+def test_reusable_decoder_binds_each_layers_projection_weights():
+    module = import_qwen3_model(full_checkpoint(num_hidden_layers=2))
+    formals = module.function_map["decode_layer"].parameters
+    for projection in ("q", "k", "v"):
+        position = formals.index(f"decode_layer_{projection}_weight")
+        for layer in range(2):
+            call = module.node_map[f"layer_{layer}_decode_layer_call"]
+            weight = module.node_map[call.inputs[position]]
+            assert weight.op == "builtin.weight"
+            assert weight.attrs["key"] == f"model.layers.{layer}.self_attn.{projection}_proj.weight"

@@ -1,0 +1,16 @@
+{
+  "entries": {
+    ".": {
+      "artifact_path": "/mnt/nvme/flagmega-serve/qwen4-k3-64k-v2-full",
+      "artifact_sha256": "42b4de983a644286ac9772a836aef6c685a94c075dc979219128212a077dcf52",
+      "files": {
+        "generated/generated_kernels.cpp": "e1ad12c54ac0bb9c86906c83b54d4c26dcfe99f870bb318ab7672dc10f46bebb",
+        "ir/buckets/decode/bufferized_tir/final.script": "6af091cb0dc168657010385a61e6f35e697b0a5c2426101e3b844a382a9fe5a8",
+        "ir/buckets/prefill/bufferized_tir/final.script": "d7100e10f5e417648d4c8ee22c4c5ec6d0728a039a13cd19d635e16f3b8fde5d",
+        "ir/bufferized_tir/final.script": "d7100e10f5e417648d4c8ee22c4c5ec6d0728a039a13cd19d635e16f3b8fde5d"
+      },
+      "target": "spacemit-k3"
+    }
+  },
+  "schema": "flagmega.optimize.published-artifacts/v1"
+}

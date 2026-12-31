@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from flagmega.optimize.artifacts import verify_published
+from flagmega.optimize.publishing.artifacts import verify_published
 
 
 EXAMPLE = (
@@ -32,7 +32,7 @@ def published_bundle():
 def test_h800_publication_matches_the_canonical_artifact(published_bundle):
     assert verify_published(
         published_bundle,
-        expected_best_sha256="f5f9afa467952f1f93d15e47618aee9f5d1465130a71ed0273a8c6e675a037c7",
+        expected_best_sha256="07a01c67ff2e88402c8fb14a372ffca1b08697aae050347cf661d4d05f4a669d",
         allow_superseded=False,
     ) == []
 
@@ -46,7 +46,7 @@ def test_h800_published_kernel_helper_imports_resolve(published_bundle):
     ]
     assert imports
     for node in imports:
-        assert node.module.startswith("flagmega.runtime.backends.triton.kernels.")
+        assert node.module.startswith("flagmega.compiler.core.codegen.triton.kernels.")
         module = importlib.import_module(node.module)
         for symbol in node.names:
             assert getattr(module, symbol.name) is not None, (node.module, symbol.name)
@@ -93,7 +93,7 @@ def test_propose_tir_starts_from_explicit_ir_and_propagates_review_required(monk
     [command] = commands
     assert command[0] == "compile"
     assert command[command.index("--input") + 1] == str(ir)
-    assert command[command.index("--stop-after") + 1] == "propose-tir"
+    assert command[command.index("--stop-after") + 1] == "fuse-regions"
     assert "--model" not in command
     assert "--checkpoint" not in command
     assert "--placement" not in command

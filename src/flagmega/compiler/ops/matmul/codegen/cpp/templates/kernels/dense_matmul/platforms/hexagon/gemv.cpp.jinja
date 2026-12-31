@@ -1,0 +1,245 @@
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% if cpp_section | default("dense_matmul_hexagon_gemv") == "dense_matmul_hexagon_gemv" %}
+// flagmega-kernel: dense_matmul/gemv platform=hexagon
+{# Hexagon v73/v81 HVX FP32 GEMV (e.g. Qwen4 output_hc_down 256x8192 and output_hc_up 8192x256).
+   When M=1, N%32==0, FP32 operands, and weight is in panel-32 layout [(n/32)*K*32 + k*32 + (n%32)],
+   streams 32-float HVX panels across all pool workers with exact 23-bit qf32 accumulation. #}
+#include <ftt/arch/hexagon/vector_ops.h>
+#include <ftt/arch/hexagon/runtime.h>
+{% if render_calls is defined %}
+{% for call in render_calls %}
+{% if call.family == "dense_matmul" and call.variant == "gemv" %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+    auto *const ftt_source = {{ call.source | cppexpr }};
+    auto *const ftt_weight = {{ call.weight | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+{% if call.local_m_capacity == 1 and (call.local_n_capacity % 32) == 0 %}
+    if constexpr (std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_source)>>, float>
+                  && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_weight)>>, float>
+                  && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<decltype(ftt_result)>>, float>) {
+        constexpr ftt::dim_t ftt_N = {{ call.local_n_capacity }}LL;
+        constexpr ftt::dim_t ftt_K = {{ call.local_k_capacity }}LL;
+        constexpr ftt::dim_t ftt_panels = ftt_N / 32LL;
+        static int ftt_fast_panel;  // 0 unchecked, 1 panel-32 dense, -1 fallback
+        static ftt::dim_t ftt_src_base, ftt_w_base, ftt_dst_base;
+        if (!ftt_fast_panel) {
+            bool ok = true;
+            auto src_off = [&](ftt::dim_t dense_local_k_offsets) -> ftt::dim_t {
+                const ftt::dim_t dense_global_k = {{ call.global_k | cppexpr }};
+                (void)dense_global_k;
+                return {{ call.source_offset | cppexpr }};
+            };
+            auto dst_off = [&](ftt::dim_t dense_local_n_offsets) -> ftt::dim_t {
+                const ftt::dim_t dense_global_n = {{ call.global_n | cppexpr }};
+                (void)dense_global_n;
+                return {{ call.result_offset | cppexpr }};
+            };
+            auto w_off = [&](ftt::dim_t dense_local_n_offsets, ftt::dim_t dense_local_k_offsets) -> ftt::dim_t {
+                const ftt::dim_t dense_global_n = {{ call.global_n | cppexpr }};
+                const ftt::dim_t dense_global_k = {{ call.global_k | cppexpr }};
+                (void)dense_global_n;
+                (void)dense_global_k;
+                return {{ call.weight_offset | cppexpr }};
+            };
+            ftt_src_base = src_off(0);
+            ftt_dst_base = dst_off(0);
+            ftt_w_base = w_off(0, 0);
+            for (ftt::dim_t k = 0; ok && k < ftt_K; ++k) {
+                const ftt::dim_t dense_local_k_offsets = k;
+                const ftt::dim_t dense_global_k = {{ call.global_k | cppexpr }};
+                (void)dense_global_k;
+                ok = ({{ call.source_active | cppexpr }}) && (src_off(k) == ftt_src_base + k);
+            }
+            for (ftt::dim_t n = 0; ok && n < ftt_N; ++n) {
+                const ftt::dim_t dense_local_n_offsets = n;
+                const ftt::dim_t dense_global_n = {{ call.global_n | cppexpr }};
+                (void)dense_global_n;
+                ok = ({{ call.result_active | cppexpr }}) && (dst_off(n) == ftt_dst_base + n);
+            }
+            for (ftt::dim_t p = 0; ok && p < ftt_panels; ++p) {
+                const ftt::dim_t n0 = p * 32LL;
+                ok = w_off(n0, 0) == ftt_w_base + p * ftt_K * 32LL
+                  && w_off(n0 + 1, 0) == ftt_w_base + p * ftt_K * 32LL + 1LL
+                  && w_off(n0 + 31, 0) == ftt_w_base + p * ftt_K * 32LL + 31LL
+                  && (ftt_K <= 1 || w_off(n0, 1) == ftt_w_base + p * ftt_K * 32LL + 32LL)
+                  && (ftt_K <= 1 || w_off(n0 + 31, ftt_K - 1) == ftt_w_base + (p + 1) * ftt_K * 32LL - 1LL);
+            }
+            ftt_fast_panel = ok ? 1 : -1;
+        }
+        if (ftt_fast_panel > 0) {
+            const float *const x = ftt_source + ftt_src_base;
+            const float *const w_base = ftt_weight + ftt_w_base;
+            float *const y = ftt_result + ftt_dst_base;
+            ftt::hexagon::parallel_for(ftt_panels, [&](ftt::dim_t p0, ftt::dim_t p1) {
+                constexpr bool ftt_panel_fits_l2f = (ftt_K * 128LL <= 0xffffLL);
+                for (ftt::dim_t p = p0; p < p1; ++p) {
+                    const float *const wp = w_base + p * ftt_K * 32LL;
+                    if constexpr (ftt_panel_fits_l2f) {
+                        if (p + 1 < p1) {
+                            const uint64_t pb = uint64_t(ftt_K) * 128ull;
+                            Q6_l2fetch_AP(const_cast<float *>(wp + ftt_K * 32LL), (pb << 32) | (pb << 16) | 1ull);
+                        }
+                    } else {
+                        const uint64_t cb = 64ull * 128ull;  // 8 KiB
+                        Q6_l2fetch_AP(const_cast<float *>(wp), (cb << 32) | (cb << 16) | 1ull);
+                    }
+                    HVX_Vector a0 = Q6_V_vzero(), a1 = Q6_V_vzero(), a2 = Q6_V_vzero(), a3 = Q6_V_vzero();
+                    ftt::dim_t k = 0;
+                    for (; k + 4 <= ftt_K; k += 4) {
+                        if constexpr (!ftt_panel_fits_l2f) {
+                            if ((k & 63LL) == 0 && k + 64LL < ftt_K) {
+                                const uint64_t rem = uint64_t(ftt_K - (k + 64LL));
+                                const uint64_t cb = (rem < 64ull ? rem : 64ull) * 128ull;
+                                Q6_l2fetch_AP(const_cast<float *>(wp + (k + 64LL) * 32LL),
+                                              (cb << 32) | (cb << 16) | 1ull);
+                            }
+                        }
+                        const HVX_Vector w0 = *reinterpret_cast<const HVX_UVector *>(wp + (k + 0) * 32LL);
+                        const HVX_Vector w1 = *reinterpret_cast<const HVX_UVector *>(wp + (k + 1) * 32LL);
+                        const HVX_Vector w2 = *reinterpret_cast<const HVX_UVector *>(wp + (k + 2) * 32LL);
+                        const HVX_Vector w3 = *reinterpret_cast<const HVX_UVector *>(wp + (k + 3) * 32LL);
+#if defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
+                        a0 = Q6_Vqf32_vadd_Vqf32Vqf32(a0, Q6_Vqf32_vmpy_VsfRsf(w0, ftt::hexagon::f32_bits(x[k + 0])));
+                        a1 = Q6_Vqf32_vadd_Vqf32Vqf32(a1, Q6_Vqf32_vmpy_VsfRsf(w1, ftt::hexagon::f32_bits(x[k + 1])));
+                        a2 = Q6_Vqf32_vadd_Vqf32Vqf32(a2, Q6_Vqf32_vmpy_VsfRsf(w2, ftt::hexagon::f32_bits(x[k + 2])));
+                        a3 = Q6_Vqf32_vadd_Vqf32Vqf32(a3, Q6_Vqf32_vmpy_VsfRsf(w3, ftt::hexagon::f32_bits(x[k + 3])));
+#else
+                        a0 = Q6_Vqf32_vadd_Vqf32Vqf32(a0, Q6_Vqf32_vmpy_VsfVsf(w0, Q6_V_vsplat_R(ftt::hexagon::f32_bits(x[k + 0]))));
+                        a1 = Q6_Vqf32_vadd_Vqf32Vqf32(a1, Q6_Vqf32_vmpy_VsfVsf(w1, Q6_V_vsplat_R(ftt::hexagon::f32_bits(x[k + 1]))));
+                        a2 = Q6_Vqf32_vadd_Vqf32Vqf32(a2, Q6_Vqf32_vmpy_VsfVsf(w2, Q6_V_vsplat_R(ftt::hexagon::f32_bits(x[k + 2]))));
+                        a3 = Q6_Vqf32_vadd_Vqf32Vqf32(a3, Q6_Vqf32_vmpy_VsfVsf(w3, Q6_V_vsplat_R(ftt::hexagon::f32_bits(x[k + 3]))));
+#endif
+                    }
+                    for (; k < ftt_K; ++k) {
+                        const HVX_Vector w0 = *reinterpret_cast<const HVX_UVector *>(wp + k * 32LL);
+#if defined(__HEXAGON_ARCH__) && (__HEXAGON_ARCH__ >= 79)
+                        a0 = Q6_Vqf32_vadd_Vqf32Vqf32(a0, Q6_Vqf32_vmpy_VsfRsf(w0, ftt::hexagon::f32_bits(x[k])));
+#else
+                        a0 = Q6_Vqf32_vadd_Vqf32Vqf32(a0, Q6_Vqf32_vmpy_VsfVsf(w0, Q6_V_vsplat_R(ftt::hexagon::f32_bits(x[k]))));
+#endif
+                    }
+                    const HVX_Vector sum = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vadd_Vqf32Vqf32(
+                        Q6_Vqf32_vadd_Vqf32Vqf32(a0, a1), Q6_Vqf32_vadd_Vqf32Vqf32(a2, a3)));
+                    *reinterpret_cast<HVX_UVector *>(y + p * 32LL) = sum;
+                }
+            });
+            return;
+        }
+    }
+{% endif %}
+{% if call.local_m_capacity != 1 %}
+    for (ftt::dim_t dense_local_m = 0; dense_local_m < {{ call.local_m_capacity }}LL; ++dense_local_m) {
+{% endif %}
+    ftt::hexagon::parallel_for({{ call.local_n_capacity }}LL, [&](ftt::dim_t ftt_begin, ftt::dim_t ftt_end) {
+        for (ftt::dim_t dense_local_n_offsets = ftt_begin; dense_local_n_offsets < ftt_end; ++dense_local_n_offsets) {
+            const ftt::dim_t dense_global_n = {{ call.global_n | cppexpr }};
+            (void)dense_global_n;
+            if (!({{ call.result_active | cppexpr }})) continue;
+            float dense_accumulator = 0.0f;
+            for (ftt::dim_t dense_local_k_offsets = 0; dense_local_k_offsets < {{ call.local_k_capacity }}LL; ++dense_local_k_offsets) {
+                const ftt::dim_t dense_global_k = {{ call.global_k | cppexpr }};
+                (void)dense_global_k;
+{% if not call.k_predicate_redundant %}
+                if (!({{ call.source_active | cppexpr }})) continue;
+{% endif %}
+                dense_accumulator += ftt::to_float(ftt_weight[{{ call.weight_offset | cppexpr }}])
+                                   * ftt::to_float(ftt_source[{{ call.source_offset | cppexpr }}]);
+            }
+            ftt_result[{{ call.result_offset | cppexpr }}] = ftt::store_as(ftt_result, dense_accumulator);
+        }
+    });
+{% if call.local_m_capacity != 1 %}
+    }
+{% endif %}
+}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% elif cpp_section == "sme_batches" %}
+    {
+        float ftt_sme_sums[] = { {{ sme_accumulators | join(", ") }} };
+        ftt::kernels::staged_matmul<{{ sme_batch }}, {{ sme_projections }},
+            {{ sme_partial_streams | default(0) }}, {{ chunk }}, {{ sme_groups }},
+            {{ sme_concurrency }}, {{ sme_lane }}, {{ "false" if platform == "cpu" else "true" }}>(
+            {{ sme_act }}, ftt_sme_sums,
+            [](const ftt::bfloat16_t *p) { return ftt::{{ run_load }}<{{ chunk }}>(p); },
+{% if platform == "cpu" %}
+            [&](ftt::dim_t group, int, int i, int p) {
+                const ftt::bfloat16_t *weights[] = {
+{% for source in sme_sources %}
+                    static_cast<const ftt::bfloat16_t *>(ftt::arch::sme_source_ptr({{ source }})),
+{% endfor %}
+                };
+                return ftt::{{ run_load }}<{{ chunk }}>(weights[p] + (group + {{ sme_goff }}
+                    + i * {{ sme_concurrency }}LL) * {{ sme_stride }} + {{ sme_run }});
+            },
+            [](ftt::dim_t, int) {}, [](bool = false) {}, [] {});
+{% else %}
+            [&](ftt::dim_t, int slot, int i, [[maybe_unused]] int p) {
+                return ftt::load_run<{{ chunk }}>(
+                    &{{ sme_buffer }}[{{ sme_warp }}][slot + i]{% if sme_projections == 2 %}[p]{% endif %}[{{ sme_run }}]);
+            },
+            [&](ftt::dim_t group, int slot) {
+                if ({{ sme_issuer_lane }} != 0) return;
+{% for projection in range(sme_projections) %}
+{% for i in range(sme_batch) %}
+                {{ sme_group_copy | default("ftt::arch::sme_copy_block_from", true) }}(
+                    &{{ sme_buffer }}[{{ sme_warp }}][slot + {{ i }}]{% if sme_projections == 2 %}[{{ projection }}]{% endif %}[0],
+                    {{ sme_sources[projection] }},
+                    (group + {{ sme_goff }} + {{ i * sme_concurrency }}LL){% if not sme_group_copy | default(false) %} * {{ sme_stride }} * 2LL{% endif %});
+{% endfor %}
+{% endfor %}
+            },
+            [](bool flush = false) {
+                if (flush) ftt::arch::sme_wait_pending<0>();
+                else ftt::arch::sme_wait_pending<{{ sme_batch * sme_projections }}>();
+            },
+            [] { ftt::arch::sme_read_drain(); });
+{% endif %}
+{% for sum in sme_accumulators %}
+        {{ sum }} = ftt_sme_sums[{{ loop.index0 }}];
+{% endfor %}
+    }
+{% elif cpp_section == "dense_matmul_espressif_esp32p4_gemv" %}
+// flagmega-kernel: dense_matmul/gemv platform=espressif/esp32p4
+{% macro scalar_gemv(call) %}
+{% with render_calls = [call], dense_matmul_variant = "gemv" %}
+{% with cpp_section = "dense_matmul" %}{% include "shared/matmul/dense_matmul.cpp.jinja" %}{% endwith %}
+{% endwith %}
+{% endmacro %}
+{% for call in render_calls if call.family == "dense_matmul" and call.variant == "gemv" %}
+{% set n = call.local_n_capacity %}
+{% set k = call.local_k_capacity %}
+{% set max_f32_elements = (2 ** 31 - 1) // 4 %}
+{# Only bypass the scalar address and mask expressions for a full row-major slice. #}
+{% if call.local_m_capacity == 1 and block_threads == 1 and call.packed_layout is none
+      and call.semantic_attrs.get("transpose_b", False) and not call.semantic_attrs.get("transpose_a", False)
+      and call.weight_k_contiguity == 1 and call.weight_itemsize == 4 and call.output_type == "tl.float32"
+      and k == call.global_k_size and n == call.global_n_size and n * k <= max_f32_elements
+      and call.inputs | length == 2
+      and call.inputs[0].buffers[0].abi.scalar_dtype == "float32"
+      and call.inputs[1].buffers[0].abi.scalar_dtype == "float32"
+      and call.global_k | cppexpr == "dense_local_k_offsets" and call.global_n | cppexpr == "dense_local_n_offsets"
+      and call.source_offset | cppexpr == "((0LL * " ~ k ~ "LL) + (dense_local_k_offsets * 1LL))"
+      and call.weight_offset | cppexpr == "((dense_global_n * " ~ k ~ "LL) + (dense_global_k * 1LL))"
+      and call.result_offset | cppexpr == "((0LL * " ~ n ~ "LL) + (dense_local_n_offsets * 1LL))"
+      and call.source_active | cppexpr == "((0LL < 1LL) && (dense_local_k_offsets < " ~ k ~ "LL))"
+      and call.result_active | cppexpr == "((0LL < 1LL) && (dense_local_n_offsets < " ~ n ~ "LL))" %}
+#if defined(__riscv_flen) && (__riscv_flen >= 32)
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+    auto *const ftt_source = {{ call.source | cppexpr }};
+    auto *const ftt_weight = {{ call.weight | cppexpr }};
+    auto *const ftt_result = {{ call.result | cppexpr }};
+    ftt::arch::gemv_f32_nt<{{ n }}, {{ k }}>(ftt_source, ftt_weight, ftt_result);
+}
+#else
+{{ scalar_gemv(call) }}
+#endif
+{% else %}
+{{ scalar_gemv(call) }}
+{% endif %}
+{% endfor %}
+{% endif %}

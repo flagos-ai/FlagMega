@@ -11,8 +11,11 @@ from typing import Any
 
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir.bufferization.physical_buffer import AffinePlacement
+from flagmega.ir.types.data_type import data_type
+from flagmega.ir.types.quantized_type import QuantEncoding, quant_encoding
 
 EXPERT_BANK_SCHEMA = "flagmega.expert-bank/v1"
+TIERED_BANK_SCHEMA = "flagmega.tiered-bank/v1"
 I64_MAX = (1 << 63) - 1
 IQ3S_GRID_SHA256 = "bd1af4945a1717c65610b0284e4628b9a1ba3b306fae3a06f6e5f597356e349f"
 STAGE_SLOT_BYTES = 1_974_272
@@ -100,6 +103,115 @@ class NVFP4ExpertLayout:
 
 
 @dataclass(frozen=True)
+class TieredWeightBankLayout:
+    """Format-agnostic tiered bank layout for any dense or quantized indexed weight family."""
+
+    bank_id: str
+    num_layers: int
+    num_experts: int
+    top_k: int
+    component_shapes: tuple[tuple[int, int], ...]
+    logical_dtype: str
+    encoding: str | None
+    resident_count: int | None
+    resident_ids: tuple[tuple[int, ...], ...] | None = None
+
+    def __post_init__(self):
+        if not self.bank_id or not isinstance(self.bank_id, str):
+            raise IRVerificationError("TieredWeightBankLayout requires a non-empty bank_id.")
+        if (any(type(v) is not int or v <= 0 for v in (self.num_layers, self.num_experts, self.top_k))
+                or self.top_k > self.num_experts or not self.component_shapes):
+            raise IRVerificationError("Invalid TieredWeightBankLayout geometry.")
+        shapes = tuple((int(r), int(w)) for r, w in self.component_shapes)
+        if any(r <= 0 or w <= 0 for r, w in shapes):
+            raise IRVerificationError("TieredWeightBankLayout component shapes must be positive.")
+        object.__setattr__(self, "component_shapes", shapes)
+        object.__setattr__(self, "logical_dtype", data_type(self.logical_dtype).value)
+        if self.resident_ids is None:
+            if type(self.resident_count) is not int or not 0 <= self.resident_count <= self.num_experts:
+                raise IRVerificationError("Invalid TieredWeightBankLayout prefix residency.")
+        else:
+            rows = tuple(tuple(int(e) for e in row) for row in self.resident_ids)
+            if self.resident_count is not None or len(rows) != self.num_layers:
+                raise IRVerificationError("Invalid TieredWeightBankLayout ranked residency.")
+            for row in rows:
+                if (any(not 0 <= e < self.num_experts for e in row)
+                        or any(left >= right for left, right in zip(row, row[1:], strict=False))):
+                    raise IRVerificationError("TieredWeightBankLayout resident_ids must be sorted and unique.")
+            object.__setattr__(self, "resident_ids", rows)
+
+    def resident_experts(self, layer: int):
+        return range(self.resident_count) if self.resident_ids is None else self.resident_ids[layer]
+
+    @property
+    def total_resident_count(self) -> int:
+        if self.resident_ids is None:
+            return self.num_layers * int(self.resident_count or 0)
+        return sum(len(row) for row in self.resident_ids)
+
+    @property
+    def total_cold_count(self) -> int:
+        return self.num_layers * self.num_experts - self.total_resident_count
+
+    @staticmethod
+    def component_bytes_for(rows: int, width: int, logical_dtype: str, encoding: str | None) -> int:
+        if encoding is None:
+            raw = rows * width * data_type(logical_dtype).itemsize
+        elif encoding.lower() == "nvfp4":
+            raw = rows * (width // 2 + width // NVFP4_GROUP_SIZE) + 4
+        else:
+            enc: QuantEncoding = quant_encoding(encoding)
+            blocks = (rows * width + enc.block_elements - 1) // enc.block_elements
+            raw = blocks * enc.block_bytes
+        return (raw + 127) // 128 * 128
+
+    @property
+    def components(self) -> tuple[tuple[int, int], ...]:
+        offset = 0
+        out = []
+        for rows, width in self.component_shapes:
+            nbytes = self.component_bytes_for(rows, width, self.logical_dtype, self.encoding)
+            out.append((offset, nbytes))
+            offset += nbytes
+        return tuple(out)
+
+    @property
+    def expert_bytes(self) -> int:
+        return sum(nbytes for _, nbytes in self.components)
+
+    @property
+    def slot_bytes(self) -> int:
+        return (self.expert_bytes + 4095) // 4096 * 4096
+
+    @property
+    def resident_bytes(self) -> int:
+        return self.total_resident_count * self.slot_bytes
+
+    @property
+    def cold_bytes(self) -> int:
+        return self.total_cold_count * self.slot_bytes
+
+    def to_data(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "schema": TIERED_BANK_SCHEMA,
+            "bank_id": self.bank_id,
+            "num_layers": self.num_layers,
+            "num_experts": self.num_experts,
+            "top_k": self.top_k,
+            "component_shapes": [list(shape) for shape in self.component_shapes],
+            "logical_dtype": self.logical_dtype,
+            "encoding": self.encoding,
+            "slot_bytes": self.slot_bytes,
+            "resident_bytes": self.resident_bytes,
+            "cold_bytes": self.cold_bytes,
+            "resident_count": self.resident_count,
+        }
+        if self.resident_ids is not None:
+            data["resident_ids"] = [list(row) for row in self.resident_ids]
+        return data
+
+
+@dataclass(frozen=True)
 class ExpertBankRoot:
     name: str
     dtype: str
@@ -174,13 +286,14 @@ class ExpertBank:
 
 @dataclass(frozen=True)
 class AffinePoolSize:
-    """Symbolic affine pool size ``fixed_bytes + linear_bytes * S`` over ``[lower_bound, upper_bound]``."""
+    """Symbolic pool size with an affine bound for nested call frames."""
 
     symbol: str
     lower_bound: int
     upper_bound: int
     fixed_bytes: int
     linear_bytes: int
+    size_terms: tuple[tuple[int, int], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.symbol, str) or not self.symbol.isidentifier():
@@ -191,20 +304,41 @@ class AffinePoolSize:
                 raise IRSchemaError(f"AffinePoolSize {field_name} must be a non-negative integer.")
         if self.lower_bound >= self.upper_bound:
             raise IRSchemaError("AffinePoolSize requires lower_bound < upper_bound.")
-        if self.linear_bytes <= 0:
-            raise IRSchemaError("AffinePoolSize requires positive linear_bytes.")
+        if self.linear_bytes == 0 and not self.size_terms:
+            raise IRSchemaError("AffinePoolSize requires positive linear_bytes without size terms.")
+        for base, stride in self.size_terms:
+            if any(type(value) is not int or value < 0 for value in (base, stride)):
+                raise IRSchemaError("AffinePoolSize terms require non-negative integer coefficients.")
+            for tokens in (self.lower_bound, self.upper_bound):
+                if base + stride * tokens > self.fixed_bytes + self.linear_bytes * tokens:
+                    raise IRSchemaError("AffinePoolSize term exceeds the call frame bound.")
+        if self.nbytes_for(self.upper_bound) != self.fixed_bytes + self.linear_bytes * self.upper_bound:
+            raise IRSchemaError("AffinePoolSize upper bound differs from the call frame bound.")
 
     def nbytes_for(self, value: int) -> int:
-        return self.fixed_bytes + self.linear_bytes * int(value)
+        value = int(value)
+        return max(base + stride * value for base, stride in self.terms)
+
+    @property
+    def terms(self) -> tuple[tuple[int, int], ...]:
+        return self.size_terms or ((self.fixed_bytes, self.linear_bytes),)
+
+    def contains(self, placement: AffinePlacement) -> bool:
+        end_base = placement.start_base + placement.size_base
+        end_stride = placement.start_stride + placement.size_stride
+        return any(end_base <= base and end_stride <= stride for base, stride in self.terms)
 
     def to_data(self) -> dict[str, object]:
-        return {
+        data = {
             "symbol": self.symbol,
             "lower_bound": self.lower_bound,
             "upper_bound": self.upper_bound,
             "fixed_bytes": self.fixed_bytes,
             "linear_bytes": self.linear_bytes,
         }
+        if self.size_terms:
+            data["size_terms"] = [list(term) for term in self.size_terms]
+        return data
 
     @classmethod
     def from_data(cls, data: Mapping[str, Any]) -> AffinePoolSize:
@@ -214,6 +348,7 @@ class AffinePoolSize:
             upper_bound=int(data["upper_bound"]),
             fixed_bytes=int(data["fixed_bytes"]),
             linear_bytes=int(data["linear_bytes"]),
+            size_terms=tuple(tuple(term) for term in data.get("size_terms", ())),
         )
 
 

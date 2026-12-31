@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import torch
 
-from flagmega.evaluator import create_paged_attention_state
-from flagmega.importer import MemoryCheckpoint, TensorInfo
+from flagmega.compiler.core.evaluator import create_paged_attention_state
+from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
 from flagmega.ir import DType
 
 PREFIX = "model.layers.0."
