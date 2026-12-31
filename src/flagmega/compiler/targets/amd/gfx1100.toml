@@ -59,3 +59,7 @@ cooperative_single_token = true
 
 [catalog.override_contract."tir.ragged_paged_attention.portable"]
 cooperative_single_token = true
+
+[catalog.override_parameters."tir.dense_matmul.scalar_gemv"]
+# Issue four independent output rows per workgroup tile using scalar storage.
+tile_n = 4
