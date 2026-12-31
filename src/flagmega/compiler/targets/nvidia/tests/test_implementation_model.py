@@ -17,11 +17,11 @@ from flagmega.errors import CodegenError, IRVerificationError
 import pytest
 
 
-def _dense_module(*, rows=1, dtype="bfloat16", distributed=False):
+def _dense_module(*, rows=1, width=128, dtype="bfloat16", distributed=False):
     builder = fm.IRBuilder(dialect="high_level", stage="distribute")
     activation = fm.tensor_type(dtype, (rows, 128))
-    weight = fm.tensor_type(dtype, (128, 128))
-    output_type = activation
+    weight = fm.tensor_type(dtype, (width, 128))
+    output_type = fm.tensor_type(dtype, (rows, width))
     if distributed:
         placement = fm.Placement((2,), "x", "b")
         replicas = fm.SBP.broadcast()
@@ -79,6 +79,19 @@ def test_sm90_dense_gemv_tiles_bf16_cooperative_decode(rows, dtype, distributed,
         assert selected.id == candidate_id
         assert selected.parameters["tile_n"] == 8
         assert selected.parameters["block_k"] == 128
+
+
+def test_sm90_wide_cooperative_gemv_accepts_a_partial_tma_output_tile():
+    target = NvidiaSm90Target()
+    module = _dense_module(width=2374, distributed=True)
+    proposed = target.tir_selection_policy.propose(module, target)
+    point = next(value for value in proposed.selection_points if value.id == "tir.output")
+    selected = next(candidate for candidate in point.candidates if candidate.id == point.default_candidate)
+
+    assert selected.id == "tir.dense_matmul.sm90_cooperative_tma_gemv"
+    assert selected.parameters["tile_n"] == 64
+    assert selected.parameters["block_k"] == 128
+    assert selected.facts["host_tensor_descriptor"]
 
 
 def test_selected_tir_records_and_revalidates_the_concrete_implementation_model():
