@@ -9,6 +9,7 @@ from flagmega import ir as fm
 from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.compiler.core.codegen.triton.families.selection.loader import portable_triton_implementation_model
+from flagmega.compiler.targets.nvidia.sm90.target import NvidiaSm90Target
 
 
 @pytest.mark.parametrize("variant", ("add", "mul", "silu", "cast"))
@@ -39,3 +40,17 @@ def test_unpacked_cast_keeps_scalar_ir_but_emits_parallel_tile(tmp_path):
     source = read_program_sources(tmp_path / "generated")
     assert "tl.range(0, 4096, 256)" in source
     assert "tl.range(0, 4096, 1)" not in source
+
+
+@pytest.mark.parametrize(("width", "keep_scalar"), [(64, False), (512, True)])
+def test_sm90_only_avoids_large_tensor_repacks_at_projection_boundaries(width, keep_scalar):
+    class Graph(fm.Module):
+        def forward(self):
+            value = self.input("value", fm.tensor_type("float32", (1, width)))
+            weight = self.input("weight", fm.tensor_type("float32", (width, width)))
+            projection = fm.F.math.matmul(value, weight, transpose_b=True)
+            result = fm.F.math.add(projection, value, name="residual")
+            self.function("main", (value, weight), (result,))
+
+    module = Graph(dialect="high_level", stage="imported", entry="main").build()
+    assert NvidiaSm90Target().prefer_scalar_vectorization(module.node_map["residual"], module) is keep_scalar
