@@ -82,6 +82,7 @@ def test_selected_native_qkv_and_gate_execute_exact_binary_fraction_inputs(tmp_p
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
     from flagmega.compiler.core.importer import MemoryCheckpoint, TensorInfo
+    from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
     from flagmega.runtime import load
 
     class Graph(fm.Module):
@@ -98,9 +99,9 @@ def test_selected_native_qkv_and_gate_execute_exact_binary_fraction_inputs(tmp_p
 
     compiled = Compiler().compile(Graph(dialect="nn", stage="rewrite-graph", entry="main").build()).module
     implementations = [
-        k.dispatch.microkernel.implementation
-        for k in compiled.kernel_definitions
-        if k.dispatch.semantic_op == "math.matmul"
+        dispatch.microkernel.implementation
+        for node in compiled.nodes
+        if (dispatch := kernel_dispatch_for_call(compiled, node)) is not None and dispatch.semantic_op == "math.matmul"
     ]
     assert len(implementations) == 4
     assert all(implementation.startswith("tir.dense_matmul.") for implementation in implementations)

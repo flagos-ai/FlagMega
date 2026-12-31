@@ -177,7 +177,7 @@ def test_device_reuses_unchanged_program_compilation(tmp_path, monkeypatch):
     values = {
         "x": (torch.arange(128, device="cuda").reshape(1, 128) % 17 - 8).bfloat16() / 16,
         "a": torch.ones((64, 128), device="cuda", dtype=torch.bfloat16) / 8,
-        "b": torch.ones((32, 128), device="cuda", dtype=torch.bfloat16) / 4,
+        "b": torch.ones((32, 64), device="cuda", dtype=torch.bfloat16) / 4,
     }
     guards = [torch.full((n + 32, ), -123., device="cuda", dtype=torch.bfloat16) for n in (64, 32)]
     outputs = [value[16:-16].reshape(1, -1) for value in guards]
@@ -199,9 +199,10 @@ def test_device_reuses_unchanged_program_compilation(tmp_path, monkeypatch):
                 values["x"].add_(1 / 16)
                 capture.replay()
                 torch.cuda.synchronize()
-                for name, output in zip(("a", "b"), outputs, strict=True):
-                    gold = (values["x"].double() @ values[name].double().T).bfloat16()
-                    assert torch.equal(output, gold)
+                intermediate = (values["x"].double() @ values["a"].double().T).bfloat16()
+                final = (intermediate.double() @ values["b"].double().T).bfloat16()
+                assert torch.equal(outputs[0], intermediate)
+                assert torch.equal(outputs[1], final)
                 assert all(bool((guard[:16] == -123).all() & (guard[-16:] == -123).all()) for guard in guards)
         finally:
             runtime.close()

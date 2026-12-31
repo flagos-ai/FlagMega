@@ -244,8 +244,7 @@ def test_device_program_dag_matches_independent_fp64_and_captures(tmp_path):
             graph.replay()
             stream.synchronize()
             for name, weight in (("first", a), ("second", b)):
-                dense = weight.permute(1, 2, 0, 3, 4).reshape(weight.shape[1] * 8, 128)
-                torch.testing.assert_close(values[name], (x.double() @ dense.double().T).bfloat16(), rtol=0, atol=0)
+                torch.testing.assert_close(values[name], (x.double() @ weight.double().T).bfloat16(), rtol=0, atol=0)
             aliases = list(actuals)
             first = next(i for i, s in enumerate(runtime.external_arguments) if s["value"] == "first")
             second = next(i for i, s in enumerate(runtime.external_arguments) if s["value"] == "second")
