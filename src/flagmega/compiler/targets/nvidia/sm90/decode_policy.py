@@ -9,9 +9,8 @@ from flagmega.compiler.core.passes.distributed.search.independent_task_domain im
     supports_ordinary_dense_decode,
 )
 from flagmega.compiler.core.targets.graph_policies import FttExecutionDomainPolicy
-from flagmega.ir import DType, QuantizedTensorType, logical_type
+from flagmega.ir import DType, logical_type
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
-from flagmega.ir.schemas.decode_geometry import is_exact_single_token
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh, with_execution_mesh
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
@@ -37,19 +36,7 @@ class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
         ))
 
     def supports_iq4_xs_decode(self, module) -> bool:
-        """Identify fixed single-token decode graphs using native IQ4_XS expert banks."""
-        target = self.target
-        if (target.codegen_backend not in (None, "triton") or target._explicit_placement
-                or module.metadata.get("scope") != "text-decoder"
-                or module.metadata.get("kernel_program_kind") is not None
-                or not is_exact_single_token(module)):
-            return False
-        return any(
-            node.op == "nn.grouped_matmul"
-            and isinstance(weight := module.node_map[node.inputs[1]].type, QuantizedTensorType)
-            and weight.encoding.name == "iq4_xs"
-            for node in module.nodes
-        )
+        return self.supports_quantized_expert_decode(module, weight_encoding="iq4_xs")
 
     def prepare_ordinary_decode_graph(self, module):
         if not self._supports_pdl_decode(module):

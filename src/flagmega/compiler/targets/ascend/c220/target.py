@@ -43,6 +43,9 @@ class Ascend910Target(ConfiguredTarget):
     def with_topology(self, topology: DeviceTopologyProfile | str) -> "Ascend910Target":
         return _reconfigure_topology_target(self, topology)
 
+    def allow_scalar_boundary_repack_avoidance(self, module) -> bool:
+        return self.execution_domain_policy.supports_quantized_expert_decode(module, weight_encoding="q4_0")
+
     def _ordinary_domains(self, module):
         mesh = ExecutionMesh.fixed((1,), axes=("b",)).to_data()
         nodes = tuple(

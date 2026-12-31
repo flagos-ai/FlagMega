@@ -6,7 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from flagmega import ir
 from flagmega.compiler import targets
+from flagmega.compiler.core.importer.blocks.ffn import encoded_weight
 from flagmega.ir import Placement
 from flagmega.optimize.gates.generalization import evaluate_generalization_gate
 
@@ -32,6 +34,29 @@ def test_ascend_topology_rebinds_target(preset, count, grid):
     assert target.tir_selection_policy.workspace_annotator == target.machine.annotate_workspaces
     explicit = Placement(grid, "yx", "bb")
     assert target.with_placement(explicit).with_topology(original.machine.topology).options.placements == (explicit,)
+
+
+@pytest.mark.parametrize(
+    ("tokens", "encoding", "bank_bytes", "explicit_placement", "keep_scalar"),
+    [(1, "Q4_0", 144, False, True), (2, "Q4_0", 144, False, False),
+     (1, "Q4_0", 144, True, False), (1, "IQ4_XS", 136, False, False)],
+)
+def test_ascend_scopes_projection_repack_avoidance(tokens, encoding, bank_bytes, explicit_placement, keep_scalar):
+    class Graph(ir.Module):
+        def forward(self):
+            value = self.input("value", ir.tensor_type("float32", (tokens, 256)))
+            bank = self.input("bank", ir.tensor_type("uint8", (2, 64, bank_bytes)))
+            routes = self.input("routes", ir.tensor_type("int32", (tokens, 1)))
+            expert_weight = encoded_weight(bank, dtype=ir.DType.FLOAT32, encoding=encoding)
+            projected = ir.F.nn.grouped_matmul(value, expert_weight, routes)
+            activated = ir.F.math.silu(projected, name="activation")
+            self.function("main", (value, bank, routes), (activated,))
+
+    module = Graph(dialect="high_level", stage="imported", entry="main", metadata={"scope": "text-decoder"}).build()
+    target = targets.get_target("ascend-910").with_topology("ascend-910c-24aic")
+    if explicit_placement:
+        target = target.with_placement(target.options.placements[0])
+    assert target.prefer_scalar_vectorization(module.node_map["activation"], module) is keep_scalar
 
 
 def test_detect_ascend_topology(monkeypatch):
