@@ -115,6 +115,12 @@ def _bind_quantized_rule(impl, rule, tokens, width, k, params, *, lhs_node=None)
         )
     if scheme in ("nvfp4_gemv", "native_packed_gemv"):
         return bind_gemv_schedule(impl, rule, tokens, width, k, params)
+    if scheme == "ascend_q4_vocab":
+        from flagmega.compiler.ops.matmul.codegen.triton.bindings.platforms.ascend.c220.vocab import (
+            bind_q4_vocab_schedule,
+        )
+
+        return bind_q4_vocab_schedule(impl, rule, tokens, params)
     if scheme == "q6_k_projection":
         from flagmega.compiler.ops.matmul.codegen.triton.quantized.q6_k_projection import bind_projection_schedule
 
@@ -284,10 +290,12 @@ def quantized_matmul_call(raw):
         return {**base, "weight_ptr": _pointer(raw["inputs"][1]["buffers"][0])}
     source = _buffer(raw, "inputs", "lhs")
     _, k = _static_shape(source["abi"], "local_capacity_shape")
-    if scheme == "q6_k_projection":
+    if scheme in ("ascend_q4_vocab", "q6_k_projection"):
+        from flagmega.compiler.ops.matmul.codegen.triton.bindings.platforms.ascend.c220.vocab import encode_q4_vocab
         from flagmega.compiler.ops.matmul.codegen.triton.quantized.q6_k_projection import encode_q6_k_projection
 
-        return encode_q6_k_projection(raw, source, result, width, k)
+        encoders = {"ascend_q4_vocab": encode_q4_vocab, "q6_k_projection": encode_q6_k_projection}
+        return encoders[scheme](raw, source, result, width, k)
     if scheme == "native_packed_gemv":
         codes = _buffer(raw, "inputs", "rhs")
         return {

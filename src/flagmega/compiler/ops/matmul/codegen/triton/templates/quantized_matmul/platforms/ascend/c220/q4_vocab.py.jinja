@@ -1,0 +1,25 @@
+# flagmega-kernel: quantized_matmul/c220_q4_vocab platform=ascend architecture=c220
+{% for call in render_calls if call.family == "quantized_matmul" and call.variant == "c220_q4_vocab" %}
+{% if call.native_phase == "prepare" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.vocab_gemv import (
+    prepare_q4_fp8 as _flagmega_prepare_q4_fp8,
+)
+{% else %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.vocab_gemv import (
+    vocab_gemv as _flagmega_ascend_vocab_gemv,
+)
+{% endif %}
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+{% if call.native_phase == "prepare" %}
+    _flagmega_prepare_q4_fp8({{ call.source_ptr }}, {{ call.prepared_ptr }})
+{% else %}
+    _flagmega_ascend_vocab_gemv(
+        {{ call.prepared_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
+        tl.program_id(0), {{ call.cores }}, {{ call.k }}, {{ call.width }}, {{ call.tile }},
+        {{ call.block_tile }}, True,
+    )
+{% endif %}
+
+{% endfor %}

@@ -7,6 +7,17 @@ import triton
 import triton.language as tl
 
 from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.extensions import extract_slice
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.portable.fp8_roundtrip import fp8_roundtrip
+
+
+@triton.jit
+def prepare_q4_fp8(source, prepared):
+    offset = tl.program_id(0) * 32 + tl.arange(0, 32)
+    value = tl.load(source + offset).to(tl.float32)
+    maximum = tl.max(tl.abs(value), 0)
+    scale = tl.where(maximum > 0, maximum / 448.0, 1.0)
+    units = tl.clamp(value / scale, -448.0, 448.0)
+    tl.store(prepared + offset, fp8_roundtrip(units) * scale)
 
 
 @triton.jit
