@@ -121,7 +121,7 @@ def _bind_quantized_rule(impl, rule, tokens, width, k, params, *, lhs_node=None)
         )
 
         return bind_q4_vocab_schedule(impl, rule, tokens, params)
-    if scheme in ("q6_k_projection", "iq4_xs_prepared"):
+    if scheme in ("q6_k_projection", "iq4_xs_prepared", "q5_k_ds4_prepared"):
         from flagmega.compiler.ops.matmul.codegen.triton.quantized.q6_k_projection import bind_projection_schedule
 
         return bind_projection_schedule(impl, rule, tokens, params)
@@ -263,7 +263,10 @@ def _encode_prepared_gemv(scheme, raw, source, result, width, k):
         return encode_q4_vocab(raw, source, result, width, k)
     from flagmega.compiler.ops.matmul.codegen.triton.quantized.q6_k_projection import encode_prepared_projection
 
-    return encode_prepared_projection(raw, source, result, width, k)
+    call = encode_prepared_projection(raw, source, result, width, k)
+    if scheme == "q5_k_ds4_prepared":
+        call["group_ptr"] = _pointer(_buffer(raw, "workspaces", "prepared_group_values"))
+    return call
 
 
 @register_builtin_family_encoder("quantized_matmul", category="matmul")
@@ -300,7 +303,7 @@ def quantized_matmul_call(raw):
         return {**base, "weight_ptr": _pointer(raw["inputs"][1]["buffers"][0])}
     source = _buffer(raw, "inputs", "lhs")
     _, k = _static_shape(source["abi"], "local_capacity_shape")
-    if scheme in ("ascend_q4_vocab", "q6_k_projection", "iq4_xs_prepared"):
+    if scheme in ("ascend_q4_vocab", "q6_k_projection", "iq4_xs_prepared", "q5_k_ds4_prepared"):
         return _encode_prepared_gemv(scheme, raw, source, result, width, k)
     if scheme == "native_packed_gemv":
         codes = _buffer(raw, "inputs", "rhs")
