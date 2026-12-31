@@ -156,7 +156,8 @@ def test_gate_checks_numerics_before_timing(tmp_path, monkeypatch, numerics_pass
         assert not result.exists()
 
 
-def test_ascend_checks_numerics_before_profiling(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("write_all", [True, False])
+def test_ascend_checks_numerics_before_profiling(tmp_path, monkeypatch, capsys, write_all):
     import flagmega.runtime
 
     torch = pytest.importorskip("torch")
@@ -168,13 +169,15 @@ def test_ascend_checks_numerics_before_profiling(tmp_path, monkeypatch, capsys):
 
     def run_into(logits, next_token, input_ids, actual_state):
         assert actual_state is state
-        logits.copy_(torch.tensor([[1.0, 0.0]]))
+        logits[:, 0] = 1.0
+        if write_all:
+            logits[:, 1] = 0.0
         next_token.zero_()
         state.length += 1
 
     runtime = SimpleNamespace(
         create_state=lambda: state,
-        create_outputs=lambda: (torch.empty((1, 2)), torch.empty((1,), dtype=torch.int32)),
+        create_outputs=lambda: (torch.zeros((1, 2)), torch.empty((1,), dtype=torch.int32)),
         prepare=lambda *args, **kwargs: None,
         run_into=run_into,
     )
@@ -186,5 +189,10 @@ def test_ascend_checks_numerics_before_profiling(tmp_path, monkeypatch, capsys):
         return {"host_graphs": 2}
 
     monkeypatch.setattr(gate, "profile_decode", profile_decode, raising=False)
-    assert gate.decode(tmp_path, "check", "ascend-910") == 3
-    assert 'Qwen4 NPU decode profile {"host_graphs": 2}' in capsys.readouterr().err
+    if write_all:
+        assert gate.decode(tmp_path, "check", "ascend-910") == 3
+        assert 'Qwen4 NPU decode profile {"host_graphs": 2}' in capsys.readouterr().err
+    else:
+        with pytest.raises(RuntimeError, match="Non-finite Qwen4 logits at token 1"):
+            gate.decode(tmp_path, "check", "ascend-910")
+        assert state.length == 1

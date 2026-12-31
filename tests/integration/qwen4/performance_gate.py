@@ -177,6 +177,8 @@ def decode(artifact, mode, target):
 
         if mode == "check":
             for index in range(CONTEXT + STEPS):
+                # Detect unwritten logit columns even when pooled storage is finite.
+                logits.fill_(float("nan"))
                 step()
                 if not torch.isfinite(logits).all().item():
                     raise RuntimeError(f"Non-finite Qwen4 logits at token {index + 1}.")
