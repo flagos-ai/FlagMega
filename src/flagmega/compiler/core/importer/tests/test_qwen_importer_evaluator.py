@@ -342,29 +342,22 @@ def test_synthetic_qwen_executable_matches_reference_on_h800(tmp_path):
     } <= templates
     config = gdn_state_config_from_type(compiled.node_map["gdn_state"].type)
 
-    def new_state(device):
-        return create_gdn_state(config, device=device).bind_batch(
-            state_slots=torch.zeros((1,), dtype=torch.int32, device=device),
-            query_start_loc=torch.arange(2, dtype=torch.int32, device=device),
-        )
-
-    runtime_state = new_state("cuda:0")
     input_ids_cpu = torch.tensor([27], dtype=torch.int32)
-    reference_state = new_state("cpu")
+    reference_state = create_gdn_state(config, device="cpu").bind_batch(
+        state_slots=torch.zeros((1,), dtype=torch.int32),
+        query_start_loc=torch.arange(2, dtype=torch.int32),
+    )
     input_ids_cuda = input_ids_cpu.to("cuda:0")
-    output_cuda = torch.empty((1, 8), dtype=torch.bfloat16, device="cuda:0")
-    values = {"input_ids": input_ids_cuda}
-    values.update({f"gdn_state.{field}": value for field, value in runtime_state.tensor_fields().items()})
     evaluator = TorchEvaluator(CheckpointWeightResolver(checkpoint))
     with load_runtime(artifact, device="cuda:0") as runtime:
-        arguments = tuple(output_cuda if spec["role"] == "result" else values[spec["buffer"]]
-                          for spec in runtime.external_arguments)
-        runtime.prepare(*arguments)
+        runtime_state = runtime.create_state()
+        output_cuda = runtime.create_outputs()
+        runtime.prepare(input_ids_cuda, runtime_state, output=output_cuda)
         for _ in range(2):
             reference_output, _ = evaluator.run(
                 imported, {"input_ids": input_ids_cpu, "gated_delta_net_state": reference_state},
             )
-            runtime.run_into(*arguments)
+            runtime.run_into(output_cuda, input_ids_cuda, runtime_state)
             torch.cuda.synchronize()
             assert runtime.prepare_count == 1
             torch.testing.assert_close(output_cuda.cpu().float(), reference_output.float(), atol=0.05, rtol=0.05)
