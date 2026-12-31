@@ -20,7 +20,7 @@ from flagmega.compiler.core.codegen.triton.layout.operand_bindings import (
 )
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.contracts.schedule_solver import ScheduleProblem
-from flagmega.ir import DType, DistributedType, RefType, type_from_data
+from flagmega.ir import DistributedType, DType, RefType, type_from_data
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 
