@@ -95,6 +95,7 @@ def _propose_logical(
         if implementation.variant in ("mma", "mma_scalar") and (
                 node.attrs.get("transpose_a")
                 or (not implementation.facts.get("ordered_mma_accumulation", False)
+                    and not implementation.contract.get("cooperative_bf16_gemv", False)
                     and (_local_leading_rows(context.module.node_map[node.inputs[0]].type) or 1) <= 1)
                 or _scalar_dtype(input_type) not in (DType.BFLOAT16, DType.FLOAT16)
                 or _scalar_dtype(input_type) != _scalar_dtype(rhs_type)):
@@ -108,7 +109,7 @@ def _propose_logical(
                 or (
                     cooperative_bf16 and local_output_extent is not None and reduction_extent is not None
                     and local_output_extent >= min_output
-                    and reduction_extent >= implementation.parameters["block_k"]
+                    and reduction_extent >= implementation.contract.get("min_k", implementation.parameters["block_k"])
                 )
             )
         ):
