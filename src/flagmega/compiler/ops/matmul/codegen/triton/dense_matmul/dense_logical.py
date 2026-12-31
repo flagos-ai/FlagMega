@@ -57,6 +57,7 @@ def _propose_logical(
         context.cooperative_grid and mesh is None and not node.attrs.get("transpose_a", False)
         and all(isinstance(value, TensorType) and value.dtype == DType.BFLOAT16
                 for value in (input_type, rhs_type, output_type))
+        and not node.attrs.get("round_product", False)
         and _local_leading_rows(context.module.node_map[node.inputs[0]].type) == 1
     )
 
@@ -94,10 +95,12 @@ def _propose_logical(
         if implementation.variant in ("mma", "mma_scalar") and (
                 node.attrs.get("transpose_a")
                 or (not implementation.facts.get("ordered_mma_accumulation", False)
+                    and not implementation.contract.get("cooperative_bf16_gemv", False)
                     and (_local_leading_rows(context.module.node_map[node.inputs[0]].type) or 1) <= 1)
                 or _scalar_dtype(input_type) not in (DType.BFLOAT16, DType.FLOAT16)
                 or _scalar_dtype(input_type) != _scalar_dtype(rhs_type)):
             return False
+        min_output = implementation.contract.get("minimum_local_output_extent", implementation.parameters.get("tile_n"))
         if not (
             _supports_reduction_order(implementation, node.attrs)
             and _supports_local_rows(implementation, context.module.node_map[node.inputs[0]].type)
@@ -105,8 +108,8 @@ def _propose_logical(
                 not implementation.contract.get("cooperative_bf16_gemv", False)
                 or (
                     cooperative_bf16 and local_output_extent is not None and reduction_extent is not None
-                    and local_output_extent >= implementation.parameters["tile_n"]
-                    and reduction_extent >= implementation.parameters["block_k"]
+                    and local_output_extent >= min_output
+                    and reduction_extent >= implementation.contract.get("min_k", implementation.parameters["block_k"])
                 )
             )
         ):
@@ -152,6 +155,7 @@ def _propose_logical(
                 context.module,
                 block_k=implementation.parameters.get("block_k"),
                 tile_n=implementation.parameters.get("tile_n"),
+                allow_partial_output=implementation.contract.get("permits_partial_output_tile", False),
             )
         )
 
