@@ -173,13 +173,17 @@ def test_sm90_q6_k_projection_prepares_only_explicit_q8_1(tmp_path, mode):
         assert "# flagmega-kernel: quantized_matmul/portable" in source
 
 
-@pytest.mark.parametrize(("k", "n", "mode", "prepared"), [
-    (8192, 260, "ggml_q8_1_fp32", True),
-    (8192, 260, "none", False),
-    (8192, 1024, "ggml_q8_1_fp32", False),
-    (2048, 260, "ggml_q8_1_fp32", False),
+@pytest.mark.parametrize(("k", "n", "mode", "tile"), [
+    (8192, 260, "ggml_q8_1_fp32", 1),
+    (4096, 2048, "ggml_q8_1_fp32", 4),
+    (2048, 512, "ggml_q8_1_fp32", 2),
+    (8192, 260, "none", None),
+    (2048, 512, "none", None),
+    (8192, 1024, "ggml_q8_1_fp32", None),
+    (2048, 260, "ggml_q8_1_fp32", None),
+    (2048, 513, "ggml_q8_1_fp32", None),
 ])
-def test_sm90_iq4_xs_prepares_activations_for_narrow_long_projections(tmp_path, k, n, mode, prepared):
+def test_sm90_iq4_xs_prepares_activations_for_scheduled_projections(tmp_path, k, n, mode, tile):
     class Projection(Module):
         def forward(self):
             x = self.input("x", tensor_type("float32", (1, k)))
@@ -192,9 +196,10 @@ def test_sm90_iq4_xs_prepares_activations_for_narrow_long_projections(tmp_path, 
 
     module = Projection(dialect="high_level", stage="imported", entry="main").build()
     source = _compile_source(module, "nvidia-sm90", tmp_path)
-    if prepared:
+    if tile is not None:
         assert "# flagmega-kernel: quantized_matmul/sm90_iq4_xs_prepared" in source
         assert "PHASE='prepare'" in source and "PHASE='gemv'" in source
+        assert f"TILE_N={tile}, WEIGHT_ROW_STRIDE=" in source
     else:
         assert "# flagmega-kernel: quantized_matmul/sm90_native_projection" in source
 
