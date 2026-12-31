@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Single-token ordinary execution and Tensor Cores for unseen dense shapes."""
 
+from dataclasses import replace
+
 from flagmega.compiler.core.codegen.triton.tests._program_sources import read_program_sources
 from tests.compiler_host import compiler_for_target
 
@@ -136,6 +138,18 @@ def test_sm90_singleton_ragged_bf16_decode_uses_programmatic_launch(tmp_path):
     source = read_program_sources(artifact)
     assert "griddepcontrol.wait" in source
     assert "griddepcontrol.launch_dependents" in source
+
+
+def test_sm90_explicit_numerical_contract_keeps_original_execution_domain(tmp_path):
+    from flagmega.artifacts import load_artifact, write_artifact
+
+    source = _decode(ir.DType.BFLOAT16, 896, batch=RaggedBatch(1, 1))
+    source = replace(source, metadata={**source.metadata, "numerical_contract": "explicit-bf16-schedule"})
+    module = Compiler().compile(source).module
+    ir.verify_module(module)
+    artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
+    manifest, _ = load_artifact(artifact)
+    assert not any(kernel.get("launch_pdl") for kernel in manifest["codegen"]["kernels"])
 
 
 @pytest.mark.parametrize("query_shape", ((1, 3, 64), (1, 4, 32), (2, 4, 64)))
