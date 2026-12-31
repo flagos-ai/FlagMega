@@ -304,34 +304,57 @@ def test_ascend_dsa_attention_matches_reference(tmp_path, head_dim, width, round
     _run_ascend_package(tmp_path, graph, (query, topk, *fields), reference)
 
 
+def _qsa_indexer(config, heads, topk):
+    from flagmega import ir
+
+    class Indexer(ir.Module):
+        def forward(self):
+            query = self.input("query", ir.tensor_type("bfloat16", (1, heads, config.head_dim)), id="query")
+            state = self.input("state", config.ref_type, id="state")
+            norm = self.input("norm", ir.tensor_type("bfloat16", (config.head_dim,)), id="norm")
+            layer = ir.F.builtin.scalar_const(ir.tensor_type("int32", ()), 0)
+            result = ir.F.nn.sparse_index_select(query, state, layer, norm, pool_size=4, topk=topk, tail=True,
+                                                 rotary_dim=config.head_dim // 2, theta=1e7, epsilon=1e-6)
+            self.function("main", (query, state, norm), (result,))
+
+    return Indexer(dialect="high_level", stage="imported", entry="main").build()
+
+
+def test_ascend_qsa_large_ranking_uses_bounded_score_tile(tmp_path):
+    from flagmega import ir
+    from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
+
+    config = PagedAttentionStateConfig(1, 1, 128, block_size=16, num_blocks=132, cache_dtype=ir.DType.BFLOAT16)
+    graph = _qsa_indexer(config, 4, 2048)
+    module = Compiler(CompileOptions(target="ascend-910")).compile(graph).module
+    render_triton_package(module, tmp_path)
+    source = read_program_sources(tmp_path)
+    assert "p_idx = tl.arange(0, 4)" in source
+
+
 @pytest.mark.gpu
 @pytest.mark.ascend
-def test_ascend_qsa_ranking_matches_reference(tmp_path):
+@pytest.mark.parametrize(("width", "heads", "topk", "position"), [(32, 2, 8, 14), (128, 4, 2048, 2066)])
+def test_ascend_qsa_ranking_matches_reference(tmp_path, width, heads, topk, position):
     import torch
 
     from flagmega import ir
     from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
     from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
-    config = PagedAttentionStateConfig(1, 1, 32, block_size=32, num_blocks=2, cache_dtype=ir.DType.BFLOAT16)
-
-    class Indexer(ir.Module):
-        def forward(self):
-            query = self.input("query", ir.tensor_type("bfloat16", (1, 2, 32)), id="query")
-            state = self.input("state", config.ref_type, id="state")
-            norm = self.input("norm", ir.tensor_type("bfloat16", (32,)), id="norm")
-            layer = ir.F.builtin.scalar_const(ir.tensor_type("int32", ()), 0)
-            result = ir.F.nn.sparse_index_select(query, state, layer, norm, pool_size=4, topk=8, tail=True,
-                                                 rotary_dim=16, theta=1e7, epsilon=1e-6)
-            self.function("main", (query, state, norm), (result,))
-
-    graph = Indexer(dialect="high_level", stage="imported", entry="main").build()
+    block_size = 32 if width == 32 else 16
+    config = PagedAttentionStateConfig(1, 1, width, block_size=block_size, num_blocks=position // block_size + 2,
+                                       cache_dtype=ir.DType.BFLOAT16)
+    graph = _qsa_indexer(config, heads, topk)
     generator = torch.Generator().manual_seed(701)
     state = create_paged_attention_state(config)
     state.kv_caches.normal_(generator=generator)
-    state.slot_mapping.fill_(14)
-    query = torch.randn((1, 2, 32), generator=generator).bfloat16()
-    norm = torch.randn(32, generator=generator).bfloat16() / 4
+    state.slot_mapping.fill_(position)
+    query = torch.randn((1, heads, width), generator=generator).bfloat16()
+    norm = torch.randn(width, generator=generator).bfloat16() / 4
+    if topk == 2048:
+        # Exercise a merge across two score chunks with exact ties and an incomplete group.
+        query.zero_()
     reference = TorchEvaluator(DictWeightResolver({})).run(graph, {"query": query, "state": state, "norm": norm})
     fields = tuple(getattr(state, name) for name, _ in config.ref_type.fields)
     _run_ascend_package(tmp_path, graph, (query, *fields, norm), reference)
