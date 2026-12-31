@@ -113,6 +113,9 @@ class StructuredNativePhases:
                              "kernel_templates": (template,)}
             phase_launch = {**launch, "grid": list(grid), "num_warps": num_warps,
                             **({"maxnreg": cap} if cap is not None else {}), "program_kind": "ordinary"}
+            if "native_phases" in call and all(isinstance(axis, int) for axis in grid):
+                # The enclosing recipe describes the singleton data owner. Each fixed phase owns its grid.
+                phase_launch.pop("launch_recipe", None)
             if call["family"] == "gdn_fused_q8" and cap is None:
                 phase_launch.pop("maxnreg", None)
             self.invoke(name, phase_program, phase_launch, environment, path=path)
