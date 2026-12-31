@@ -563,6 +563,11 @@ architecture = "sm120"
 template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_5d.py.jinja"
 
 [[template_recipes]]
+path = "kernels/matmul/dense_matmul_glu/platforms/nvidia/sm90/split_n_gemv.py.jinja"
+template = "kernels/matmul/dense_matmul/split_n_gemv.py.jinja"
+params = { split_n_family = "dense_matmul_glu" }
+
+[[template_recipes]]
 path = "kernels/matmul/dense_matmul/platforms/amd/split_k_n_packed_k_major_gemv.py.jinja"
 template = "families/templates/gemv.py.jinja"
 params = { gemv_variant = "split_k_n_packed_k_major_gemv", gemv_label = "platform=amd", dense_matmul_weight_k_hint = true, dense_matmul_weight_prefetch = true }

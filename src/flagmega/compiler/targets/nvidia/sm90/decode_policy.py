@@ -23,9 +23,15 @@ class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
             admit=lambda graph: supports_ordinary_dense_decode(graph, self.target, allow_singleton_ragged=True),
             allow_singleton_ragged=True,
         )
-        if module.metadata.get("single_gpu_ordinary_decode"):
-            return replace(module, metadata={**module.metadata, "nvidia_pdl": True})
-        return module
+        if not module.metadata.get("single_gpu_ordinary_decode"):
+            return module
+        catalog = self.target.implementation_catalog()
+        kind = "paired_dense_glu"
+        if catalog is not None and kind in catalog.supported_fusion_kinds(self.target.hardware):
+            from flagmega.compiler.ops.fused.fuse_paired_dense_glu import preserve_paired_dense_glu_epilogues
+
+            module = preserve_paired_dense_glu_epilogues(module)
+        return replace(module, metadata={**module.metadata, "nvidia_pdl": True})
 
     def _supports_pdl_decode(self, module):
         target = self.target

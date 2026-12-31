@@ -252,13 +252,17 @@ def _dense_matmul_mma_call(raw) -> dict[str, object]:
     }
 
 
-def _split_n_gemv_call(raw):
+def _split_n_gemv_call(raw, *, operands=None):
     from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
     glu = raw["family"] == "dense_matmul_glu"
-    lhs = _buffer(raw, "inputs", "value" if glu else "lhs")
-    rhs = _buffer(raw, "inputs", "gate_weight" if glu else "rhs")
-    result = _buffer(raw, "outputs", "result")
+    if operands is None:
+        lhs = _buffer(raw, "inputs", "value" if glu else "lhs")
+        rhs = _buffer(raw, "inputs", "gate_weight" if glu else "rhs")
+        result = _buffer(raw, "outputs", "result")
+        up = _buffer(raw, "inputs", "up_weight") if glu else None
+    else:
+        lhs, rhs, up, result = operands
     lhs_abi, rhs_abi, result_abi = (value["abi"] for value in (lhs, rhs, result))
     source = _scalar_last_axis_domain(lhs_abi, "_fm_k", owner="Split-N GEMV lhs")
     output = _scalar_last_axis_domain(result_abi, "_fm_n", owner="Split-N GEMV result")
@@ -292,7 +296,7 @@ def _split_n_gemv_call(raw):
     )
     epilogue = {}
     if glu:
-        up = _buffer(raw, "inputs", "up_weight")
+        assert up is not None
         if (_static_shape(up["abi"], "logical_shape") != (n, k)
                 or up["abi"]["scalar_dtype"] != rhs_abi["scalar_dtype"]):
             raise CodegenError("Split-N GLU requires matching gate and up weights.")

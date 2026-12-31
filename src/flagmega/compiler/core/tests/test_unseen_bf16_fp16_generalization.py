@@ -34,7 +34,7 @@ def _prefill(dtype, width, tokens):
     return builder.build(entry="main")
 
 
-def _decode(dtype, width, *, norm_rope=False, fp32_attention=False, batch=None):
+def _decode(dtype, width, *, norm_rope=False, fp32_attention=False, batch=None, silu_mode="fast"):
     dim, vocab = 64, 4096
     heads = width // dim
     tokens = batch.tokens if batch is not None else 1
@@ -80,9 +80,9 @@ def _decode(dtype, width, *, norm_rope=False, fp32_attention=False, batch=None):
                                       tensor("output_weight", (width, width)), transpose_b=True, name="o_proj")
             residual = ir.F.math.add(output, value)
             norm = ir.F.nn.rms_norm(residual, tensor("post_norm_weight", (width,)), epsilon=1e-5, weight_bias=0.0)
-            gate = ir.F.math.matmul(norm, tensor("gate_weight", (width * 2, width)), transpose_b=True)
-            up = ir.F.math.matmul(norm, tensor("up_weight", (width * 2, width)), transpose_b=True)
-            glu = ir.F.math.mul(ir.F.math.silu(gate), up, name="glu")
+            gate = ir.F.math.matmul(norm, tensor("gate_weight", (width * 2, width)), transpose_b=True, name="gate_proj")
+            up = ir.F.math.matmul(norm, tensor("up_weight", (width * 2, width)), transpose_b=True, name="up_proj")
+            glu = ir.F.math.mul(ir.F.math.silu(gate, math_mode=silu_mode), up, name="glu")
             down = ir.F.math.matmul(glu, tensor("down_weight", (width, width * 2)), transpose_b=True, name="down_proj")
             logits = ir.F.math.matmul(down, tensor("lm_weight", (vocab, width)), transpose_b=True,
                                        output_data_type=ir.DType.FLOAT32, name="logits")
@@ -122,10 +122,11 @@ def test_sm90_fp32_paged_attention_keeps_cooperative_decode(tmp_path):
     compile(source, "generated_kernels.py", "exec")
 
 
-def test_sm90_singleton_ragged_bf16_decode_uses_programmatic_launch(tmp_path):
+@pytest.mark.parametrize("silu_mode", ("fast", "accurate"))
+def test_sm90_singleton_ragged_bf16_decode_uses_programmatic_launch(tmp_path, silu_mode):
     from flagmega.artifacts import load_artifact, write_artifact
 
-    source = _decode(ir.DType.BFLOAT16, 896, batch=RaggedBatch(1, 1))
+    source = _decode(ir.DType.BFLOAT16, 896, batch=RaggedBatch(1, 1), silu_mode=silu_mode)
     module = Compiler().compile(source).module
     ir.verify_module(module)
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
@@ -135,6 +136,16 @@ def test_sm90_singleton_ragged_bf16_decode_uses_programmatic_launch(tmp_path):
     assert all(kernel["launch_pdl"] and kernel["program_kind"] == "ordinary"
                and not kernel["requires_grid_wide_sync"] for kernel in kernels)
     assert any("paged_attention" in kernel["calls"] for kernel in kernels)
+    fused = any(spec["kernel"] == "dense_matmul_glu" and spec["variant"] == "split_n_gemv"
+                for spec in manifest["codegen"]["kernel_template_specs"])
+    projection_calls = {call for kernel in kernels for call in kernel["calls"]} & {"gate_proj", "up_proj"}
+    if silu_mode == "fast":
+        assert fused
+        assert any(kernel["calls"] == ["glu"] for kernel in kernels)
+        assert not projection_calls
+    else:
+        assert not fused
+        assert projection_calls == {"gate_proj", "up_proj"}
     source = read_program_sources(artifact)
     assert "griddepcontrol.wait" in source
     assert "griddepcontrol.launch_dependents" in source

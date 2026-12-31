@@ -95,6 +95,11 @@ class NvidiaSm90Target(ConfiguredTarget):
     def with_topology(self, topology: DeviceTopologyProfile | str) -> NvidiaSm90Target:
         return _reconfigure_topology_target(self, topology)
 
+    def prefer_scalar_vectorization(self, node, module):
+        if node.metadata.get("paired_dense_glu_candidate"):
+            return True
+        return super().prefer_scalar_vectorization(node, module)
+
     @property
     def execution_domain_policy(self):
         from flagmega.compiler.targets.nvidia.sm90.decode_policy import Sm90ExecutionDomainPolicy
