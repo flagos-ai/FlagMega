@@ -47,6 +47,7 @@ def propose_indexed_paged_attention(node, context, query, seq_axis, head_axis):
     indices = tensor_of(index_type)
     if not indices.shape[1].is_fixed:
         return None
+    index_width = indices.shape[1].fixed_value
     heads = query.shape[head_axis].fixed_value
     online = node.attrs.get("probability_rounding") == "online_bf16"
     block = node.attrs.get("softmax_block_size", 64)
@@ -54,16 +55,20 @@ def propose_indexed_paged_attention(node, context, query, seq_axis, head_axis):
     candidates = context.implementations("ragged_paged_attention", node=node)
     bounded = next((impl for impl in candidates if impl.contract.get("kernel_scheme") == "indexed_bounded"), None)
     scalar = query.dtype.elem_type if isinstance(query.dtype, VectorType) else query.dtype
-    if (bounded is not None and scalar == DType.FLOAT32 and state.cache_dtype == DType.FLOAT16
-            and node.attrs.get("probability_rounding", "normalized") == "normalized"
-            and indices.shape[1].fixed_value > bounded.parameters["index_scan_tile"]):
+    scan_eligible = (scalar == DType.FLOAT32 and state.cache_dtype == DType.FLOAT16
+                     and node.attrs.get("probability_rounding", "normalized") == "normalized")
+    if (bounded is not None and scan_eligible
+            and index_width > bounded.parameters["index_scan_tile"]):
         return propose_ragged(node, context, "ragged_paged_attention", heads, implementations=(bounded,))
     for scheme, work in (("indexed_mma", 1), ("indexed_simt", heads)):
         if scheme == "indexed_mma" and not mma:
             continue
         impl = next((candidate for candidate in candidates if candidate.contract.get("kernel_scheme") == scheme), None)
         if impl is not None:
-            return propose_ragged(node, context, "ragged_paged_attention", work, implementations=(impl,))
+            scan_tile = impl.contract.get("index_scan_tile", 0)
+            params = {"index_scan_tile": scan_tile} if scan_eligible and 0 < scan_tile < index_width else None
+            return propose_ragged(node, context, "ragged_paged_attention", work,
+                                  implementations=(impl,), semantic_parameters=params)
     return None
 
 

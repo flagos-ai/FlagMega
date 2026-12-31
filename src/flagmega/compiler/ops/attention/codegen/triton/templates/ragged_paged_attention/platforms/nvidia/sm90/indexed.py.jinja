@@ -1,5 +1,6 @@
 # flagmega-kernel: ragged_paged_attention/indexed platform=nvidia arch=sm90
 {% import "entrypoints/_common.py.jinja" as entry with context %}
+{% from "kernels/attention/ragged_paged_attention/_index_bound.py.jinja" import index_bound %}
 {% macro scores(call, step) %}
             slot = start + row
             logical_position = tl.load({{ call.indices }} + ({{ call.index_offset }}),
@@ -22,6 +23,7 @@ tle.gpu.set_layout(
 {% for call in render_calls if call.family == "ragged_paged_attention" and call.variant == "indexed" %}
 {% set name = call.symbol %}
 {% set step = call.softmax_block if call.online else call.tile_kv %}
+{% set limit = "kv_limit" if call.index_scan_tile | default(0) else call.index_width %}
 {% set threads_d = [32, call.tile_d] | min %}
 {% set threads_t = 32 // threads_d %}
 {% set warps_t = [num_warps, [1, call.tile_kv // threads_t] | max] | min %}
@@ -44,6 +46,9 @@ def {{ name }}({{ call.signature }}):
 {% else %}
     prefix = tl.load({{ call.slots }}).to(tl.int32) + 1
 {% endif %}
+{% if call.index_scan_tile | default(0) %}
+{{ index_bound(call) }}
+{% endif %}
 {% if distributed_entry and not dynamic_execution | default(false) %}
     for head in tl.range(0, {{ call.query_heads }}):
 {% else %}
@@ -56,7 +61,7 @@ def {{ name }}({{ call.signature }}):
         maximum = -float("inf")
         denominator = 0.0
         accumulator = tle.gpu.set_layout(tl.zeros(({{ call.tile_d }},), tl.float32), {{ name }}__dim_layout)
-        for start in tl.range(0, {{ call.index_width }}, {{ step }}):
+        for start in tl.range(0, {{ limit }}, {{ step }}):
             begin = start
 {{ scores(call, step) }}
             updated = tl.maximum(maximum, tl.max(score, 0))
@@ -77,7 +82,7 @@ def {{ name }}({{ call.signature }}):
 {% if call.online %}
         accumulator /= tl.maximum(denominator, 1e-20)
 {% else %}
-        for start in tl.range(0, {{ call.index_width }}, {{ step }}):
+        for start in tl.range(0, {{ limit }}, {{ step }}):
             begin = start
 {{ scores(call, step) }}
             probability = tl.exp(score - maximum) / tl.maximum(denominator, 1e-20)

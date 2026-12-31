@@ -17,7 +17,7 @@ variant = "indexed"
 requires = ["ptx"]
 standalone_tasks = true
 parameters = { tile_kv = 16, compute_num_warps = 4 }
-contract = { kernel_scheme = "indexed_simt" }
+contract = { kernel_scheme = "indexed_simt", index_scan_tile = 256 }
 facts = { required_codegen_backend = "triton" }
 
 [[implementations]]

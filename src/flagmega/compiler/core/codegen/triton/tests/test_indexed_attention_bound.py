@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""The C220 indexed path trims only the invisible suffix of each index row."""
+"""Bounded indexed attention trims only the invisible suffix of each index row."""
 
 import os
 import subprocess
@@ -21,7 +21,8 @@ from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 @pytest.mark.parametrize(("query_dtype", "index_width", "use_bound"), (
     ("float32", 2051, True), ("float32", 256, False), ("bfloat16", 2051, False),
 ))
-def test_c220_wide_index_row_selects_bounded_two_pass(tmp_path, query_dtype, index_width, use_bound):
+@pytest.mark.parametrize("target", ("ascend-910", "nvidia-sm90"))
+def test_wide_index_row_selects_bounded_two_pass(tmp_path, query_dtype, index_width, use_bound, target):
     class Decode(ir.Module):
         def forward(self):
             query = self.input("query", ir.tensor_type(query_dtype, (1, 4, 256)))
@@ -35,33 +36,46 @@ def test_c220_wide_index_row_selects_bounded_two_pass(tmp_path, query_dtype, ind
             self.function("main", (query, state, indices), (result,))
 
     module = Decode(dialect="high_level", stage="imported", entry="main").build()
-    compiled = Compiler(CompileOptions(target="ascend-910", codegen_backend="triton")).compile(module).module
-    path = write_artifact(compiled, tmp_path / "artifact", target="ascend-910", emit_executable=True)
+    compiled = Compiler(CompileOptions(target=target, codegen_backend="triton")).compile(module).module
+    path = write_artifact(compiled, tmp_path / "artifact", target=target, emit_executable=True)
     code = read_program_sources(path)
-    assert ("ragged_paged_attention/indexed_bounded" in code) == use_bound
+    if target == "ascend-910":
+        assert ("ragged_paged_attention/indexed_bounded" in code) == use_bound
+    else:
+        assert "ragged_paged_attention/indexed" in code
     assert ("while (scan_chunk > 0) & (kv_limit == 0):" in code) == use_bound
-    assert (f"kv_limit = {index_width}" in code) != use_bound
+    if use_bound:
+        assert "tl.range(0, kv_limit," in code
 
 
-def test_c220_trims_after_actual_last_visible_index(tmp_path):
+@pytest.mark.parametrize(("platform", "architecture", "variants"), (
+    ("ascend", "c220", ("portable", "indexed_bounded")),
+    ("nvidia", "sm90", ("indexed", "indexed")),
+))
+def test_trims_after_actual_last_visible_index(tmp_path, platform, architecture, variants):
     pytest.importorskip("triton")
     pytest.importorskip("torch")
     registry = TritonTemplateRegistry()
     common = dict(
         family="ragged_paged_attention", signature="q, cache, indices, slots, pages, output", query="q",
         cache="cache", indices="indices", slots="slots", pages="pages", output="output",
-        query_offset="head * 32 + dim", output_offset="head * 32 + dim", index_offset="lane",
+        query_offset="head * 32 + dim", output_offset="head * 32 + dim", index_offset="begin + row",
         index_width=2051, width=32, tile_d=32, tile_kv=32, storage_rows=16, block=16,
         page_width=2, sequences=1, heads=1, query_heads=2, layer=0, layers=1,
         online=False, is_ragged_state=False, quantized_cache=False, scale=0.125, query_dtype="tl.float32",
     )
     source = ["import torch\nimport triton\nimport triton.language as tl\n"]
-    for variant in ("portable", "indexed_bounded"):
-        call = {**common, "variant": variant, "symbol": f"attend_{variant}"}
-        if variant == "indexed_bounded":
+    if platform == "nvidia":
+        pytest.importorskip("triton.experimental.tle.language")
+        source.append("import triton.experimental.tle.language as tle\ntle.gpu.set_layout = lambda value, layout: value\n")
+    for variant, name in zip(variants, ("reference", "bounded"), strict=True):
+        call = {**common, "variant": variant, "symbol": f"attend_{name}"}
+        if name == "bounded":
             call.update(index_scan_tile=256, index_scan_offset="scan_position")
         rendered = registry.render_kernel(
-            KernelTemplateSpec("ragged_paged_attention", variant, "ascend", "c220"), {"render_calls": [call]},
+            KernelTemplateSpec("ragged_paged_attention", variant, platform, architecture),
+            {"render_calls": [call], "distributed_entry": False, "dynamic_execution": True, "num_warps": 4,
+             "mesh_hierarchy": (1,)},
         )
         source.append(rendered.source)
     source.append(dedent("""
@@ -77,8 +91,8 @@ def test_c220_trims_after_actual_last_visible_index(tmp_path):
             if last_slot != 2050:
                 indices[-1] = 21
             baseline, bounded = torch.empty_like(q), torch.empty_like(q)
-            attend_portable[(2,)](q, cache, indices, slots, pages, baseline)
-            attend_indexed_bounded[(2,)](q, cache, indices, slots, pages, bounded)
+            attend_reference[(2,)](q, cache, indices, slots, pages, baseline)
+            attend_bounded[(2,)](q, cache, indices, slots, pages, bounded)
             torch.testing.assert_close(bounded, baseline, rtol=0, atol=0)
     """))
     path = tmp_path / "indexed_attention.py"
