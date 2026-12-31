@@ -53,6 +53,12 @@ def _propose_logical(
     dynamic = mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC
     rhs_type = logical_type(context.module.node_map[node.inputs[1]].type)
     output_type = logical_type(node.type)
+    cooperative_bf16 = (
+        context.cooperative_grid and mesh is None and not node.attrs.get("transpose_a", False)
+        and all(isinstance(value, TensorType) and value.dtype == DType.BFLOAT16
+                for value in (input_type, rhs_type, output_type))
+        and _local_leading_rows(context.module.node_map[node.inputs[0]].type) == 1
+    )
 
     def applicable(implementation) -> bool:
         task_launch = implementation.contract.get("supports_task_launch_recipe", False)
@@ -95,6 +101,14 @@ def _propose_logical(
         if not (
             _supports_reduction_order(implementation, node.attrs)
             and _supports_local_rows(implementation, context.module.node_map[node.inputs[0]].type)
+            and (
+                not implementation.contract.get("cooperative_bf16_gemv", False)
+                or (
+                    cooperative_bf16 and local_output_extent is not None and reduction_extent is not None
+                    and local_output_extent >= implementation.parameters["tile_n"]
+                    and reduction_extent >= implementation.parameters["block_k"]
+                )
+            )
         ):
             return False
         if (

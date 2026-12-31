@@ -17,12 +17,21 @@ from flagmega.errors import CodegenError, IRVerificationError
 import pytest
 
 
-def _dense_module():
+def _dense_module(*, rows=1, dtype="bfloat16", distributed=False):
     builder = fm.IRBuilder(dialect="high_level", stage="distribute")
-    activation = fm.tensor_type("bfloat16", (1, 128))
+    activation = fm.tensor_type(dtype, (rows, 128))
+    weight = fm.tensor_type(dtype, (128, 128))
+    output_type = activation
+    if distributed:
+        placement = fm.Placement((2,), "x", "b")
+        replicas = fm.SBP.broadcast()
+        shard = fm.SBP.split_contiguous((0,))
+        activation = fm.DistributedType(activation, (replicas, replicas), placement)
+        weight = fm.DistributedType(weight, (shard, replicas), placement)
+        output_type = fm.DistributedType(output_type, (replicas, shard), placement)
     lhs = builder.var("lhs", activation, id="lhs")
-    rhs = builder.var("rhs", fm.tensor_type("bfloat16", (128, 128)), id="rhs")
-    output = builder.call("math.matmul", (lhs, rhs), activation, id="output",
+    rhs = builder.var("rhs", weight, id="rhs")
+    output = builder.call("math.matmul", (lhs, rhs), output_type, id="output",
                           attrs={"transpose_a": False, "transpose_b": True})
     builder.function("main", (lhs, rhs), (output,))
     return builder.build(entry="main")
@@ -49,6 +58,27 @@ def test_target_injected_model_owns_variant_availability_geometry_and_default():
     assert tuple(value.id for value in point.candidates) == ("tir.dense_matmul.custom_gemv", )
     assert point.default_candidate == "tir.dense_matmul.custom_gemv"
     assert point.candidates[0].parameters["tile_n"] == 7
+
+
+@pytest.mark.parametrize(("rows", "dtype", "distributed", "cooperative_gemv"), (
+    (1, "bfloat16", True, True),
+    (1, "bfloat16", False, False),
+    (1, "float32", True, False),
+    (2, "bfloat16", True, False),
+))
+def test_sm90_dense_gemv_tiles_bf16_cooperative_decode(rows, dtype, distributed, cooperative_gemv):
+    target = NvidiaSm90Target()
+    module = _dense_module(rows=rows, dtype=dtype, distributed=distributed)
+    proposed = target.tir_selection_policy.propose(module, target)
+    point = next(value for value in proposed.selection_points if value.id == "tir.output")
+    candidate_id = "tir.dense_matmul.sm90_cooperative_gemv"
+
+    assert (candidate_id in {candidate.id for candidate in point.candidates}) == cooperative_gemv
+    if cooperative_gemv:
+        selected = next(candidate for candidate in point.candidates if candidate.id == point.default_candidate)
+        assert selected.id == candidate_id
+        assert selected.parameters["tile_n"] == 8
+        assert selected.parameters["block_k"] == 128
 
 
 def test_selected_tir_records_and_revalidates_the_concrete_implementation_model():
