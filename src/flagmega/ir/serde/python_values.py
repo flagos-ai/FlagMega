@@ -175,7 +175,9 @@ def _literal_expr(value: Any) -> str:
         return _bank_field_expr(value)
     if isinstance(value, BankFieldProgram):
         return _bank_field_program_expr(value)
-    if isinstance(value, (DType, VectorType, PointerType, MaskVectorType)):
+    if isinstance(value, DType):
+        return f"fm.DType.{value.name}"
+    if isinstance(value, (VectorType, PointerType, MaskVectorType)):
         return _data_type_expr(value)
     if isinstance(value, Effect):
         return _effect_expr(value)

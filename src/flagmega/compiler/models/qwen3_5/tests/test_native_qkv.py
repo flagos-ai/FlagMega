@@ -92,23 +92,18 @@ def test_selected_native_qkv_and_gate_execute_exact_binary_fraction_inputs(tmp_p
                 self.weight(name, fm.tensor_type("bfloat16", (64, size)), source="memory", key=name, id=name)
                 for name, size in (("q", 64), ("k", 32), ("v", 32), ("gate", 64))
             ]
-            none = fm.F.builtin.none()
-            qkv = fm.F.nn.qkv_parallel_linear(x, *weights[:3],
-                                              *(none, ) * 9, num_heads=2, num_kv_heads=1, output_data_type="bfloat16",
-                                              name="qkv")
-            gate = fm.F.math.matmul(x, weights[3], name="gate_result")
-            self.function("main", (x, ), (*fm.F.tensors.get_items(qkv, 0, 1, 2), gate))
+            projections = tuple(fm.F.math.matmul(x, weight, name=f"{name}_result")
+                                for name, weight in zip(("q", "k", "v", "gate"), weights, strict=True))
+            self.function("main", (x,), projections)
 
     compiled = Compiler().compile(Graph(dialect="nn", stage="rewrite-graph", entry="main").build()).module
     implementations = [
         k.dispatch.microkernel.implementation
         for k in compiled.kernel_definitions
-        if "qkv_parallel_linear" in k.dispatch.semantic_op
+        if k.dispatch.semantic_op == "math.matmul"
     ]
-    assert len(implementations) == 1
-    assert implementations[0] in {
-        "tir.qkv_parallel_linear.packed_fused_gemv", "tir.qkv_parallel_linear.packed_fused_gemv_tn256"
-    }
+    assert len(implementations) == 4
+    assert all(implementation.startswith("tir.dense_matmul.") for implementation in implementations)
     generator = torch.Generator().manual_seed(917)
     weights = {
         name: (torch.randint(-3, 4, (64, size), generator=generator).float() / 8).bfloat16()

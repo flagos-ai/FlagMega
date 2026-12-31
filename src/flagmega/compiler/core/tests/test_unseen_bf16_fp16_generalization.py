@@ -277,6 +277,16 @@ def test_sm90_float16_prefill_matches_torch(tmp_path):
         assert torch.nn.functional.cosine_similarity(output.float().flatten(), expected.flatten(), dim=0) >= 0.999
 
 
+def test_sm90_float16_decode_artifact_preserves_cast_dtype(tmp_path):
+    from flagmega.artifacts import load_artifact, write_artifact
+
+    source = _decode(ir.DType.FLOAT16, 896)
+    module = Compiler().compile(source).module
+    artifact = write_artifact(module, tmp_path / "decode-artifact", target="nvidia-sm90", emit_executable=True)
+    _, reloaded = load_artifact(artifact)
+    assert reloaded.semantic_hash == module.semantic_hash
+
+
 @pytest.mark.gpu
 def test_sm90_float16_decode_replays_a_numerically_valid_graph(tmp_path):
     import subprocess

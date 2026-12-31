@@ -263,9 +263,9 @@ def reduce_sum_call(raw):
         raise CodegenError("ReduceSum result ABI disagrees with its local/partial reduction contract.")
     rank = len(source["abi"]["local_capacity_shape"])
     axes = tuple(normalize_axis(axis, rank) for axis in attrs["axes"])
-    row_tile = raw["parameters"].get("fixed_row_tile")
+    fixed_row_tile = raw["parameters"].get("fixed_row_tile")
     maximum_tile = int(raw["parameters"]["elements_per_program"])
-    if row_tile is not None and axes:
+    if fixed_row_tile is not None and axes:
         maximum_tile = max(maximum_tile, 1024)
     tiled = {}
     if raw["parameters"].get("generic_row_tiles") is True:
@@ -351,10 +351,10 @@ def reduce_sum_call(raw):
         program = {"fusion_pre_lines": pre, "fusion_pre_value": value,
                    "fusion_identity_lines": identity, "fusion_identity_value": identity_value,
                    "fusion_post_lines": post, "fusion_post_value": post_value}
-    if row_tile is not None and axes and domain["rows"] > row_tile:
+    if fixed_row_tile is not None and axes and domain["rows"] > fixed_row_tile:
         from flagmega.compiler.core.codegen.triton.families.selection.fixed_tensor_tiles import fixed_row_partition
 
-        tiled = {**tiled, "task_partition": fixed_row_partition(domain["rows"], row_tile)}
+        tiled = {**tiled, "task_partition": fixed_row_partition(domain["rows"], fixed_row_tile)}
     if (
         raw["parameters"].get("generic_row_tiles") is True
         and tiled.get("row_tile_size", 1) > 1

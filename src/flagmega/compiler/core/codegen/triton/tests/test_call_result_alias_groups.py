@@ -16,28 +16,22 @@ from tests.devices import is_nvidia_sm90
 
 
 def compile_alias_results(*, program_dag, view_first):
-
-    class Target(NvidiaSm90Target):
-
-        def propose_tir(self, module):
-            module = super().propose_tir(module)
-            if not program_dag:
-                return module
-            programs = tuple(
-                dict(symbol=name, calls=(call, ), num_warps=4, depends_on=dependencies)
-                for name, call, dependencies in (
-                    ("first", "call0", ()),
-                    ("second", "call1", ("first", )),
-                    ("sum", "output", ("second", )),
-                ))
-            return replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
-
-    compiler = compiler_for_target(Target())
-    return compiler.compile(result_alias_graph(
+    compiler = compiler_for_target(NvidiaSm90Target())
+    module = compiler.compile(result_alias_graph(
         dialect="ftt",
         stage="distribute",
         view_first=view_first,
-    )).module
+    ), stop_after="fuse-regions").module
+    if program_dag:
+        programs = tuple(
+            dict(symbol=name, calls=(call,), num_warps=4, depends_on=dependencies)
+            for name, call, dependencies in (
+                ("first", "call0", ()),
+                ("second", "call1", ("first",)),
+                ("sum", "output", ("second",)),
+            ))
+        module = replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
+    return compiler.compile(module).module
 
 
 @pytest.mark.parametrize("program_dag", [False, True])

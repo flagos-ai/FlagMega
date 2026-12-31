@@ -245,7 +245,17 @@ def test_device_structured_calls_carry_mutation_rebinding_and_graph(tmp_path, ki
             graph.replay()
             check()
         compute = [v for v in runtime.codegen['kernels'] if v['invocation_kind'] == 'program']
-        assert len({v['entry_symbol'] for v in compute}) == (4 if kind == 'embedded' else 3 if trips else 0)
+        programs = module.metadata['kernel_program_partition']
+        callee = 'layer' if kind in {'calls', 'embedded'} else 'body'
+        shared_entries = [p['symbol'] for p in programs if p['function'] == callee]
+        assert shared_entries
+        if kind == 'embedded':
+            root_entries = [p['symbol'] for p in programs if p['function'] == module.entry]
+            assert root_entries
+            expected_entries = shared_entries + root_entries + shared_entries
+        else:
+            expected_entries = shared_entries * trips
+        assert [v['entry_symbol'] for v in compute] == expected_entries
         assert all(r['spill_bytes'] == 0 for r in runtime.resource_report)
         compiled = {}
         for spec, prepared in zip(runtime.codegen['kernels'], runtime._prepared, strict=True):
