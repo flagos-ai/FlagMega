@@ -68,6 +68,24 @@ def test_amd_gfx1100_single_token_decode_uses_one_cooperative_launch(tmp_path, m
     assert report["result"]["launches"] == 1
 
 
+def test_amd_gfx1100_rotary_stays_ordinary_with_separate_rope_launches(tmp_path):
+    checkpoint = tmp_path / "checkpoint"
+    producer["generate_checkpoint"](checkpoint, {**config(), "num_hidden_layers": 2})
+    artifact = tmp_path / "artifact"
+    run_cli = producer["run_cli"]
+    run_cli("compile", "--model", checkpoint, "--full-model", "--shape-bucket-segment", 0,
+            "--target", "amd-gfx1100", "--emit-executable", "--output", artifact)
+    run_cli("verify", artifact / "ir" / "final.py", "--expect-stage", "bufferized_tir",
+            "--expect-dialect", "bufferized_tir")
+    run_cli("artifact", "verify", artifact)
+
+    report = json.loads(run_cli("query", "artifact", artifact, "--json", capture=True))
+    kernels = report["result"]["kernels"]
+    assert any(kernel["program_kind"] == "ordinary" and "nn.rope" in kernel["semantic_ops"] for kernel in kernels)
+    rotary, = (kernel for kernel in kernels if "nn.rotary_embedding" in kernel["semantic_ops"])
+    assert rotary["program_kind"] == "ordinary"
+
+
 def test_gate_measures_only_the_candidate(tmp_path, monkeypatch, capsys):
     run_gate = gate["run_gate"]
     namespace = run_gate.__globals__

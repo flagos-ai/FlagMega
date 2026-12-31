@@ -10,6 +10,7 @@ from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_executio
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
 from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
 from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import placement_from_data
 
 _COOPERATIVE_FAMILIES = {
     "nn.rotary_embedding": "rotary_positions",
@@ -28,9 +29,7 @@ def prepare_cooperative_decode(module, catalog):
     }
     nodes = tuple(
         with_execution_mesh(
-            replace(node, metadata={
-                **node.metadata, "kernel_program_kind": "persistent", "cooperative_single_token": True,
-            }),
+            replace(node, metadata={**node.metadata, "cooperative_single_token": True}),
             ExecutionMesh.dynamic(),
         )
         if (
@@ -59,12 +58,24 @@ def _is_single_token_task(node, module):
     return query.shape[node.attrs["layout"].index("seq")].value == 1
 
 
+def _has_uniform_entry_grid(context):
+    module = context.module
+    placement = module.metadata.get("auto_distribution", {}).get("placement")
+    if not context.cooperative_grid or placement is None or placement_from_data(placement).physical_level_size("b") < 2:
+        return False
+    return all(
+        node.metadata.get("cooperative_single_token") is True or effective_execution_mesh(module, node) is None
+        for node in module.nodes
+    )
+
+
 def propose_decode_tasks(node, context, family, tokens, *, heads=1, implementations=None, parameters=None):
     """Keep eligible single-token tasks in the target's main decode grid."""
 
     if (
         tokens.is_fixed and tokens.fixed_value == 1
         and node.metadata.get("cooperative_single_token") is True
+        and _has_uniform_entry_grid(context)
         and (cooperative := context.implementations(family, node=node, cooperative_single_token=True))
     ):
         selected = context.configure_implementation(
