@@ -1,15 +1,16 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.runtime.host_staged.tests.test_self_contained_host_staging_and_dag import host_staged_artifact as _host_staged_artifact  # noqa: F401
-
 import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from flagmega.runtime.host_staged.tests.test_self_contained_host_staging_and_dag import _artifact_cli
+from flagmega.runtime.host_staged.tests.test_self_contained_host_staging_and_dag import (
+    _artifact_cli,
+    _build_host_staged_artifact,
+)
 
 
 def test_read_next_token_reuses_completed_host_copy_until_input_mutation():
@@ -153,13 +154,15 @@ def test_host_graph_replays_one_step_and_profiles_kernels(monkeypatch):
 
 
 @pytest.mark.gpu
-def test_host_graph_bypasses_grid_synchronization(host_staged_artifact):
+def test_host_graph_bypasses_grid_synchronization(tmp_path):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available() or torch.cuda.get_device_capability(0) != (9, 0):
         pytest.skip("CUDA SM90 is required")
     from flagmega.runtime import load
 
-    with load(host_staged_artifact[1], device="cuda:0") as runtime:
+    # Request a cooperative placement independently of the default decode schedule.
+    _, artifact = _build_host_staged_artifact(tmp_path, placement="yx=8x16/bb")
+    with load(artifact, device="cuda:0") as runtime:
         state = runtime.create_state()
         ids = torch.zeros(1, dtype=torch.int32, device="cuda:0")
         logits, token = runtime.create_outputs()
