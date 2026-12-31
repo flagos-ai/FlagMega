@@ -87,7 +87,8 @@ def _q4_q5_k_tile(source, weight, row, row_mask, K: tl.constexpr, WEIGHT_ROW_STR
             if Q5:
                 high = tl.load(weight_u8 + base[:, None] + 16 + lane[None, :], live, other=0)
                 code |= ((high >> group) & 1) << 4
-            x = tl.load(source + k, k < K, other=0.0).to(tl.float32)
+            # Keep Q8 reductions and the dot on the same K slice.
+            x = tle.gpu.set_layout(tl.load(source + k, k < K, other=0.0), K_LAYOUT).to(tl.float32)
             if MODE == "ggml_q8_1_fp32" or MODE == "ggml_q8_1_ds4":
                 maximum = tl.max(tl.abs(x), axis=0)
                 inverse = tl.div_rn(127.0, tl.where(maximum > 0.0, maximum, 1.0))
