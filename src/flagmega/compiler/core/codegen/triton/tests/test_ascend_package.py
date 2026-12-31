@@ -407,6 +407,7 @@ def test_ascend_greedy_sample_matches_reference(tmp_path, has_nan):
     ("Q4_0", None, 65, 96),
     ("Q8_0", None, 65, 96),
     ("Q4_0", "dynamic_fp8", 65, 96),
+    ("Q4_0", "dynamic_fp8", 4097, 352),
     ("Q4_0", "dynamic_fp8", 65553, 352),
 ])
 def test_ascend_small_block_projection_masks_row_and_block_tails(tmp_path, encoding, precision, n, k):
@@ -432,8 +433,9 @@ def test_ascend_small_block_projection_masks_row_and_block_tails(tmp_path, encod
     _run_ascend_package(tmp_path, graph, (activation, packed), (reference,))
 
 
-def test_ascend_wide_q4_projection_prepares_fp8_values_once(tmp_path):
-    graph = _native_projection(65552, 2048, "Q4_0", "dynamic_fp8")
+@pytest.mark.parametrize("width", [12288, 65552])
+def test_ascend_wide_q4_projection_prepares_fp8_values_once(tmp_path, width):
+    graph = _native_projection(width, 2048, "Q4_0", "dynamic_fp8")
     module = Compiler(CompileOptions(target="ascend-910")).compile(graph).module
     package = render_triton_package(module, tmp_path)
     prepare, project = package["kernels"]
