@@ -95,6 +95,12 @@ class NvidiaSm90Target(ConfiguredTarget):
     def with_topology(self, topology: DeviceTopologyProfile | str) -> NvidiaSm90Target:
         return _reconfigure_topology_target(self, topology)
 
+    def register_graph_rewrites(self, registry):
+        super().register_graph_rewrites(registry)
+        registry.add(
+            "prepare_distribution_domains", self.execution_domain_policy.prepare_cooperative_distribution_domains,
+        )
+
     def prefer_scalar_vectorization(self, node, module):
         if node.metadata.get("paired_dense_glu_candidate"):
             return True

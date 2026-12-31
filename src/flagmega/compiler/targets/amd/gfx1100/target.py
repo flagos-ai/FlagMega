@@ -35,17 +35,9 @@ class AmdGfx1100Target(ConfiguredTarget):
 
     def register_graph_rewrites(self, registry):
         super().register_graph_rewrites(registry)
-        registry.add("prepare_distribution_domains", self._prepare_distribution_domains)
-
-    def _prepare_distribution_domains(self, module):
-        if (
-            self.codegen_backend not in (None, "triton")
-            or not self.capability.supports(("cooperative_grid", "grid_sync"))
-            or not all(placement.physical_level_size("b") > 1 for placement in self.options.placements)
-        ):
-            return module
-        prepare = getattr(self.tir_selection_policy, "prepare_distribution_domains", None)
-        return module if prepare is None else prepare(module, self.implementation_catalog())
+        registry.add(
+            "prepare_distribution_domains", self.execution_domain_policy.prepare_cooperative_distribution_domains,
+        )
 
     def with_placement(self, placement: Placement) -> AmdGfx1100Target:
         """Return the same RDNA policy with one explicit block placement.

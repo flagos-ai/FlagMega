@@ -52,8 +52,11 @@ def test_build_performance_artifact_selects_single_token_decode(tmp_path, monkey
     monkeypatch.setitem(build_artifact.__globals__, "MODEL_CONFIG", config())
     artifact = tmp_path / "artifact"
 
-    build_artifact(artifact, "nvidia-sm90")
+    manifest = build_artifact(artifact, "nvidia-sm90")
+    report = json.loads(producer["run_cli"]("query", "artifact", artifact, "--json", capture=True))
 
+    assert manifest["metadata"]["numerical_contract"] == producer["PROFILE"]
+    assert report["result"]["launches"] == 1
     assert isinstance(load(artifact), GeneratedTirPagedAttentionModelModule)
 
 

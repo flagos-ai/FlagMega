@@ -62,3 +62,12 @@ bounded_accurate_trig = true
 grids = [
   { kind = "split_n_gemv", dtypes = ["float32"], transpose_b_values = [true], tiles = [1, 2, 4], block_ks = [256, 512, 1024, 2048], warps = [1, 2, 4, 8], evicts = [false, true], when = { flag = "hopper_decode" } },
 ]
+
+[catalog.override_contract."tir.rotary_positions.portable"]
+cooperative_single_token = true
+
+[catalog.override_contract."tir.ragged_kv_update.portable"]
+cooperative_single_token = true
+
+[catalog.override_contract."tir.ragged_paged_attention.portable"]
+cooperative_single_token = true
