@@ -73,22 +73,26 @@ def test_native_projection(tmp_path, encoding, quantization, gated, tasks):
     if gated:
         gate = torch.tensor([0.25, 2.0, -0.5, 0.0], device="cuda")
         result = torch.full((4, rows), float("nan"), device="cuda")
-        call = dict(family="gated_block_fp8", signature="source, weight, result, gate", gate="gate",
-                    writer_active="True", logical_n=rows, n_gates=4, local_m=1)
+        signature = "source, weight, result, gate"
+        gate_operand = dict(gate="gate", gates=4)
         arguments = (source, weight, result, gate)
         expected = gate[:, None] * expected[None, :]
     else:
         result = torch.full((rows + 3,), float("nan"), device="cuda")
-        call = dict(
-            family="block_fp8", variant="simt", signature="source, weight, result",
-            weight_encoding=encoding, activation_quantization=quantization,
-            local_n_capacity=rows if tasks == 1 else 8, n_mask=f"local_n_offsets < {rows}",
-            weight_row_offset=f"local_n_offsets * {row_bytes}", destination_offset="local_n_offsets",
-        )
+        signature = "source, weight, result"
+        gate_operand = {}
         arguments = (source, weight, result)
-    ttgir = launch(tmp_path, f"quantized/{call['family']}/simt",
-                   {**call, "value": "source", "weight": "weight", "result": "result",
-                    "tile_n": 16, "k": k, "row_bytes": row_bytes}, arguments, tasks=tasks)
+    call = dict(
+        family="quantized_matmul", variant="sm90_native_projection", signature=signature,
+        encoding=encoding.lower(), mode=quantization, tokens=1, width=rows, k=k,
+        tile=16 if tasks == 1 else 4, local_n_capacity=rows if tasks == 1 else 8,
+        source_ptr="source", weight_ptr="weight", output_ptr="result",
+        source_row_stride=k, weight_row_stride=row_bytes, output_row_stride=result.numel(),
+        **gate_operand,
+    )
+    ttgir = launch(
+        tmp_path, "matmul/quantized_matmul/platforms/nvidia/sm90/native_projection", call, arguments, tasks=tasks,
+    )
     if not gated:
         assert result[rows:].isnan().all()
         result = result[:rows]

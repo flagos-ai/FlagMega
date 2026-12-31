@@ -67,7 +67,7 @@ def _weight_contract_matches(
 ) -> bool:
     contract = impl.contract
     weight_encoding = params["encoding"] if encoding is None else encoding
-    if contract.get("weight_encoding") != weight_encoding:
+    if weight_encoding not in contract.get("weight_encodings", (contract.get("weight_encoding"),)):
         return False
     if contract.get("bit_planes") != bit_planes:
         return False
@@ -113,7 +113,7 @@ def _bind_quantized_rule(impl, rule, tokens, width, k, params, *, lhs_node=None)
             impl, rule, tokens, width, k, params,
             extra_params={"has_act_global_scale": per_tensor, "group_m": group_m},
         )
-    if scheme == "nvfp4_gemv":
+    if scheme in ("nvfp4_gemv", "native_packed_gemv"):
         return bind_gemv_schedule(impl, rule, tokens, width, k, params)
     if scheme == "q8_dp4a3_head":
         return bind_gemv_schedule(impl, rule, tokens, width, k, params)
@@ -280,6 +280,21 @@ def quantized_matmul_call(raw):
         return {**base, "weight_ptr": _pointer(raw["inputs"][1]["buffers"][0])}
     source = _buffer(raw, "inputs", "lhs")
     _, k = _static_shape(source["abi"], "local_capacity_shape")
+    if scheme == "native_packed_gemv":
+        codes = _buffer(raw, "inputs", "rhs")
+        return {
+            "width": width, "k": k, "tile": params["gemv_tile_n"],
+            "tokens": emit_active_extent(result["abi"], 0),
+            "active_columns": emit_active_extent(result["abi"], 1),
+            "encoding": params["encoding"],
+            "mode": raw["semantic_attrs"].get("activation_quantization", "none"),
+            "source_ptr": _pointer(source),
+            "source_row_stride": source["abi"]["scalar_storage_strides"][0],
+            "weight_ptr": _pointer(codes),
+            "weight_row_stride": codes["abi"]["scalar_storage_strides"][0],
+            "output_ptr": _pointer(result),
+            "output_row_stride": result["abi"]["scalar_storage_strides"][0],
+        }
     if scheme == "dp4a":
         codes = _buffer(raw, "inputs", "rhs")
         tile = params.get("dp4a_tile_n", params.get("tile_n", 4))
