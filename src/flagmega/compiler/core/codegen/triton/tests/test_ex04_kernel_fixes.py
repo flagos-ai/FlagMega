@@ -81,7 +81,8 @@ def test_ragged_paged_attention_non_ragged_uses_base_position_from_slots():
     assert "lengths_ptr" not in src.split("def _test_rpa")[1].split("):")[1]
     sparse_call = {**call, "indices": "idx_ptr", "index_offset": "token * 2051 + lane", "index_width": 2051}
     sparse_src = _render("kernels/attention/ragged_paged_attention/portable.py.jinja", sparse_call)
-    assert "kv_limit = tl.minimum(prefix, 2051)" in sparse_src
+    assert "kv_limit = 2051" in sparse_src
+    assert "(position < prefix)" in sparse_src
     assert "for begin in tl.range(0, kv_limit, 16):" in sparse_src
 
 
