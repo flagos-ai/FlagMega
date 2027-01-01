@@ -49,3 +49,11 @@ standalone_tasks = true
 fusion_kinds = ["packed_hc_stream_collapse"]
 parameters = { tile_n = 4, compute_num_warps = 8 }
 facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[implementations]]
+family = "packed_hc_down_gate"
+variant = "iq4_xs"
+standalone_tasks = true
+fusion_kinds = ["packed_hc_down_gate"]
+parameters = { compute_num_warps = 4 }
+facts = { required_codegen_backend = "triton", isolated_launch = true }

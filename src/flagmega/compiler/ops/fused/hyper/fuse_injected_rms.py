@@ -25,7 +25,7 @@ def _injection_parts(norm, nodes, uses, protected):
     added = nodes[grouped.inputs[0]]
     if added.metadata.get("round_residual_product"):
         return None
-    outer = _match_outer_gated_add_parts(added, nodes, uses, protected)
+    outer = _match_outer_gated_add_parts(added, nodes, uses, protected, peel_gate=False)
     if outer is None:
         return None
     residual, branch, gate, streams, width, body, dead, chain, gate_hint = outer

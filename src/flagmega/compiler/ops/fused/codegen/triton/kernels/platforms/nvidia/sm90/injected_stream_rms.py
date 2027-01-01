@@ -25,7 +25,7 @@ def injected_stream_rms(
         gate_value = tl.load(gate + row * GATE_STRIDE + GATE_OFFSET + stream)
         if HAS_GATE_SCALE:
             gate_value = tl.sigmoid(gate_value * GATE_IN_SCALE) * GATE_OUT_SCALE
-        new_residual = residual_value + libdevice.fmul_rn(branch_value, gate_value)
+        new_residual = residual_value + libdevice.mul_rn(branch_value, gate_value)
         squared = tl.where(valid, new_residual * new_residual, 0.0)
         inverse_rms = tl.rsqrt(tl.sum(squared, axis=0) / WIDTH + EPSILON)
         scale = tl.load(weight + stream * WIDTH + col, valid, other=0.0) + WEIGHT_BIAS

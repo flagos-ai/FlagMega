@@ -116,3 +116,16 @@ variant = "iq4_xs"
 use_kernel_decorator = true
 operands = ["head", "weights", "norm", "result", "rows"]
 kwargs = { WIDTH = "width", STREAMS = "streams", TILE = "tile", WARPS = "warps", ALIGNMENT = "weight_alignment", WIDE_HEAD = "wide_head", STREAM_SCALE = "stream_scale" }
+
+[[template_recipes]]
+path = "kernels/fused/packed_hc_down_gate/iq4_xs.py.jinja"
+kind = "native_call"
+header = "packed_hc_down_gate/iq4_xs platform=nvidia architecture=sm90"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.platforms.nvidia.sm90.packed_hc_down_gate"
+symbol = "packed_hc_down_gate"
+alias = "_packed_hc_down_gate"
+family = "packed_hc_down_gate"
+variant = "iq4_xs"
+use_kernel_decorator = true
+operands = ["source", "weights", "head", "gate", "rows"]
+kwargs = { K = "k", RANK = "rank", STREAMS = "streams", WARPS = "warps", ALIGNMENT = "weight_alignment", WIDE_SOURCE = "wide_source", HEAD_SCALE = "head_scale", GATE_IN_SCALE = "gate_in_scale", GATE_OUT_SCALE = "gate_out_scale" }
