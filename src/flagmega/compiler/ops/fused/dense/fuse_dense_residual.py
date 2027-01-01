@@ -7,13 +7,15 @@ from dataclasses import replace
 
 from flagmega.compiler.core.rewrite.engine.fusion_registry import register_fusion_matcher
 from flagmega.compiler.ops.fused.fuse_structured_regions import _build_region_node, _is_single_owner_float
-from flagmega.ir import DistributedType, DType, TensorLayout, logical_type
+from flagmega.ir import DistributedType, DType, Node, TensorLayout, logical_type
+from flagmega.ir.core.builder import make_node
 from flagmega.ir.fusion.op_fusion import has_ops
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, node_execution_mesh, with_execution_mesh
 
 _TASK_MESH = ExecutionMesh.dynamic()
 _LOCAL_MESHES = (None, ExecutionMesh.fixed(1), _TASK_MESH)
 _KIND = "dense_projection_residual"
+_RESIDUAL_STATS_TILE = 4
 
 
 def _scalar_bf16(node):
@@ -61,16 +63,25 @@ def preserve_dense_projection_residuals(module):
     uses = Counter(value for node in module.nodes for value in node.inputs)
     protected = {value for fn in module.functions for value in (*fn.parameters, *fn.outputs)}
     candidates = set()
+    norm_inputs = {
+        node.inputs[0] for node in module.nodes
+        if node.op == "nn.rms_norm" and node.metadata.get("paired_dense_glu_candidate")
+    }
+    stats_roots = set()
     for node in module.nodes:
         parts = _projection_residual(node, module.node_map, uses, protected)
         if parts is not None:
             _, projection, _ = parts
             candidates.update((projection.id, node.id))
+            if node.id in norm_inputs and logical_type(node.type).shape[1].fixed_value % _RESIDUAL_STATS_TILE == 0:
+                stats_roots.add(node.id)
     if not candidates:
         return module
     return replace(module, nodes=tuple(
         with_execution_mesh(
-            replace(node, metadata={**node.metadata, "dense_projection_residual_candidate": True}), _TASK_MESH,
+            replace(node, metadata={**node.metadata, "dense_projection_residual_candidate": True,
+                                    **({"dense_projection_stats": True} if node.id in stats_roots else {})}),
+            _TASK_MESH,
         ) if node.id in candidates else node
         for node in module.nodes
     ))
@@ -93,3 +104,45 @@ def _match_dense_projection_residual(node, nodes, uses, protected):
         metadata=projection.metadata,
     )
     return fused, (projection.id,), (projection, node), "matmul_epilogue", _KIND
+
+
+def projection_residual_stats_id(node_id):
+    return f"{node_id}.projection_stats_partials"
+
+
+@register_fusion_matcher(
+    name="FuseDenseProjectionResidualStats", pattern="matmul_epilogue", root_op="math.add",
+    egraph=False, multi_output=True, order=72,
+)
+def _match_dense_projection_residual_stats(node, nodes, uses, protected):
+    if not node.metadata.get("dense_projection_stats"):
+        return None
+    parts = _projection_residual(node, nodes, uses, protected)
+    if parts is None:
+        return None
+    operands, projection, residual_first = parts
+    width = logical_type(node.type).shape[1].fixed_value
+    if width % _RESIDUAL_STATS_TILE:
+        return None
+    fused_id = f"{node.id}.projection_stats"
+    stats_id = projection_residual_stats_id(node.id)
+    if fused_id in nodes or stats_id in nodes:
+        return None
+    result = replace(node, metadata={})
+    wide = make_node(f"{node.id}.f32", "tensors.cast", (result,), attrs={"dtype": "float32"})
+    squares = make_node(f"{node.id}.squares", "math.mul", (wide, wide))
+    grouped = make_node(f"{node.id}.square_tiles", "tensors.reshape", (squares,), attrs={
+        "shape": (1, width // _RESIDUAL_STATS_TILE, _RESIDUAL_STATS_TILE),
+    })
+    stats = make_node(stats_id, "math.reduce_sum", (grouped,), attrs={"axes": (-1,), "keep_dims": False})
+    fused = _build_region_node(
+        fused_id, operands, (replace(projection, metadata={}), result, wide, squares, grouped, stats),
+        (result.id, stats.id), pattern="matmul_epilogue", metadata=projection.metadata,
+        schedule_hint={"fusion_kind": _KIND, "transpose_b": True, "residual_first": residual_first,
+                       "stats_tile": _RESIDUAL_STATS_TILE},
+    )
+    return (
+        (fused, Node(node.id, "builtin.get_item", (fused.id,), node.type, attrs={"index": 0}),
+         Node(stats_id, "builtin.get_item", (fused.id,), stats.type, attrs={"index": 1})),
+        (projection.id,), (projection, node), "matmul_epilogue", _KIND,
+    )

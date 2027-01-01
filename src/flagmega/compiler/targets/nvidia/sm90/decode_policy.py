@@ -63,12 +63,12 @@ class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
         if not module.metadata.get("single_gpu_ordinary_decode"):
             return module
         catalog = self.target.implementation_catalog()
-        kind = "paired_dense_glu"
-        if catalog is not None and kind in catalog.supported_fusion_kinds(self.target.hardware):
+        kinds = () if catalog is None else catalog.supported_fusion_kinds(self.target.hardware)
+        if "paired_dense_glu" in kinds:
             from flagmega.compiler.ops.fused.fuse_paired_dense_glu import preserve_paired_dense_glu_epilogues
 
-            module = preserve_paired_dense_glu_epilogues(module)
-        if catalog is not None and "dense_projection_residual" in catalog.supported_fusion_kinds(self.target.hardware):
+            module = preserve_paired_dense_glu_epilogues(module, rms_glu="rms_paired_dense_glu" in kinds)
+        if "dense_projection_residual" in kinds:
             from flagmega.compiler.ops.fused.dense.fuse_dense_residual import preserve_dense_projection_residuals
 
             module = preserve_dense_projection_residuals(module)
