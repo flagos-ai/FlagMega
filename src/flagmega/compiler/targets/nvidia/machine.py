@@ -71,6 +71,16 @@ class NvidiaSm90Machine(FttGeometryMachine):
             runtime_overrides={"hopper_decode": self.codegen_architecture == "sm90"},
         )
 
+    def distributed_reshard_realization_policy(self):
+        from flagmega.compiler.core.passes.distributed.materialize.realization import (
+            PyFttDistributedReshardRealizationPolicy,
+            SameChipParameterViewReshardRealizationPolicy,
+        )
+
+        if self.codegen_platform == "nvidia" and self.codegen_architecture == "sm90":
+            return SameChipParameterViewReshardRealizationPolicy()
+        return PyFttDistributedReshardRealizationPolicy()
+
     def memory_synchronization_protocol(self, module):
         from collections.abc import Mapping
 
