@@ -310,6 +310,25 @@ def _split_n_gemv_call(raw, *, operands=None):
             "gate_clamp_max": attrs.get("gate_clamp_max"),
             "up_clamp": attrs.get("up_clamp"),
         }
+        if (
+            params.get("pdl_weight_preload") == 2 and k == 2048 and tile_n == 8 and block_k == 256
+            and params["compute_num_warps"] == 8 and n % tile_n == 0
+            and attrs.get("round_activation", True)
+            and attrs.get("gate_clamp_max") is None and attrs.get("up_clamp") is None
+            and all(weight["actual"] in raw.get("readonly_inputs", ()) for weight in (rhs, up))
+        ):
+            dense_rows = ((lhs, (1, k)), (rhs, (n, k)), (up, (n, k)), (result, (1, n)))
+            if all(
+                tuple(buffer["abi"]["local_capacity_shape"]) == shape
+                and tuple(buffer["abi"]["scalar_storage_strides"]) == (shape[-1], 1)
+                and buffer["abi"].get("scalar_dtype") == "bfloat16"
+                and buffer["abi"].get("owner_count") == 1
+                and buffer["abi"].get("coordinate_space") == "canonical_global"
+                and tuple(buffer["abi"].get("logical_coordinate_expressions", ())) == ("local_coord_0", "local_coord_1")
+                and int(buffer["abi"].get("alignment_bytes", 1)) >= 16
+                for buffer, shape in dense_rows
+            ):
+                epilogue.update(handles_pdl=True, pipelined_dense_glu=True)
     return {
         **epilogue,
         "weight_offset_2d": weight_offset_2d,

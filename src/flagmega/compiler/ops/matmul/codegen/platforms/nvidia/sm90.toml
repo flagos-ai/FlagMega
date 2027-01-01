@@ -321,7 +321,7 @@ id = "tir.dense_matmul_glu.sm90_split_n_gemv"
 family = "dense_matmul_glu"
 variant = "split_n_gemv"
 requires = ["ptx"]
-parameters = { tile_n = 8, block_k = 256, compute_num_warps = 8 }
+parameters = { tile_n = 8, block_k = 256, compute_num_warps = 8, pdl_weight_preload = 2 }
 contract = { fusion_kinds = ["paired_dense_glu"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
 facts = { required_codegen_backend = "triton", isolated_launch = true }
 
