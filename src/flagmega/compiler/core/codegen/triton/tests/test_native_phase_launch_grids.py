@@ -13,6 +13,7 @@ from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 @pytest.mark.parametrize(
     ("target", "encoding", "mode", "n", "k", "row_bytes", "effective_grids"),
     [
+        ("nvidia-sm90", "iq4_xs", "ggml_q8_1_fp32", 32, 2048, 1088, ((16, 1, 1), (32, 1, 1))),
         ("nvidia-sm90", "iq4_xs", "ggml_q8_1_fp32", 260, 8192, 4352, ((64, 1, 1), (260, 1, 1))),
         ("nvidia-sm90", "iq4_xs", "ggml_q8_1_fp32", 512, 2048, 1088, ((16, 1, 1), (256, 1, 1))),
         ("nvidia-sm90", "iq4_xs", "ggml_q8_1_fp32", 2048, 4096, 2176, ((32, 1, 1), (512, 1, 1))),
