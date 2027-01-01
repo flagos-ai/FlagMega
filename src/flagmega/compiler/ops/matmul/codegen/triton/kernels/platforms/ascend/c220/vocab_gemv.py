@@ -7,6 +7,10 @@ import triton
 import triton.language as tl
 
 from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.extensions import extract_slice
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.packed_q4_projection import (
+    burst_q4_0_dot,
+    load_q4_burst_activation,
+)
 from flagmega.compiler.ops.matmul.codegen.triton.kernels.portable.fp8_roundtrip import fp8_roundtrip
 
 
@@ -302,6 +306,20 @@ def planar_q4_0_gemv(source, weight, destination, row_start, row_step,
 def vocab_gemv(source, weight, destination, row_start, row_step,
                K: tl.constexpr, N: tl.constexpr, TILE_N: tl.constexpr,
                BLK: tl.constexpr, Q4: tl.constexpr):
+    if Q4 and K % 256 == 0:
+        burst_row_bytes: tl.constexpr = K // 32 * 18
+        BLOCKS: tl.constexpr = (
+            32 if (K % 1024 == 0 and (TILE_N <= 8 or K <= 4096))
+            else (16 if K % 512 == 0 else 8)
+        )
+        x0, x1, x2, x3 = load_q4_burst_activation(source, K)
+        for start in tl.range(row_start * TILE_N, N, row_step * TILE_N):
+            rows = start + tl.arange(0, TILE_N)
+            row_mask = rows < N
+            row_offsets = rows.to(tl.int64) * burst_row_bytes if N * burst_row_bytes > 2**31 else rows * burst_row_bytes
+            logits = burst_q4_0_dot(x0, x1, x2, x3, weight, row_offsets, row_mask, K, BLOCKS)
+            tl.store(destination + rows, logits, mask=row_mask if N % TILE_N else None)
+        return
     block_bytes: tl.constexpr = 18 if Q4 else 34
     width: tl.constexpr = 16 if Q4 else 32
     blocks: tl.constexpr = K // 32

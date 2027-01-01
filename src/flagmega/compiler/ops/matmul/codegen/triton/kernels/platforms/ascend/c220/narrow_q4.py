@@ -5,6 +5,11 @@
 import triton
 import triton.language as tl
 
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.packed_q4_projection import (
+    burst_q4_0_dot,
+    load_q4_burst_activation,
+)
+
 
 @triton.jit
 def prepare_q8_1_fp32(source, prepared, K: tl.constexpr):
@@ -24,10 +29,20 @@ def prepare_q8_1_fp32(source, prepared, K: tl.constexpr):
 
 @triton.jit
 def narrow_q4_gemv(prepared, weight, output, K: tl.constexpr, N: tl.constexpr):
+    if K % 256 == 0:
+        row_bytes: tl.constexpr = K // 32 * 18
+        BLOCKS: tl.constexpr = 32 if K % 1024 == 0 else (16 if K % 512 == 0 else 8)
+        x0, x1, x2, x3 = load_q4_burst_activation(prepared, K)
+        for row in tl.range(tl.program_id(0), N, tl.num_programs(0)):
+            rows = row + tl.arange(0, 1)
+            row_mask = rows < N
+            row_offsets = rows * row_bytes
+            result = burst_q4_0_dot(x0, x1, x2, x3, weight, row_offsets, row_mask, K, BLOCKS)
+            tl.store(output + rows, result, row_mask)
+        return
     groups: tl.constexpr = K // 32
     lane = tl.arange(0, 32)
     for row in tl.range(tl.program_id(0), N, tl.num_programs(0)):
-        # Carry the same K32 lane sums as the portable projection.
         acc = tl.zeros((32,), tl.float32)
         for group in tl.range(0, groups):
             base = weight + (row * groups + group) * 18

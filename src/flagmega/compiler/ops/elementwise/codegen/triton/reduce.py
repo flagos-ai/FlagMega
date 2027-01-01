@@ -184,7 +184,7 @@ def _local_reduction_implementations(node, context, family, mesh, semantic):
                      None)
     if row_tiled is None:
         return implementations
-    if not semantic and mesh == ExecutionMesh.fixed(1):
+    if not semantic and mesh is not None and mesh.fixed_size == 1:
         source = tensor_of(context.module.node_map[node.inputs[0]].type)
         output = tensor_of(node.type)
         if (
@@ -333,12 +333,17 @@ def reduce_sum_call(raw):
         # Large K retains the original one-row reduction and register footprint.
         row_tile = min(row_tile, 1 << (max(domain["rows"], 1) - 1).bit_length(),
                        int(raw["parameters"]["elements_per_program"]) // domain["tile"])
-        tiled_domain = local_reduction_domain(
-            source["abi"], axes, int(raw["parameters"]["elements_per_program"]),
-            row_index="_fm_row[:, None]", reduction_index="_fm_offsets[None, :]", lane_wise=True)
-        tiled = {"row_tile": row_tile, "tiled_active": tiled_domain["active"],
-                 "tiled_source_offset": emit_local_scalar_offset(source["abi"], tiled_domain["coordinates"],
-                                                                  lane_coordinate=tiled_domain.get("lane_coordinate"))}
+        src_abi, budget = source["abi"], int(raw["parameters"]["elements_per_program"])
+        td = local_reduction_domain(src_abi, axes, budget, row_index="_fm_row[:, None]",
+                                    reduction_index="_fm_offsets[None, :]", lane_wise=True)
+        cd = local_reduction_domain(src_abi, axes, budget, row_index="_fm_row[None, :]",
+                                    reduction_index="_fm_offsets[:, None]", lane_wise=True)
+        t_off, c_off = (
+            emit_local_scalar_offset(src_abi, d["coordinates"], lane_coordinate=d.get("lane_coordinate"))
+            for d in (td, cd)
+        )
+        tiled = {"row_tile": row_tile, "tiled_active": td["active"], "col_major_tiled_active": cd["active"],
+                 "tiled_source_offset": t_off, "col_major_tiled_source_offset": c_off}
     output_coordinates = (tuple("0" if axis in axes else coordinate
                                 for axis, coordinate in enumerate(domain["coordinates"]))
                           if attrs["keep_dims"] else domain["outer_coordinates"])
