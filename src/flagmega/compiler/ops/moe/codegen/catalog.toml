@@ -83,6 +83,18 @@ variant = "nvfp4_mma"
 operands = ["source_ptr", "output_ptr", "slots_ptr", "resident_base", "stage_base", "cold_base", "indices_ptr", "tokens"]
 kwargs = { EXPERTS = "experts", ROUTES = "routes", ROUTE_TILE = "route_tile", N_GROUPS = "n_groups", N_TILES_PER_CTA = "n_tiles_per_cta?1", COMPONENT_OFFSET = "component_offset", SLOT_BYTES = "slot_bytes", WIDTH = "width", K = "k", TILE_M = "tile_m", TILE_N = "tile_n", TILE_K = "tile_k", NUM_STAGES = "num_stages", SOURCE_IS_3D = "source_is_3d", SOURCE_TOK_STRIDE = "source_tok_stride", SOURCE_ROUTE_STRIDE = "source_route_stride", OUTPUT_TOK_STRIDE = "output_tok_stride", OUTPUT_ROUTE_STRIDE = "output_route_stride", OUTPUT_DTYPE = "output_dtype" }
 
+[[template_recipes]]
+path = "kernels/moe/grouped_matmul/platforms/ascend/c220/q4_0.py.jinja"
+kind = "native_call"
+header = "grouped_matmul/q4_0 platform=ascend architecture=c220"
+module = "flagmega.compiler.ops.moe.codegen.triton.kernels.platforms.ascend.c220.grouped_q4_0"
+symbol = "grouped_q4_0_kernel"
+alias = "_grouped_q4_0_kernel"
+family = "grouped_matmul"
+variant = "q4_0"
+operands = ["source_ptr", "weight_ptr", "indices_ptr", "output_ptr", "tokens"]
+kwargs = { EXPERTS = "experts", ROUTES = "routes", WIDTH = "width", K = "k", TILE_N = "tile_n", BLOCKS = "blocks", NUM_STAGES = "num_stages", SOURCE_IS_3D = "source_is_3d", SOURCE_TOK_STRIDE = "source_tok_stride", SOURCE_ROUTE_STRIDE = "source_route_stride", IDX_TOK_STRIDE = "idx_tok_stride", IDX_ROUTE_STRIDE = "idx_route_stride", OUT_TOK_STRIDE = "out_tok_stride", OUT_ROUTE_STRIDE = "out_route_stride", OUT_DTYPE = "output_dtype" }
+
 [[shared_templates]]
 family = "moe_route"
 variant = "portable"

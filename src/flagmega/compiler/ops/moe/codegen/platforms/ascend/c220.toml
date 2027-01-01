@@ -152,3 +152,46 @@ variant = "router_topk"
 priority = 300
 parameters = { elements_per_program = 256, router_tile_n = 8, router_block_k = 512, router_k = 2048 }
 contract = { indexing = "local", fused_projection = true }
+
+[[implementations]]
+id = "tir.grouped_matmul.ascend_q4_0"
+family = "grouped_matmul"
+variant = "q4_0"
+priority = 300
+contract = { architecture = "c220", weight_encoding = "q4_0", kernel_scheme = "ascend_grouped_q4_0", k_alignment = 32 }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "q4_0"
+weight_encoding = "q4_0"
+k_range = [1024, 1048576]
+tile_m = 1
+tile_n = 16
+tile_k = 256
+num_warps = 1
+num_stages = 1
+rationale = "Ascend c220 native Q4_0 grouped matmul for wide-K routed projections (16x256, TILE_N*BLOCKS=128 UB ceiling)"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "q4_0"
+weight_encoding = "q4_0"
+n_range = [1024, 1048576]
+tile_m = 1
+tile_n = 32
+tile_k = 128
+num_warps = 1
+num_stages = 1
+rationale = "Ascend c220 native Q4_0 grouped matmul for wide-N routed projections (32x128, TILE_N*BLOCKS=128 UB ceiling)"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "q4_0"
+weight_encoding = "q4_0"
+tile_m = 1
+tile_n = 16
+tile_k = 128
+num_warps = 1
+num_stages = 1
+rationale = "Ascend c220 native Q4_0 grouped matmul general fallback (16x128, TILE_N*BLOCKS=64 UB budget)"

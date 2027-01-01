@@ -17,6 +17,7 @@ from flagmega.compiler.core.codegen.triton.layout.operand_bindings import (
     _static_shape,
 )
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
+from flagmega.compiler.ops.moe.codegen.triton.grouped_q4_0 import encode_grouped_q4_0_call, propose_grouped_q4_0
 from flagmega.compiler.ops.tensor.codegen.triton.quantize import quantized_weight_parameters, weight_load
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.errors import CodegenError
@@ -163,6 +164,8 @@ class MoeCandidateProvider:
                     raise CodegenError("Grouped quantized matmul requires a row-major [E, N, K] weight bank.")
                 params.update(quantized_weight_parameters(weights_node))
                 params["experts"] = weights.shape[0].fixed_value
+                if (proposal := propose_grouped_q4_0(node, context, params)) is not None:
+                    return proposal
             portable = tuple(
                 impl for impl in context.implementations(family, node=node) if is_portable_variant(impl.variant)
             )
@@ -388,6 +391,8 @@ def moe_combine_call(raw):
 def grouped_matmul_call(raw):
     from flagmega.compiler.core.codegen.triton.families.bindings.common import _triton_dtype
 
+    if raw.get("variant") == "q4_0":
+        return encode_grouped_q4_0_call(raw)
     source = _input(raw, "value")
     indices = _input(raw, "expert_indices")
     result = _output(raw)
