@@ -28,6 +28,7 @@ def _activation_tile(pointer, columns, block, block_width: tl.constexpr, layout:
 def dense_glu_pdl(
     source, gate, up, result, WIDTH: tl.constexpr, norm_weight=None, norm_stats=None,
     STATS_COUNT: tl.constexpr = 0, EPSILON: tl.constexpr = 0.0, WEIGHT_BIAS: tl.constexpr = 0.0,
+    ROW_GROUPS: tl.constexpr = 1,
 ):
     ROWS: tl.constexpr = 8
     TILE_K: tl.constexpr = 256
@@ -37,7 +38,7 @@ def dense_glu_pdl(
     layout_k: tl.constexpr = tle.gpu.SlicedEncoding(0, layout)
     layout_n: tl.constexpr = tle.gpu.SlicedEncoding(1, layout)
     column = tle.gpu.set_layout(tl.arange(0, TILE_K), layout_k)
-    row = tl.program_id(0) * ROWS + tle.gpu.set_layout(tl.arange(0, ROWS), layout_n)
+    row = tl.program_id(0) * ROWS * ROW_GROUPS + tle.gpu.set_layout(tl.arange(0, ROWS), layout_n)
     columns = tle.gpu.set_layout(column[None, :], layout)
     rows = tle.gpu.set_layout(row[:, None], layout)
 
@@ -69,36 +70,45 @@ def dense_glu_pdl(
     tl.store(shared + activation_index, activation)
     tl.debug_barrier()
 
-    value = _activation_tile(shared, column, 0, TILE_K, layout)
-    gate_acc = tle.gpu.set_layout(tl.zeros((ROWS, TILE_K), tl.float32), layout)
-    up_acc = tle.gpu.set_layout(tl.zeros((ROWS, TILE_K), tl.float32), layout)
-    gate_acc = tl.fma(value, gate_weight.to(tl.float32), gate_acc)
-    up_acc = tl.fma(value, up_weight.to(tl.float32), up_acc)
-    for step in tl.range(2, STEPS - 2, loop_unroll_factor=2):
-        value = _activation_tile(shared, column, step - 1, TILE_K, layout)
-        next_gate = _load_weight(gate, rows, columns + step * TILE_K, WIDTH, layout)
-        gate_acc = tl.fma(value, pending_gate.to(tl.float32), gate_acc)
-        pending_gate = next_gate
-        next_up = _load_weight(up, rows, columns + step * TILE_K, WIDTH, layout)
-        up_acc = tl.fma(value, pending_up.to(tl.float32), up_acc)
-        pending_up = next_up
+    for group in tl.static_range(ROW_GROUPS):
+        if group > 0:
+            row += ROWS
+            rows = tle.gpu.set_layout(row[:, None], layout)
+            gate_weight = _load_weight(gate, rows, columns, WIDTH, layout)
+            up_weight = _load_weight(up, rows, columns, WIDTH, layout)
+            pending_gate = _load_weight(gate, rows, columns + TILE_K, WIDTH, layout)
+            pending_up = _load_weight(up, rows, columns + TILE_K, WIDTH, layout)
+        value = _activation_tile(shared, column, 0, TILE_K, layout)
+        gate_acc = tle.gpu.set_layout(tl.zeros((ROWS, TILE_K), tl.float32), layout)
+        up_acc = tle.gpu.set_layout(tl.zeros((ROWS, TILE_K), tl.float32), layout)
+        gate_acc = tl.fma(value, gate_weight.to(tl.float32), gate_acc)
+        up_acc = tl.fma(value, up_weight.to(tl.float32), up_acc)
+        for step in tl.range(2, STEPS - 2, loop_unroll_factor=2):
+            value = _activation_tile(shared, column, step - 1, TILE_K, layout)
+            next_gate = _load_weight(gate, rows, columns + step * TILE_K, WIDTH, layout)
+            gate_acc = tl.fma(value, pending_gate.to(tl.float32), gate_acc)
+            pending_gate = next_gate
+            next_up = _load_weight(up, rows, columns + step * TILE_K, WIDTH, layout)
+            up_acc = tl.fma(value, pending_up.to(tl.float32), up_acc)
+            pending_up = next_up
 
-    tl.inline_asm_elementwise(
-        "griddepcontrol.launch_dependents; mov.u32 $0, 0;", "=r,~{memory}", [], tl.int32, False, 1,
-    )
-    for step in tl.range(STEPS - 2, STEPS, loop_unroll_factor=2):
-        value = _activation_tile(shared, column, step - 1, TILE_K, layout)
-        next_gate = _load_weight(gate, rows, columns + step * TILE_K, WIDTH, layout)
-        gate_acc = tl.fma(value, pending_gate.to(tl.float32), gate_acc)
-        pending_gate = next_gate
-        next_up = _load_weight(up, rows, columns + step * TILE_K, WIDTH, layout)
-        up_acc = tl.fma(value, pending_up.to(tl.float32), up_acc)
-        pending_up = next_up
+        if group == ROW_GROUPS - 1:
+            tl.inline_asm_elementwise(
+                "griddepcontrol.launch_dependents; mov.u32 $0, 0;", "=r,~{memory}", [], tl.int32, False, 1,
+            )
+        for step in tl.range(STEPS - 2, STEPS, loop_unroll_factor=2):
+            value = _activation_tile(shared, column, step - 1, TILE_K, layout)
+            next_gate = _load_weight(gate, rows, columns + step * TILE_K, WIDTH, layout)
+            gate_acc = tl.fma(value, pending_gate.to(tl.float32), gate_acc)
+            pending_gate = next_gate
+            next_up = _load_weight(up, rows, columns + step * TILE_K, WIDTH, layout)
+            up_acc = tl.fma(value, pending_up.to(tl.float32), up_acc)
+            pending_up = next_up
 
-    value = _activation_tile(shared, column, STEPS - 1, TILE_K, layout)
-    gate_acc = tl.fma(value, pending_gate.to(tl.float32), gate_acc)
-    up_acc = tl.fma(value, pending_up.to(tl.float32), up_acc)
-    gate_value = tl.sum(gate_acc, 1).to(tl.bfloat16).to(tl.float32)
-    up_value = tl.sum(up_acc, 1).to(tl.bfloat16).to(tl.float32)
-    activated = (gate_value * tl.sigmoid(gate_value)).to(tl.bfloat16).to(tl.float32)
-    tl.store(result + row, (activated * up_value).to(tl.bfloat16), eviction_policy="evict_last")
+        value = _activation_tile(shared, column, STEPS - 1, TILE_K, layout)
+        gate_acc = tl.fma(value, pending_gate.to(tl.float32), gate_acc)
+        up_acc = tl.fma(value, pending_up.to(tl.float32), up_acc)
+        gate_value = tl.sum(gate_acc, 1).to(tl.bfloat16).to(tl.float32)
+        up_value = tl.sum(up_acc, 1).to(tl.bfloat16).to(tl.float32)
+        activated = (gate_value * tl.sigmoid(gate_value)).to(tl.bfloat16).to(tl.float32)
+        tl.store(result + row, (activated * up_value).to(tl.bfloat16), eviction_policy="evict_last")

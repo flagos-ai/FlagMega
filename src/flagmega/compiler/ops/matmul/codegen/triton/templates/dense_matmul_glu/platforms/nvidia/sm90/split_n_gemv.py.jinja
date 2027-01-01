@@ -14,6 +14,7 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.norm_weight }}, {{ call.norm_stats | default('None') }}, {{ call.norm_stats_extent | default(0) }},
         {{ call.epsilon }}, {{ call.weight_bias }},
 {% endif %}
+        ROW_GROUPS={{ call.tile_n // 8 }},
     )
 {% endfor %}
 {% else %}

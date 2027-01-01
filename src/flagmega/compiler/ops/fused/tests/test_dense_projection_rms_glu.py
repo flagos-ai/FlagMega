@@ -11,10 +11,11 @@ from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.compiler.ops.fused import form_structured_fused_regions
 from flagmega.compiler.ops.fused.dense.fuse_dense_residual import preserve_dense_projection_residuals
 from flagmega.compiler.ops.fused.dense.fuse_paired_dense_glu import preserve_paired_dense_glu_epilogues
+from flagmega.compiler.targets import H800_SXM_132SM, NvidiaSm90Target
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, with_execution_mesh
 
 
-def _graph(width, *, publish_norm=False, reduction=96, readonly_projection=False):
+def _graph(width, *, publish_norm=False, reduction=96, readonly_projection=False, projection_width=128):
     class Graph(ir.Module):
         def forward(self):
             x = self.input("x", ir.tensor_type("bfloat16", (1, reduction)))
@@ -25,8 +26,8 @@ def _graph(width, *, publish_norm=False, reduction=96, readonly_projection=False
             )
             residual = self.input("residual", ir.tensor_type("bfloat16", (1, width)))
             scale = self.input("scale", ir.tensor_type("bfloat16", (width,)))
-            wg = self.input("wg", ir.tensor_type("bfloat16", (128, width)))
-            wu = self.input("wu", ir.tensor_type("bfloat16", (128, width)))
+            wg = self.input("wg", ir.tensor_type("bfloat16", (projection_width, width)))
+            wu = self.input("wu", ir.tensor_type("bfloat16", (projection_width, width)))
             projection = ir.F.math.matmul(x, w, transpose_b=True, name="projection")
             added = ir.F.math.add(residual, projection, name="added")
             norm = ir.F.nn.rms_norm(added, scale, epsilon=1e-5, weight_bias=0.25, name="normalize")
@@ -114,3 +115,13 @@ def test_hopper_vector_projection_publishes_each_original_stats_group(tmp_path):
     assert "_fm_groups = tl.reshape(_fm_sq, (2, 4))" in source
     assert "_fm_stats_slot = tl.program_id(0) * 2 + tl.arange(0, 2)" in source
     assert "tl.sum(_fm_groups, 1)" in source
+
+
+@pytest.mark.parametrize(("projection_width", "expected"), ((6272, ""), (8208, "_grouped"), (8191, "")))
+def test_sm90_grouped_gate_up_needs_enough_complete_output_tiles(projection_width, expected):
+    prepared = _prepare(_graph(2048, projection_width=projection_width))
+    from tests.compiler_host import compiler_for_target
+
+    compiler = compiler_for_target(NvidiaSm90Target(topology=H800_SXM_132SM))
+    selected = compiler.compile(prepared, stop_after="fuse-regions").module
+    assert f"tir.dense_matmul_glu.sm90_split_n_gemv{expected}" in {item.candidate_id for item in selected.selections}

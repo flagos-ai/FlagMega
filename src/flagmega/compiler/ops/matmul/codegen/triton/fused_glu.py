@@ -17,16 +17,26 @@ from flagmega.ir import logical_type
 
 
 @register_fused_region_provider("paired_dense_glu", "rms_paired_dense_glu")
-def propose_dense_glu_region(node, context, _hint):
+def propose_dense_glu_region(node, context, hint):
     family = "dense_matmul_glu"
     implementations = tuple(
         impl for impl in context.implementations(family, node=node)
-        if _hint["fusion_kind"] in impl.contract.get("fusion_kinds", ())
+        if hint["fusion_kind"] in impl.contract.get("fusion_kinds", ())
     )
     if not implementations:
         return None
-    implementation = implementations[0]
     width = logical_type(node.type).shape[-1].fixed_value
+    reduction = logical_type(context.module.node_map[node.inputs[0]].type).shape[-1].fixed_value
+    topology = getattr(getattr(context.target, "machine", None), "topology", None)
+    tile = 8
+    if (topology is not None and hint.get("with_stats") and reduction == 2048
+            and width % 16 == 0 and width // 16 >= 3 * topology.sm_count):
+        # The paired projections reuse one prepared activation across two groups
+        # while leaving at least three output tiles per SM.
+        tile = 16
+    implementation = next(
+        (impl for impl in implementations if impl.parameters["tile_n"] == tile), implementations[0],
+    )
     return propose_ragged(
         node, context, family, width, tile=implementation.parameters["tile_n"],
         implementations=(implementation,),

@@ -311,7 +311,7 @@ def _split_n_gemv_call(raw, *, operands=None):
             "up_clamp": attrs.get("up_clamp"),
         }
         if (
-            params.get("pdl_weight_preload") == 2 and k == 2048 and tile_n == 8 and block_k == 256
+            params.get("pdl_weight_preload") == 2 and k == 2048 and tile_n in (8, 16) and block_k == 256
             and params["compute_num_warps"] == 8 and n % tile_n == 0
             and attrs.get("round_activation", True)
             and attrs.get("gate_clamp_max") is None and attrs.get("up_clamp") is None
