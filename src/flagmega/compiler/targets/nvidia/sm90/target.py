@@ -17,6 +17,8 @@ from flagmega.compiler.core.targets.topology import (
 from flagmega.compiler.targets.nvidia import Sm90Capability
 from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine
 from flagmega.ir import Placement
+from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
+from flagmega.ir.schemas.decode_geometry import is_exact_single_token
 
 
 @register_builtin_target
@@ -115,6 +117,12 @@ class NvidiaSm90Target(ConfiguredTarget):
         return preserve_packed_routed_gate_up(module)
 
     def prefer_scalar_vectorization(self, node, module):
+        if (
+            node.op in ELEMENTWISE_OP_NAMES
+            and module.metadata.get("numerical_contract") == "vllm-493bd8323-inductor-level3"
+            and is_exact_single_token(module)
+        ):
+            return True
         if node.metadata.get("paired_dense_glu_candidate") or node.metadata.get("packed_routed_gate_up_candidate"):
             return True
         return super().prefer_scalar_vectorization(node, module)

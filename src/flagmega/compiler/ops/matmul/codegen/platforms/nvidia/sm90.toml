@@ -12,6 +12,24 @@ contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = 
 facts = { required_codegen_backend = "triton" }
 
 [[implementations]]
+id = "tir.dense_matmul.sm90_cooperative_gemv_unpipelined"
+family = "dense_matmul"
+variant = "gemv"
+priority = 86
+parameters = { block_k = 128, tile_n = 8 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, transpose_b = true, required_numerical_contract = "vllm-493bd8323-inductor-level3" }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+id = "tir.dense_matmul.sm90_cooperative_gemv_k512"
+family = "dense_matmul"
+variant = "gemv"
+priority = 88
+parameters = { block_k = 512, tile_n = 16 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, transpose_b = true, required_numerical_contract = "vllm-493bd8323-inductor-level3" }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
 id = "tir.dense_matmul.ordered_mma_k16"
 family = "dense_matmul"
 variant = "mma"

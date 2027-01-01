@@ -61,8 +61,11 @@ def _propose_logical(
     )
 
     def applicable(implementation) -> bool:
+        numerical_contract = context.module.metadata.get("numerical_contract")
+        required_numerics = implementation.contract.get("required_numerical_contract", numerical_contract)
         task_launch = implementation.contract.get("supports_task_launch_recipe", False)
-        if (implementation.contract.get("requires_dynamic_mesh", False) and not dynamic
+        if (required_numerics != numerical_contract
+                or implementation.contract.get("requires_dynamic_mesh", False) and not dynamic
                 or dynamic and not task_launch):
             return False
         if task_launch and (

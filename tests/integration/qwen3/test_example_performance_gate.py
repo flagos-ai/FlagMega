@@ -56,6 +56,7 @@ def test_build_performance_artifact_selects_single_token_decode(tmp_path, monkey
     report = json.loads(producer["run_cli"]("query", "artifact", artifact, "--json", capture=True))
 
     assert manifest["metadata"]["numerical_contract"] == producer["PROFILE"]
+    assert not any(item["candidate_id"] == "vectorization.last_axis" for item in manifest["selections"])
     assert report["result"]["launches"] == 1
     assert isinstance(load(artifact), GeneratedTirPagedAttentionModelModule)
 

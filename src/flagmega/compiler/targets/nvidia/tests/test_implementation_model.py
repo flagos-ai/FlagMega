@@ -82,6 +82,16 @@ def test_sm90_dense_gemv_tiles_bf16_cooperative_decode(rows, dtype, distributed,
         assert selected.parameters["reduction_pipeline_stages"] == 2
 
 
+def test_sm90_vllm_decode_uses_unpipelined_bf16_gemv():
+    target = NvidiaSm90Target()
+    module = _dense_module(distributed=True)
+    module = replace(module, metadata={**module.metadata, "numerical_contract": "vllm-493bd8323-inductor-level3"})
+    proposed = target.tir_selection_policy.propose(module, target)
+    point = next(value for value in proposed.selection_points if value.id == "tir.output")
+
+    assert point.default_candidate == "tir.dense_matmul.sm90_cooperative_gemv_unpipelined"
+
+
 def test_selected_tir_records_and_revalidates_the_concrete_implementation_model():
     selected = Compiler().compile(_dense_module(), stop_after="lower-tir").module
     default = NvidiaSm90Target().triton_implementation_model
