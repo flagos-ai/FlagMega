@@ -40,14 +40,29 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endif %}
 {% endif %}
 {% set prefetch = launch_helpers is not none and (handles_pdl | default(false)) and (call.handles_pdl | default(false)) %}
+{% set vector_preload = prefetch and (call.vector_preload | default(false)) %}
 {% if prefetch %}
 {# Only the weight is proven readonly across all callers. Activation and residual require the launch wait. #}
+{% if vector_preload %}
+    _fm_weight_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 8], [1, 32], [1, {{ num_warps }}], [1, 0])
+    _fm_acc = tle.gpu.set_layout(_fm_acc, _fm_weight_layout)
+    _fm_w_pre = _dense_pdl_load_weight({{ call.weight }}, _fm_n, _fm_cols[None, :], {{ call.k }}, _fm_weight_layout)
+{% else %}
     _fm_k = _fm_cols[None, :]
 {{ weight_tile(call, "    ") }}
+{% endif %}
 {{ launch_helpers.wait() }}
+{% if vector_preload %}
+{{ launch_helpers.launch_dependents() }}
+{% endif %}
     _fm_k = _fm_cols
 {{ activation(call, "    ") }}
+{% if vector_preload %}
+    _fm_x_vector = tle.gpu.set_layout(_fm_x[None, :], _fm_weight_layout)
+    _fm_acc = tl.fma(_fm_x_vector, _fm_w_pre.to(tl.float32), _fm_acc)
+{% else %}
     _fm_acc = tl.fma(_fm_x[None, :], _fm_w, _fm_acc)
+{% endif %}
     _fm_k = _fm_cols[None, :]
 {% endif %}
     for _fm_block in tl.range({{ 1 if prefetch else 0 }}, {{ (call.k + call.block_k - 1) // call.block_k }}):
@@ -65,7 +80,7 @@ def {{ call.symbol }}({{ call.signature }}):
         _fm_up = tl.load({{ call.up_weight }} + ({{ call.up_offset }}), _fm_mask, 0).to(tl.float32)
         _fm_up_acc = tl.fma(_fm_x[None, :], _fm_up, _fm_up_acc)
 {% endif %}
-{% if prefetch %}
+{% if prefetch and not vector_preload %}
 {{ launch_helpers.launch_dependents() }}
 {% endif %}
     _fm_n = _fm_rows
@@ -98,7 +113,13 @@ def {{ call.symbol }}({{ call.signature }}):
 {% if call.stats_out is defined %}
     _fm_residual_rounded = _fm_result.to({{ call.output_type }}).to(tl.float32)
     _fm_sq = tl.where(_fm_n < {{ call.n }}, _fm_residual_rounded * _fm_residual_rounded, 0.0)
+{% if call.stats_groups == 1 %}
     tl.store({{ call.stats_out }} + tl.program_id(0), tl.sum(_fm_sq, 0), mask={{ call.writer_active }})
+{% else %}
+    _fm_groups = tl.reshape(_fm_sq, ({{ call.stats_groups }}, {{ call.stats_tile }}))
+    _fm_stats_slot = tl.program_id(0) * {{ call.stats_groups }} + tl.arange(0, {{ call.stats_groups }})
+    tl.store({{ call.stats_out }} + _fm_stats_slot, tl.sum(_fm_groups, 1), mask={{ call.writer_active }})
+{% endif %}
 {% endif %}
 {% else %}
     _fm_base_n = tl.program_id(0) * {{ call.tile_n }}

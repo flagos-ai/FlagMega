@@ -38,7 +38,17 @@ def propose_dense_residual_region(node, context, hint):
                 if key in candidate.parameters:
                     params[key] = candidate.parameters[key]
     if "stats_tile" in hint:
-        params["tile_n"] = hint["stats_tile"]
+        stats_tile = hint["stats_tile"]
+        params["tile_n"] = stats_tile
+        implementation = implementations[0].parameters
+        option = implementation.get("stats_tile_n")
+        reduction = logical_type(context.module.node_map[node.inputs[0]].type).shape[-1].fixed_value
+        # A complete projection tile keeps one contiguous 256-element K stripe per warp.
+        if (
+            option and width >= 1024 and width % option == 0 and option % stats_tile == 0
+            and reduction == params["block_k"] == 256 * params["compute_num_warps"]
+        ):
+            params["tile_n"] = option
     return propose_ragged(
         node, context, _FAMILY, width, tile=params["tile_n"],
         implementations=implementations, semantic_parameters=params,
@@ -64,13 +74,21 @@ def dense_residual_call(raw):
     if with_stats:
         stats = outputs[1]
         stats_abi = stats["abi"]
-        extent, remainder = divmod(tile["n"], tile["tile_n"])
-        if (remainder or attrs["stats_tile"] != tile["tile_n"] or stats_abi["scalar_dtype"] != "float32"
+        stats_tile = attrs["stats_tile"]
+        extent, remainder = divmod(tile["n"], stats_tile)
+        if (remainder or tile["tile_n"] % stats_tile or stats_abi["scalar_dtype"] != "float32"
                 or _static_shape(stats_abi, "logical_shape") != (1, extent)
                 or _static_shape(stats_abi, "local_capacity_shape") != (1, extent)
                 or stats_abi["scalar_storage_strides"][-1] != 1):
             raise CodegenError("Dense residual square sums require one complete FP32 output per projection tile.")
-        tile["stats_out"] = _pointer(stats)
+        tile.update(stats_out=_pointer(stats), stats_tile=stats_tile, stats_groups=tile["tile_n"] // stats_tile)
+        weight_abi = weight["abi"]
+        tile["vector_preload"] = (
+            tile["stats_groups"] > 1 and tile["k"] == tile["block_k"]
+            and tuple(weight_abi["scalar_storage_strides"]) == (tile["k"], 1)
+            and tuple(weight_abi["logical_coordinate_expressions"]) == ("local_coord_0", "local_coord_1")
+            and weight_abi.get("owner_count") == 1 and weight_abi.get("alignment_bytes", 1) >= 16
+        )
     preload = (raw["parameters"].get("pdl_weight_preload") == 1
                and weight["actual"] in raw.get("readonly_inputs", ()))
     return {

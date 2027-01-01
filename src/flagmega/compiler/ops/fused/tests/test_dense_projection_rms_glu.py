@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import Compiler, ir
+from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.compiler.ops.fused import form_structured_fused_regions
 from flagmega.compiler.ops.fused.dense.fuse_dense_residual import preserve_dense_projection_residuals
@@ -13,11 +14,15 @@ from flagmega.compiler.ops.fused.fuse_paired_dense_glu import preserve_paired_de
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, with_execution_mesh
 
 
-def _graph(width, *, publish_norm=False):
+def _graph(width, *, publish_norm=False, reduction=96, readonly_projection=False):
     class Graph(ir.Module):
         def forward(self):
-            x = self.input("x", ir.tensor_type("bfloat16", (1, 96)))
-            w = self.input("w", ir.tensor_type("bfloat16", (width, 96)))
+            x = self.input("x", ir.tensor_type("bfloat16", (1, reduction)))
+            projection_type = ir.tensor_type("bfloat16", (width, reduction))
+            w = (
+                ir.F.builtin.splat_const(projection_type, 0.125, name="w")
+                if readonly_projection else self.input("w", projection_type)
+            )
             residual = self.input("residual", ir.tensor_type("bfloat16", (1, width)))
             scale = self.input("scale", ir.tensor_type("bfloat16", (width,)))
             wg = self.input("wg", ir.tensor_type("bfloat16", (128, width)))
@@ -28,7 +33,8 @@ def _graph(width, *, publish_norm=False):
             gate = ir.F.math.matmul(norm, wg, transpose_b=True, name="gate")
             up = ir.F.math.matmul(norm, wu, transpose_b=True, name="up")
             h = ir.F.math.mul(ir.F.math.silu(gate), up, name="h")
-            self.function("main", (x, w, residual, scale, wg, wu), (h, added, norm) if publish_norm else (h, added))
+            inputs = (x, residual, scale, wg, wu) if readonly_projection else (x, w, residual, scale, wg, wu)
+            self.function("main", inputs, (h, added, norm) if publish_norm else (h, added))
 
     module = Graph(
         dialect="high_level", stage="imported", entry="main",
@@ -82,3 +88,29 @@ def test_partial_stats_respect_projection_tiles_and_external_norm_users(width, p
     })
     assert len(fused.node_map["h"].inputs) == (3 if publish_norm else 4)
     assert not fused.node_map["h"].attrs["schedule_hint"].get("with_stats")
+
+
+def test_hopper_vector_projection_publishes_each_original_stats_group(tmp_path):
+    compiled = Compiler().compile(_prepare(_graph(2048, reduction=2048, readonly_projection=True))).module
+
+    class LiteralWeights:
+        def load_tensor(self, name, *, device="cpu"):
+            raise AssertionError(f"Unexpected checkpoint tensor {name}")
+
+    artifact = write_artifact(
+        compiled, tmp_path / "artifact", target="nvidia-sm90", checkpoint=LiteralWeights(), emit_executable=True,
+    )
+    manifest, _ = load_artifact(artifact)
+    residual, = [
+        kernel for kernel in manifest["codegen"]["kernels"]
+        if kernel["calls"] == ["added.projection_stats"]
+    ]
+    assert residual["launch_pdl"] and residual["grid"] == [256, 1, 1]
+    program = artifact / "program_sources" / f"{residual['entry_symbol']}.py"
+    source = program.read_text()
+    weight_load = source.index("_fm_w_pre = _dense_pdl_load_weight(")
+    wait = source.index("griddepcontrol.wait;", weight_load)
+    assert wait < source.index("_fm_x = tl.load", weight_load)
+    assert "_fm_groups = tl.reshape(_fm_sq, (2, 4))" in source
+    assert "_fm_stats_slot = tl.program_id(0) * 2 + tl.arange(0, 2)" in source
+    assert "tl.sum(_fm_groups, 1)" in source

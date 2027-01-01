@@ -1,6 +1,11 @@
 # flagmega-kernel: dense_matmul_residual/split_n_gemv platform=nvidia/sm90
 {% from "kernels/matmul/dense_matmul/split_n_gemv.py.jinja" import kernel with context %}
 {% import "entrypoints/platforms/nvidia/launch_helpers.py.jinja" as launch_helpers %}
+{% if (handles_pdl | default(false)) and (render_calls | selectattr("vector_preload", "defined") | selectattr("vector_preload") | list) %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm90.dense_glu_pdl import (
+    _load_weight as _dense_pdl_load_weight,
+)
+{% endif %}
 {% for call in render_calls | default(()) if call.family == "dense_matmul_residual" and call.variant == "split_n_gemv" %}
 {{ kernel(call, launch_helpers) }}
 {% endfor %}
