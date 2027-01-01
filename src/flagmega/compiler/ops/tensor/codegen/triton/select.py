@@ -25,7 +25,7 @@ from flagmega.compiler.core.codegen.triton.layout.single_owner import (
     corex_slice_recipe,
     corex_token_rows,
 )
-from flagmega.compiler.ops.tensor.codegen.triton.bindings.transpose_2d import (
+from flagmega.compiler.ops.tensor.codegen.triton.transpose_2d import (
     bind_c220_transpose_2d,
     propose_c220_transpose_2d,
 )
