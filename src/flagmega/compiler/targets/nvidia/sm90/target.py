@@ -119,6 +119,10 @@ class NvidiaSm90Target(ConfiguredTarget):
             from flagmega.compiler.ops.fused.routed.fuse_packed import preserve_packed_routed_gate_up
 
             module = preserve_packed_routed_gate_up(module)
+        if not self._explicit_placement and {"routed_bank_gate_up_q8", "routed_bank_down_q8"} <= supported:
+            from flagmega.compiler.ops.fused.routed.fuse_q8 import preserve_q8_routed_regions
+
+            module = preserve_q8_routed_regions(module)
         if "hc_stream_collapse" in supported:
             from flagmega.compiler.ops.fused.hyper.fuse_stream_collapse import mark_hc_stream_collapse_operands
 
@@ -143,7 +147,7 @@ class NvidiaSm90Target(ConfiguredTarget):
         if any(node.metadata.get(kind) for kind in (
             "paired_dense_glu_candidate", "packed_routed_gate_up_candidate",
             "hc_stream_collapse_operand", "gated_rms_candidate", "packed_down_gate_candidate",
-            "iq4_xs_swiglu_candidate",
+            "iq4_xs_swiglu_candidate", "q8_routed_candidate",
         )):
             return True
         return super().prefer_scalar_vectorization(node, module)

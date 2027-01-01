@@ -33,4 +33,23 @@ pattern = "routed_moe_mlp"
 action = "prefer"
 dtype = "float32"
 m_range = [1, 8]
+max_region_ops = 112
 rationale = "Keep singleton packed expert projection, activation, weighting and reduction in registers on SM90"
+
+[[implementations]]
+family = "routed_bank_gate_up_q8"
+variant = "sm90_packed_q8"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["routed_bank_gate_up_q8"]
+parameters = { tile_n = 32, compute_num_warps = 16 }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "routed_bank_down_q8"
+variant = "sm90_packed_q8"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["routed_bank_down_q8"]
+parameters = { tile_n = 16, compute_num_warps = 16 }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }

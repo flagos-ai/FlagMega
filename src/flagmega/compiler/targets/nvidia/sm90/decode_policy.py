@@ -36,7 +36,11 @@ class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
         ))
 
     def supports_iq4_xs_decode(self, module) -> bool:
-        return self.supports_quantized_expert_decode(module, weight_encoding="iq4_xs")
+        return self.supports_quantized_expert_decode(module, weight_encoding="iq4_xs") or (
+            self.admits_quantized_expert_decode(module) and any(
+                node.op == "tensors.concat" and node.metadata.get("q8_routed_candidate") for node in module.nodes
+            )
+        )
 
     def prepare_ordinary_decode_graph(self, module):
         if not self._supports_pdl_decode(module):

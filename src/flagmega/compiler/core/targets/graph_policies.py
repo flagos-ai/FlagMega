@@ -27,15 +27,19 @@ class FttExecutionDomainPolicy:
     def prepare_ordinary_decode_graph(self, module):
         return lower_ordinary_decode(module, admit=self.supports_ordinary_decode)
 
+    def admits_quantized_expert_decode(self, module) -> bool:
+        """Match the execution domain for singleton quantized text decoding."""
+        target = self.target
+        return (
+            target.codegen_backend in (None, "triton") and not getattr(target, "_explicit_placement", False)
+            and module.metadata.get("scope") == "text-decoder"
+            and module.metadata.get("kernel_program_kind") is None
+            and is_exact_single_token(module)
+        )
+
     def supports_quantized_expert_decode(self, module, *, weight_encoding: str) -> bool:
         """Match single-token text decode with the selected expert weight encoding."""
-        target = self.target
-        if (target.codegen_backend not in (None, "triton") or getattr(target, "_explicit_placement", False)
-                or module.metadata.get("scope") != "text-decoder"
-                or module.metadata.get("kernel_program_kind") is not None
-                or not is_exact_single_token(module)):
-            return False
-        return any(
+        return self.admits_quantized_expert_decode(module) and any(
             node.op == "nn.grouped_matmul"
             and isinstance(weight := module.node_map[node.inputs[1]].type, QuantizedTensorType)
             and weight.encoding.name == weight_encoding

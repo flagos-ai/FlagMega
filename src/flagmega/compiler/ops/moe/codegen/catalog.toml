@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Declarative moe Triton implementation catalog.
 
-declared_families = ["fp32_router_logits", "partitioned_sparse_experts_down", "quantized_moe_decode", "routed_bank_down", "routed_bank_gate_up", "routed_experts", "routed_experts_combine", "routed_experts_gather", "routed_experts_nvfp4_down", "routed_experts_nvfp4_gate_up", "routed_experts_nvfp4_grouped", "sparse_experts_dispatch", "sparse_experts_down", "sparse_experts_gate_up", "sparse_experts_weighted_sum", "staged_routing"]
+declared_families = ["fp32_router_logits", "partitioned_sparse_experts_down", "quantized_moe_decode", "routed_bank_down", "routed_bank_down_q8", "routed_bank_gate_up", "routed_bank_gate_up_q8", "routed_experts", "routed_experts_combine", "routed_experts_gather", "routed_experts_nvfp4_down", "routed_experts_nvfp4_gate_up", "routed_experts_nvfp4_grouped", "sparse_experts_dispatch", "sparse_experts_down", "sparse_experts_gate_up", "sparse_experts_weighted_sum", "staged_routing"]
 
 [[implementations]]
 family = "moe_route"
@@ -146,3 +146,25 @@ family = "routed_bank_down"
 variant = "sm90_packed_fp32"
 operands = ["source_ptr", "weight_ptr", "ids_ptr", "scores_ptr", "result_ptr"]
 kwargs = { EXPERTS = "experts", WIDTH = "width", K = "k", TILE_N = "tile_n", WARPS = "warps", SOURCE_ROUTE_STRIDE = "source_route_stride", SOURCE_FEATURE_STRIDE = "source_feature_stride", WEIGHT_EXPERT_STRIDE = "weight_expert_stride", WEIGHT_ROW_STRIDE = "weight_row_stride", IDS_STRIDE = "ids_stride", SCORES_STRIDE = "scores_stride", RESULT_FEATURE_STRIDE = "result_feature_stride", Q5 = "q5", ALIGNED_WEIGHT = "aligned_weight" }
+
+[[template_recipes]]
+path = "kernels/moe/routed_bank_gate_up_q8/platforms/nvidia/sm90/sm90_packed_q8.py.jinja"
+kind = "native_call"
+header = "routed_bank_gate_up_q8/sm90_packed_q8 platform=nvidia architecture=sm90"
+module = "flagmega.compiler.ops.moe.codegen.triton.kernels.portable.routed_bank_gate_up"
+symbol = "routed_gate_up_v4"
+family = "routed_bank_gate_up_q8"
+variant = "sm90_packed_q8"
+operands = ["source_ptr", "ids_ptr", "weight_ptr", "up_ptr", "result_ptr"]
+kwargs = { K = "k", N = "width", TILE = "tile_n", WARPS = "warps", GATE_ALIGNED = "weight_aligned", UP_ALIGNED = "up_aligned", VECTOR_SOURCE = "vector_source", CACHE = "$cache", PRE_LOAD = "=True", PIPELINE = "=True", FP32_SIMT = "=False", NO_SMEM = "=False", EXACT_DIV = "=True" }
+
+[[template_recipes]]
+path = "kernels/moe/routed_bank_down_q8/platforms/nvidia/sm90/sm90_packed_q8.py.jinja"
+kind = "native_call"
+header = "routed_bank_down_q8/sm90_packed_q8 platform=nvidia architecture=sm90"
+module = "flagmega.compiler.ops.moe.codegen.triton.kernels.portable.routed_bank_down"
+symbol = "routed_down_v4"
+family = "routed_bank_down_q8"
+variant = "sm90_packed_q8"
+operands = ["source_ptr", "ids_ptr", "weight_ptr", "scores_ptr", "result_ptr"]
+kwargs = { K = "k", N = "width", TILE = "tile_n", WARPS = "warps", Q5 = "q5", PRE_LOAD = "preload", ALIGNED = "weight_aligned", VECTOR_SOURCE = "vector_source", CACHE = "cache", IQ4_DP4A = "iq4_dp4a", EXACT_DIV = "=True", VECTOR_RESULT = "=False" }

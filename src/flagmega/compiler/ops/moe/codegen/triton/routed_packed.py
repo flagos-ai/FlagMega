@@ -73,3 +73,73 @@ def _bind_down(raw):
         "source_route_stride": _strides(source)[-2], "scores_ptr": _pointer(scores),
         "scores_stride": _strides(scores)[-1], "q5": raw["parameters"]["encoding"] == "q5_k",
     }
+
+
+@register_fused_region_provider("routed_bank_gate_up_q8", "routed_bank_down_q8")
+def _propose_routed_q8(node, context, hint):
+    family = hint["fusion_kind"]
+    impls = context.implementations(family, node=node)
+    if not impls:
+        return None
+    rows, width = hint["width"], hint["k"]
+    work = rows // impls[0].parameters["tile_n"]
+    if family == "routed_bank_gate_up_q8":
+        work *= 8
+    return propose_ragged(
+        node, context, family, work, implementations=impls[:1],
+        semantic_parameters={"width": rows, "k": width, "encoding": hint["encoding"], "enable_fp_fusion": False},
+    )
+
+
+def _dense_q8(buffer, shape):
+    stride = 1
+    strides = []
+    for size in reversed(shape):
+        strides.append(stride)
+        stride *= size
+    if tuple(_strides(buffer)) != tuple(reversed(strides)):
+        from flagmega.errors import CodegenError
+
+        raise CodegenError("A packed routed Q8 operand requires contiguous scalar storage.")
+    return _pointer(buffer)
+
+
+def _q8_common(raw, weight, shape, value_shape, result_shape, ids_index):
+    source = raw["inputs"][0]["buffers"][0]
+    ids = raw["inputs"][ids_index]["buffers"][0]
+    result = raw["outputs"][0]["buffers"][0]
+    params = raw["parameters"]
+    return {
+        "source_ptr": _dense_q8(source, value_shape), "ids_ptr": _dense_q8(ids, (1, 8)),
+        "weight_ptr": _dense_q8(weight, shape), "result_ptr": _dense_q8(result, result_shape),
+        "k": params["k"], "width": params["width"], "tile_n": params["tile_n"],
+        "warps": params["compute_num_warps"], "weight_aligned": weight["abi"].get("alignment_bytes", 1) % 8 == 0,
+        "vector_source": source["abi"].get("alignment_bytes", 1) % 16 == 0,
+    }
+
+
+@register_builtin_family_encoder("routed_bank_gate_up_q8")
+def _bind_q8_gate_up(raw):
+    gate, up = (operand["buffers"][0] for operand in raw["inputs"][1:3])
+    k, n = (raw["parameters"][key] for key in ("k", "width"))
+    # The expert stride is n times the full native packed row width.
+    bank = (1, n * (k // 256) * 136)
+    return {
+        **_q8_common(raw, gate, bank, (1, k), (8, n), 3),
+        "up_ptr": _dense_q8(up, bank), "up_aligned": up["abi"].get("alignment_bytes", 1) % 8 == 0, "cache": ".cs",
+    }
+
+
+@register_builtin_family_encoder("routed_bank_down_q8")
+def _bind_q8_down(raw):
+    weight = raw["inputs"][1]["buffers"][0]
+    scores = raw["inputs"][3]["buffers"][0]
+    parameters = raw["parameters"]
+    k, n = (parameters[key] for key in ("k", "width"))
+    q5 = parameters["encoding"] == "q5_k"
+    bank = (1, n * (k // 256) * (176 if q5 else 136))
+    return {
+        **_q8_common(raw, weight, bank, (8, k), (1, n), 2),
+        "scores_ptr": _dense_q8(scores, (1, 8)), "q5": q5, "iq4_dp4a": not q5,
+        "preload": True, "cache": 1,
+    }
