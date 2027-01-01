@@ -43,9 +43,11 @@ def test_wide_index_row_selects_bounded_two_pass(tmp_path, query_dtype, index_wi
         assert ("ragged_paged_attention/indexed_bounded" in code) == use_bound
     else:
         assert "ragged_paged_attention/indexed" in code
+        assert ("ragged_paged_attention/indexed_split_kv" in code) == use_bound
     assert ("while (scan_chunk > 0) & (kv_limit == 0):" in code) == use_bound
     if use_bound:
-        assert "tl.range(0, kv_limit," in code
+        assert ("tl.range(split * " if target == "nvidia-sm90" else "tl.range(0, kv_limit,") in code
+        assert ", kv_limit," in code
 
 
 @pytest.mark.parametrize(("platform", "architecture", "variants"), (

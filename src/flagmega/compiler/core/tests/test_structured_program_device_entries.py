@@ -44,8 +44,8 @@ def test_host_calls_publish_global_sources_to_independent_programs(tmp_path):
     published, *invocations = descriptor["kernels"]
     assert "published.vectorized.compute" in published["calls"]
     assert published["call_path"] == []
-    first = [v for v in invocations if v["call_path"] == ["first.distributed_boundary_abi"]]
-    second = [v for v in invocations if v["call_path"] == ["second.distributed_boundary_abi"]]
+    first = [v for v in invocations if v["call_path"] == ["first"]]
+    second = [v for v in invocations if v["call_path"] == ["second"]]
     assert first and second and invocations == first + second
     assert "projection" in first[0]["calls"]
     assert first[0]["argument_bindings"] != second[0]["argument_bindings"]

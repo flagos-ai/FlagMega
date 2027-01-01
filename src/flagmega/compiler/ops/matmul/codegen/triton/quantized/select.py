@@ -184,13 +184,21 @@ def _select_hardware_variant(node, context, params, mode, candidates):
     k = lhs.shape[-1].fixed_value
     bit_planes = _weight_bit_planes(node, context)
     problem = ScheduleProblem("matmul", m=m_max, n=width, k=k, dtype=lhs.dtype, weight_encoding=encoding)
-    impl, rule = select_scheduled_implementation(
-        hardware, candidates, problem,
-        predicate=lambda c: _weight_contract_matches(c, params, mode, encoding=encoding, bit_planes=bit_planes, k=k),
-    )
-    if impl is None or rule is None or is_portable_variant(impl.variant):
-        return None
-    return _bind_quantized_rule(impl, rule, tokens, width, k, params)
+    while candidates:
+        impl, rule = select_scheduled_implementation(
+            hardware, candidates, problem,
+            predicate=lambda c: _weight_contract_matches(
+                c, params, mode, encoding=encoding, bit_planes=bit_planes, k=k,
+            ),
+        )
+        if impl is None or rule is None or is_portable_variant(impl.variant):
+            return None
+        bound = _bind_quantized_rule(impl, rule, tokens, width, k, params)
+        if bound is not None:
+            return bound
+        # A shape match can still require tiles that do not divide the output width.
+        candidates = tuple(candidate for candidate in candidates if candidate.variant != impl.variant)
+    return None
 
 
 def propose_quantized_matmul(node, context):

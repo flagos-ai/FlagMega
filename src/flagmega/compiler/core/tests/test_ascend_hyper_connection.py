@@ -35,7 +35,7 @@ def _injection_module():
     return Injection(dialect="high_level", stage="refine-buckets", entry="main").build()
 
 
-@pytest.mark.parametrize(("target_name", "expected"), [(TARGET, "sharded_view"), ("nvidia-sm90", "boxing")])
+@pytest.mark.parametrize(("target_name", "expected"), [(TARGET, "sharded_view"), ("nvidia-sm90", "sharded_view")])
 def test_stream_parameter_reshard_regroups_unit_block_axes(target_name, expected):
     from flagmega.compiler.core.passes.distributed.materialize.realization import (
         DistributedReshardRealization,

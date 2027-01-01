@@ -174,7 +174,7 @@ def test_sm90_q6_k_projection_prepares_only_explicit_q8_1(tmp_path, mode):
 
 
 @pytest.mark.parametrize(("k", "n", "mode", "tile"), [
-    (2048, 32, "ggml_q8_1_fp32", 1),
+    (2048, 32, "ggml_q8_1_fp32", "dp4a"),
     (8192, 260, "ggml_q8_1_fp32", "dp4a"),
     (4096, 2048, "ggml_q8_1_fp32", "dp4a"),
     (2048, 512, "ggml_q8_1_fp32", 2),
