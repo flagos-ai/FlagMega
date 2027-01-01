@@ -58,6 +58,26 @@ def singleton_qkv_cache_call(raw):
             "norm_epsilon": repr(float(attrs["norm_epsilon"])),
             "norm_weight_bias": repr(float(attrs["norm_weight_bias"])),
         }
+    width = int(attrs["hidden_size"])
+    weights = ((q[0], int(attrs["query_heads"])), (k[0], int(attrs["num_kv_heads"])),
+               (v[0], int(attrs["num_kv_heads"])))
+    if (
+        norm_args and params.get("pdl_weight_preload") in (2, 4) and width == 2048
+        and params["tile_pairs"] == 4 and params["block_k"] == 256 and params["num_warps"] == 4
+        and all(weight["actual"] in raw.get("readonly_inputs", ()) for weight, _ in weights)
+    ):
+        head_dim = int(attrs["head_dim"])
+        if all(
+            tuple(weight["abi"]["local_capacity_shape"]) == (head_dim * heads, width)
+            and tuple(weight["abi"]["scalar_storage_strides"]) == (width, 1)
+            and weight["abi"].get("scalar_dtype") == "bfloat16"
+            and weight["abi"].get("owner_count") == 1
+            and weight["abi"].get("coordinate_space") == "canonical_global"
+            and tuple(weight["abi"].get("logical_coordinate_expressions", ())) == ("local_coord_0", "local_coord_1")
+            and int(weight["abi"].get("alignment_bytes", 1)) >= 16
+            for weight, heads in weights
+        ):
+            norm_args.update(handles_pdl=True, pipelined_qkv_weights=int(params["pdl_weight_preload"]))
     return {
         **norm_args,
         "hidden": _pointer(x[0]),

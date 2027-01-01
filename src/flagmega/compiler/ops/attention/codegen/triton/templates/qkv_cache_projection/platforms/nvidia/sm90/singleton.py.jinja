@@ -1,7 +1,25 @@
 # flagmega-kernel: qkv_cache_projection/singleton platform=nvidia/sm90
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 
+{% import "entrypoints/platforms/nvidia/launch_helpers.py.jinja" as pdl %}
+{% if handles_pdl | default(false) and render_calls | selectattr("pipelined_qkv_weights", "defined") | selectattr("pipelined_qkv_weights") | list %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm90.dense_glu_pdl import (
+    _load_weight as _qkv_load_weight,
+)
+{% endif %}
+
+{% macro project_chunk(call, indent) %}
+{{ indent }}x = tle.gpu.set_layout(tl.load(shared + column + (chunk - 1) * K_TILE)[None, :], weight_layout).to(tl.float32)
+{{ indent }}next0 = _qkv_load_weight(weight, first_row, columns + chunk * K_TILE, {{ call.hidden_size }}, weight_layout)
+{{ indent }}acc0 = tl.fma(x, pending0.to(tl.float32), acc0)
+{{ indent }}pending0 = next0
+{{ indent }}next1 = _qkv_load_weight(weight, second_row, columns + chunk * K_TILE, {{ call.hidden_size }}, weight_layout)
+{{ indent }}acc1 = tl.fma(x, pending1.to(tl.float32), acc1)
+{{ indent }}pending1 = next1
+{% endmacro %}
+
 {% for call in render_calls if call.family == "qkv_cache_projection" and call.variant == "singleton" %}
+{% set pipelined = (handles_pdl | default(false)) and (call.pipelined_qkv_weights | default(false)) %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
     HALF: tl.constexpr = {{ call.head_dim // 2 }}
@@ -13,15 +31,36 @@ def {{ call.symbol }}({{ call.signature }}):
     q_section = pid < Q_PAIRS // PAIR_TILE
     k_section = pid < (Q_PAIRS + KV_PAIRS) // PAIR_TILE
     section_base = tl.where(q_section, 0, tl.where(k_section, Q_PAIRS, Q_PAIRS + KV_PAIRS))
+{% if pipelined %}
+    weight_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 8], [1, 32], [{{ num_warps }}, 1], [1, 0])
+    pair_layout: tl.constexpr = tle.gpu.SlicedEncoding(1, weight_layout)
+    column_layout: tl.constexpr = tle.gpu.SlicedEncoding(0, weight_layout)
+    pair = pid * PAIR_TILE - section_base + tle.gpu.set_layout(tl.arange(0, PAIR_TILE), pair_layout)
+{% else %}
     pair = pid * PAIR_TILE - section_base + tl.arange(0, PAIR_TILE)
+{% endif %}
     head = pair // HALF
     d = pair % HALF
     row = head * (2 * HALF) + d
 
     weight = tl.where(q_section, {{ call.q_weight }}, tl.where(k_section, {{ call.k_weight }}, {{ call.v_weight }}))
+{% if pipelined %}
+    column = tle.gpu.set_layout(tl.arange(0, K_TILE), column_layout)
+    columns = tle.gpu.set_layout(column[None, :], weight_layout)
+    first_row = tle.gpu.set_layout(row[:, None], weight_layout)
+    second_row = first_row + HALF
+{% set preloads = call.pipelined_qkv_weights %}
+    # Only the captured projection weights are independent of the producer.
+{% for stripe in range(preloads) %}
+    preload0_{{ stripe }} = _qkv_load_weight(weight, first_row, columns + {{ stripe }} * K_TILE, {{ call.hidden_size }}, weight_layout)
+    preload1_{{ stripe }} = _qkv_load_weight(weight, second_row, columns + {{ stripe }} * K_TILE, {{ call.hidden_size }}, weight_layout)
+{% endfor %}
+{{ pdl.wait() }}
+{% else %}
     weight_row_stride = tl.where(q_section, {{ call.q_strides[0] }}, tl.where(k_section, {{ call.k_strides[0] }}, {{ call.v_strides[0] }}))
     weight_k_stride = tl.where(q_section, {{ call.q_strides[1] }}, tl.where(k_section, {{ call.k_strides[1] }}, {{ call.v_strides[1] }}))
     weight_row = weight + row[:, None] * weight_row_stride
+{% endif %}
 {% if call.norm_scale is defined %}
     norm_layout: tl.constexpr = tle.gpu.BlockEncoding([8], [32], [{{ num_warps }}], [0])
     norm_lane = tle.gpu.set_layout(tl.arange(0, {{ call.norm_tile }}), norm_layout)
@@ -34,6 +73,27 @@ def {{ call.symbol }}({{ call.signature }}):
     tl.store(shared + norm_lane, normalized)
     tl.debug_barrier()
 {% endif %}
+{% if pipelined %}
+    STEPS: tl.constexpr = {{ call.hidden_size // call.block_k }}
+    RELEASE_STEP: tl.constexpr = STEPS // 2 + 1
+    acc0 = tle.gpu.set_layout(tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32), weight_layout)
+    acc1 = tle.gpu.set_layout(tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32), weight_layout)
+{% for stripe in range(preloads - 1) %}
+    x = tle.gpu.set_layout(tl.load(shared + column + {{ stripe }} * K_TILE)[None, :], weight_layout).to(tl.float32)
+    acc0 = tl.fma(x, preload0_{{ stripe }}.to(tl.float32), acc0)
+    acc1 = tl.fma(x, preload1_{{ stripe }}.to(tl.float32), acc1)
+{% endfor %}
+    pending0 = preload0_{{ preloads - 1 }}
+    pending1 = preload1_{{ preloads - 1 }}
+    for chunk in tl.range({{ preloads }}, RELEASE_STEP, loop_unroll_factor=2):
+{{ project_chunk(call, "        ") }}
+{{ pdl.launch_dependents() }}
+    for chunk in tl.range(RELEASE_STEP, STEPS, loop_unroll_factor=2):
+{{ project_chunk(call, "        ") }}
+    x = tle.gpu.set_layout(tl.load(shared + column + (STEPS - 1) * K_TILE)[None, :], weight_layout).to(tl.float32)
+    acc0 = tl.fma(x, pending0.to(tl.float32), acc0)
+    acc1 = tl.fma(x, pending1.to(tl.float32), acc1)
+{% else %}
     acc0 = tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32)
     acc1 = tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32)
     for chunk in tl.range(0, {{ call.hidden_size // call.block_k }}):
@@ -47,6 +107,7 @@ def {{ call.symbol }}({{ call.signature }}):
         w1 = tl.load(weight_row + HALF * weight_row_stride + kk[None, :] * weight_k_stride, eviction_policy="evict_first").to(tl.float32)
         acc0 = tl.fma(x[None, :], w0, acc0)
         acc1 = tl.fma(x[None, :], w1, acc1)
+{% endif %}
 
     # Match the materialized BF16 matmul rounding before the FP32 rotary math.
     value0 = tl.sum(acc0, 1).to(tl.bfloat16)
