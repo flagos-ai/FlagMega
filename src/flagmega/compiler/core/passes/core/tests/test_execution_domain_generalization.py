@@ -72,3 +72,22 @@ def test_explicit_mesh_and_multiple_tokens_are_preserved():
     candidate = next(item for item in point.candidates if item.id == point.default_candidate)
     recipe = TaskLaunchRecipe.from_data(candidate.parameters["task_mapping"])
     assert recipe.work_size * candidate.parameters["tile_n"] == 2 * 4352
+
+
+@pytest.mark.parametrize(
+    ("rows", "width", "variant"),
+    [(32, 2048, "nvidia_dp4a"), (63, 2048, "nvidia_dp4a"), (64, 2048, "nvidia_dp4a"),
+     (128, 2048, "nvidia_dp4a"), (31, 2048, "sm90_native_projection"), (129, 2048, "sm90_native_projection"),
+     (64, 1792, "sm90_native_projection")],
+)
+def test_narrow_iq4_projection_uses_independent_dp4a_ctas(rows, width, variant):
+    compiler = compiler_for_target(NvidiaSm90Target(topology=H800_SXM_132SM))
+    module = compiler.compile(_projection(rows, width), stop_after="fuse-regions").module
+    point = next(point for point in module.selection_points if point.id == "tir.projection")
+    candidate = next(item for item in point.candidates if item.id == point.default_candidate)
+    assert candidate.parameters["variant"] == variant
+    if variant == "nvidia_dp4a":
+        assert candidate.parameters["dp4a_tile_n"] == 1
+        assert candidate.parameters["dp4a_num_warps"] == 4
+        recipe = TaskLaunchRecipe.from_data(candidate.parameters["task_mapping"])
+        assert recipe.work_size == rows
