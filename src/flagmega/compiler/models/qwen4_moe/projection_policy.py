@@ -230,6 +230,14 @@ class _ProjectionPolicy:
             types["linear_attn.in_proj_qkvz.weight"] = tensor_type(
                 "bfloat16", (c.conv_dim + c.value_dim, c.hidden_size),
             )
+        combined_gates = "linear_attn.in_proj_ba.weight"
+        if (kind == "linear_attention" and self.num_tokens == 1 and not self.enable_prefill
+                and prefix + combined_gates in self.checkpoint.keys
+                and self.checkpoint.tensor_info(prefix + combined_gates).quant_type == "IQ4_XS"):
+            # The IQ4_XS activation contract permits the original GGUF rows to
+            # share preparation while each gate retains its own projection.
+            del types["linear_attn.in_proj_b.weight"], types["linear_attn.in_proj_a.weight"]
+            types[combined_gates] = tensor_type("bfloat16", (2 * c.num_value_heads, c.hidden_size))
         for block in ("attn", "mlp"):
             stem = f"{block}_hyper_connection."
             combined = stem + "input_mix_weight_down_inject.weight"

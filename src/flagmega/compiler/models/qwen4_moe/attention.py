@@ -67,7 +67,9 @@ def linear_attention(value, state, layer_id, weights, config, *, prefix, value_h
         view = F.tensors.get_item(tail, 1, name=f"{prefix}_kept_state")
     preprojected = fused_gates
     if "linear_attn.in_proj_ba.weight" in weights:
-        ba = linear(value, w("in_proj_ba.weight"), name=f"{prefix}_gate_projection")
+        gate_weight = w("in_proj_ba.weight")
+        output_dtype = "float32" if packed_projection_q8_1 and gate_weight.metadata.get("gguf_encoding") else None
+        ba = linear(value, gate_weight, name=f"{prefix}_gate_projection", output_dtype=output_dtype)
         b_gate = feature_slice(ba, 0, config.num_value_heads)
         a_gate = feature_slice(ba, config.num_value_heads, None)
         preprojected = True
