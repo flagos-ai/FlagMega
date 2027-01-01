@@ -48,11 +48,27 @@ contract = { semantic_op = "math.exp", vectorization_kind = "scalar" }
 facts = { portable_triton = true }
 
 [[implementations]]
+id = "tir.elementwise.rsqrt.scalar"
+family = "elementwise"
+variant = "rsqrt"
+parameters = { elements_per_program = 128 }
+contract = { semantic_op = "math.rsqrt", vectorization_kind = "scalar" }
+facts = { portable_triton = true }
+
+[[implementations]]
 id = "tir.elementwise.exp.axes"
 family = "elementwise"
 variant = "exp"
 parameters = { vector_groups = 32 }
 contract = { semantic_op = "math.exp", vectorization_kind = "axes" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.rsqrt.axes"
+family = "elementwise"
+variant = "rsqrt"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.rsqrt", vectorization_kind = "axes" }
 facts = { portable_triton = true }
 
 [[implementations]]
@@ -169,6 +185,14 @@ family = "elementwise"
 variant = "exp"
 parameters = { vector_groups = 32 }
 contract = { semantic_op = "math.exp", vectorization_kind = "typed_elements" }
+facts = { portable_triton = true }
+
+[[implementations]]
+id = "tir.elementwise.rsqrt.typed"
+family = "elementwise"
+variant = "rsqrt"
+parameters = { vector_groups = 32 }
+contract = { semantic_op = "math.rsqrt", vectorization_kind = "typed_elements" }
 facts = { portable_triton = true }
 
 [[implementations]]

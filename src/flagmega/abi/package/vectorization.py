@@ -26,7 +26,7 @@ ELEMENTWISE_OP_NAMES = _CONTRACT_ELEMENTWISE_OP_NAMES
 
 # Operations that only the elementwise kernels of the standalone C++ backend implement; they take no part in fusion.
 NATIVE_ELEMENTWISE_OP_NAMES = frozenset({"math.signed_root_sigmoid"})
-_TYPED_LANE_OP_NAMES = ELEMENTWISE_OP_NAMES - {"math.div", "math.exp", "math.sigmoid"}
+_TYPED_LANE_OP_NAMES = ELEMENTWISE_OP_NAMES - {"math.div", "math.exp", "math.rsqrt", "math.sigmoid"}
 
 
 def vectorization_contract(node: Node) -> dict[str, object]:

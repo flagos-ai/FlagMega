@@ -48,6 +48,12 @@ def evaluate_exp(cls, node, arguments, context):
     return value.float().exp().to(value.dtype)
 
 
+@register_evaluator('math.rsqrt')
+def evaluate_rsqrt(cls, node, arguments, context):
+    value = cls.value.read(arguments)
+    return value.float().rsqrt().to(value.dtype)
+
+
 @register_evaluator('math.matmul')
 def evaluate_mat_mul(cls, node, arguments, context):
     lhs = cls.lhs.read(arguments)

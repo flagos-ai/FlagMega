@@ -369,6 +369,7 @@ _POINTWISE = {
               ("tl.minimum(tl.maximum(value, minimum), maximum)",)),
     "scale": ("source", ", scale: tl.constexpr", ("value * scale",)),
     "exp": ("source", "", ("tl.exp(value)",)),
+    "rsqrt": ("source", "", ("tl.rsqrt(value)",)),
     "sigmoid": ("source", "", ("tl.sigmoid(value)",)),
     "silu": ("source", "", ("value * tl.sigmoid(value)",)),
     "signed_root_sigmoid": ("source", ", floor_epsilon: tl.constexpr = 1e-6", (
