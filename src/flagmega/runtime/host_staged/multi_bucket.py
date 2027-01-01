@@ -101,7 +101,7 @@ class HostStagedMultiBucketRuntime(
         self._lazy_gdn_commit = (
             self._unified_small_t
             and verify_ir is not None
-            and verify_ir.metadata.get("sm120_lazy_gdn_commit") is True
+            and verify_ir.metadata.get("sm120_lazy_gdn_commit", False) is True
             and (
                 not verify_points
                 or any(
@@ -337,22 +337,23 @@ class HostStagedMultiBucketRuntime(
             raise RuntimeContractError("Host staging uses the current PyTorch device stream.")
         with self._host_submission():
             self._require_committed(state)
-            self._flush_verify_gdn(state)
             if self._unified_small_t:
                 token = self._decode._validate_step(input_ids, state, logits, next_token, token_value=token_value)
                 host_ids = _torch().tensor([token], dtype=_torch().int64, device="cpu")
                 self._prefill_via_verify(logits, next_token, host_ids, state,
                                          require_logits=require_logits, capture_graph=capture_graph)
                 return
-            tail_borrow = getattr(self._decode, "_tail_borrow", None)
-            if tail_borrow is not None:
-                tail_borrow.poll_workspace_restore(
-                    stream=getattr(self._decode, "_bank_stream", None) or self._cuda_stream,
+            self._flush_verify_gdn(state)
+            with self._decode_restore_pause():
+                tail_borrow = getattr(self._decode, "_tail_borrow", None)
+                if tail_borrow is not None:
+                    tail_borrow.poll_workspace_restore(
+                        stream=getattr(self._decode, "_bank_stream", None) or self._cuda_stream,
+                    )
+                if not self._decode.prepared:
+                    self._decode.prepare(input_ids, state, logits=logits, next_token=next_token)
+                self._decode.run_into(
+                    logits, next_token, input_ids, state, capture_graph=capture_graph, token_value=token_value,
                 )
-            if not self._decode.prepared:
-                self._decode.prepare(input_ids, state, logits=logits, next_token=next_token)
-            self._decode.run_into(
-                logits, next_token, input_ids, state, capture_graph=capture_graph, token_value=token_value,
-            )
             self.last_bucket_id = self._small_t_bucket_id
             self._mark_prepared()

@@ -10,7 +10,6 @@ from flagmega.ir.core.model import tensor_type
 
 LEGACY_VERIFY_TOKENS = 8
 MAX_SMALL_T = 16
-MAX_SPECULATIVE_TAP_WINDOW = 2048
 
 GDN_TRACE_LAYOUT = {
     "gdn_conv_qkv": ((30, 8, 8192), "float32"),
@@ -93,6 +92,36 @@ def compact_shared_expert_regions(module, nodes):
         regions.append((router.id, routing.id, (logit.id, gate_up.id, down.id), routed.id, inject.id))
     return tuple(regions)
 
+
+
+def compact_nvfp4_shared_expert_regions(module, nodes):
+    """Identify a compact shared-expert branch with a CLOCK bank and a terminal combine phase."""
+    if not is_transactional_verify(module.metadata) or module.metadata.get("compact_shared_expert_overlap") is not True:
+        return ()
+    from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
+
+    pattern = (
+        "norm_router", "moe_route", "bank_resolve", "bank_stage_async",
+        "quantize_nvfp4", "quantized_matmul", "quantize_nvfp4", "quantized_matmul", "routed_nvfp4_mlp",
+    )
+    calls = tuple(node for node in nodes if node.op in ("tir.call", "tir.kernel", "builtin.call", "builtin.for"))
+    dispatches = tuple(kernel_dispatch_for_call(module, node) if node.op in ("tir.call", "tir.kernel") else None
+                       for node in calls)
+    kernels = tuple(dispatch.microkernel if dispatch else None for dispatch in dispatches)
+    families = tuple(kernel.family if kernel else None for kernel in kernels)
+    regions = []
+    for start in range(len(calls) + 1 - len(pattern)):
+        end = start + len(pattern)
+        if families[start:end] != pattern or not kernels[start + 2].parameters.get("use_clock_cache"):
+            continue
+        routed = calls[end - 1]
+        params = kernels[end - 1].parameters
+        if (
+            params.get("kernel_scheme") == "nvfp4_moe_compact" and params.get("has_shared_gate")
+            and len(routed.inputs) >= 8 and routed.inputs[6] == calls[end - 2].id
+        ):
+            regions.append(tuple(node.id for node in calls[start:end]))
+    return tuple(regions)
 
 def trace_fields(layout, *, sliced=False):
     return tuple((name, tensor_type(dtype, (1, *shape[1:]) if sliced else shape))

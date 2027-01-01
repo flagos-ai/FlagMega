@@ -200,7 +200,10 @@ class GdnCandidateProvider:
                         "chunk_size": int(rule.candidate.tile_m),
                         "compute_num_warps": int(rule.candidate.num_warps),
                     }
+                    if scheme == "sm120_verify_scan" and context.module.metadata.get("sm120_lazy_gdn_commit"):
+                        params["lazy_gdn_commit"] = True
                     if scheme == "sm120_chunked_wy":
+                        params["wy_invert"] = params["chunk_size"] == 64
                         return _proposal((context.configure_implementation(impl, semantic_parameters=params),))
                     return propose_ragged(
                         node, context, "gated_delta_net", work, implementations=(impl,), semantic_parameters=params,
@@ -338,7 +341,7 @@ from flagmega.compiler.core.codegen.triton.families.selection.workspaces import 
 
 
 @register_workspace_calculator("gated_delta_net")
-def _reserve_gated_delta_net_workspaces(*, variant, node, workspace, **_):
+def _reserve_gated_delta_net_workspaces(*, variant, node, candidate, workspace, **_):
     if variant != "sm120_chunked_wy":
         return
     from flagmega.ir import DType
@@ -346,9 +349,10 @@ def _reserve_gated_delta_net_workspaces(*, variant, node, workspace, **_):
 
     tok_dim = tensor_of(node.type.fields[0]).shape[0]
     m_max = tok_dim.fixed_value if tok_dim.is_fixed else (tok_dim.maximum or 1)
-    max_chunks = max(1, -(-m_max // 32))
+    chunk = int(candidate.parameters.get("chunk_size", 32))
+    max_chunks = max(1, -(-m_max // chunk))
     heads = int(node.attrs["num_value_heads"])
     key_heads = int(node.attrs["num_key_heads"])
-    workspace("wy", DType.FLOAT16, (max_chunks, heads, 32, 68), 128)
-    workspace("wy_qk", DType.FLOAT16, (max_chunks, key_heads, 32, 256), 128)
+    workspace("wy", DType.FLOAT16, (max_chunks, heads, chunk, 2 * chunk + 4), 128)
+    workspace("wy_qk", DType.FLOAT16, (max_chunks, key_heads, chunk, 256), 128)
     workspace("wy_core", DType.FLOAT32, (tok_dim, heads * 128), 128)

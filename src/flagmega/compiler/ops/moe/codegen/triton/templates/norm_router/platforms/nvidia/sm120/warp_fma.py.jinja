@@ -1,0 +1,16 @@
+# flagmega-kernel: norm_router/sm120_warp_fma platform=nvidia arch=sm120
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+from flagmega.compiler.ops.moe.codegen.triton.kernels.platforms.nvidia.sm120.norm_router import (
+    norm_router_warp_fma as _norm_router_warp_fma,
+)
+{% for call in render_calls if call.family == "norm_router" and call.variant == "sm120_warp_fma" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    _norm_router_warp_fma(
+        {{ call.source }}, {{ call.gamma }}, {{ call.weight }}, {{ call.norm }}, {{ call.logits }},
+        {{ call.tokens }}, {{ call.x_stride }}, {{ call.norm_stride }}, {{ call.out_stride }},
+        {{ call.k }}, {{ call.padded_k }}, {{ call.experts }}, {{ call.rows }}, {{ call.block_k }},
+        {{ call.epsilon }}, {{ call.weight_bias }},
+    )
+
+{% endfor %}

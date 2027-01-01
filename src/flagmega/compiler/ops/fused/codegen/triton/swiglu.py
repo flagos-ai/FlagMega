@@ -22,13 +22,13 @@ from flagmega.contracts.hardware_model import PolicyThresholds
 from flagmega.ir import Node
 
 
-@register_fused_region_provider("swiglu")
-def propose_swiglu_region(node: Node, context, _hint: Mapping[str, object]):
+@register_fused_region_provider("swiglu", "scaled_swiglu")
+def propose_swiglu_region(node: Node, context, hint: Mapping[str, object]):
     thresholds = getattr(getattr(context.target, "hardware", None), "policy_thresholds", None) or PolicyThresholds()
-    return propose_tiled_region(node, context, "swiglu", thresholds.swiglu_max_tile)
+    return propose_tiled_region(node, context, str(hint["fusion_kind"]), thresholds.swiglu_max_tile)
 
 
-@register_builtin_family_encoder("swiglu")
+@register_builtin_family_encoder("swiglu", "scaled_swiglu")
 def swiglu_call(raw) -> dict[str, object]:
     src = raw["inputs"][0]["buffers"][0]
     dst = raw["outputs"][0]["buffers"][0]
@@ -37,6 +37,7 @@ def swiglu_call(raw) -> dict[str, object]:
     tile_n = int(raw.get("parameters", {}).get("tile_n", min(2048, _next_power_of_two(half))))
     attrs = raw.get("semantic_attrs", {})
     gate_first = bool(attrs.get("gate_first", True))
+    scales = _pointer(raw["inputs"][1]["buffers"][0]) if len(raw["inputs"]) == 2 else None
     return {
         "source": _pointer(src),
         "result": _pointer(dst),
@@ -48,6 +49,7 @@ def swiglu_call(raw) -> dict[str, object]:
         "gate_offset": 0 if gate_first else half,
         "up_offset": half if gate_first else 0,
         "out_dtype": _triton_dtype(dst["abi"]["scalar_dtype"]),
+        "scales": scales,
     }
 
 

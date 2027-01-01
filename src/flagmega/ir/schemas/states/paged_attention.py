@@ -18,6 +18,8 @@ from flagmega.ir.schemas.states.ragged import batch_axis, paged_axes, paged_meta
 from flagmega.ir.types import DType, VectorType
 from flagmega.ir.types.dim_expr import Dimension
 
+_KV_QUANT_PARAMS = {"int8_g64": (1,), "fp8_e4m3": (2,), "nvfp4_g16": (3,)}
+
 
 @dataclass(frozen=True)
 class PagedAttentionStateConfig:
@@ -56,7 +58,7 @@ class PagedAttentionStateConfig:
             dtype = DType(self.cache_dtype)
         except (TypeError, ValueError) as error:
             raise IRSchemaError("Paged-attention cache element type must be bfloat16, float16, or uint8.") from error
-        if self.kv_quant not in {None, "int8_g64"}:
+        if self.kv_quant is not None and self.kv_quant not in _KV_QUANT_PARAMS:
             raise IRSchemaError(f"Unsupported paged-attention kv_quant {self.kv_quant!r}.")
         if self.pooled_ratio is not None:
             if (isinstance(self.pooled_ratio, bool) or not isinstance(self.pooled_ratio, int)
@@ -69,6 +71,11 @@ class PagedAttentionStateConfig:
                 raise IRSchemaError("Paged-attention int8_g64 cache requires cache_dtype=uint8.")
             if self.head_dim % 64 or self.block_size % 32:
                 raise IRSchemaError("Paged-attention int8_g64 requires head_dim % 64 == 0 and block_size % 32 == 0.")
+        elif self.kv_quant in ("fp8_e4m3", "nvfp4_g16"):
+            if dtype != DType.UINT8:
+                raise IRSchemaError(f"Paged-attention {self.kv_quant} cache requires cache_dtype=uint8.")
+            if self.head_dim != 256 or self.block_size != 256:
+                raise IRSchemaError(f"Paged-attention {self.kv_quant} requires 256 features and 256 tokens per page.")
         elif dtype not in {DType.BFLOAT16, DType.FLOAT16}:
             raise IRSchemaError("Paged-attention cache element type must be bfloat16 or float16.")
         object.__setattr__(self, "cache_dtype", dtype)
@@ -93,8 +100,14 @@ class PagedAttentionStateConfig:
 
     @property
     def storage_block_rows(self) -> int:
+        if self.kv_quant == "nvfp4_g16":
+            # Each token/head stores 128 code bytes, 16 group scales, and one FP16 scale.
+            return 146
         if self.kv_quant == "int8_g64":
             return self.block_size + self.block_size // 32
+        if self.kv_quant == "fp8_e4m3":
+            # Two bytes per token/head and plane, packed into head_dim-byte rows.
+            return self.block_size + self.block_size * 2 // self.head_dim
         if self.pooled_ratio is not None:
             return self.block_size // self.pooled_ratio + self.pooled_ratio
         return self.block_size
@@ -130,8 +143,8 @@ class PagedAttentionStateConfig:
         params: list[tuple[str, tuple[int, ...]]] = []
         if self.is_ragged:
             params.append(("ragged", (1,)))
-        if self.kv_quant == "int8_g64":
-            params.append(("kv_quant", (1,)))
+        if self.kv_quant is not None:
+            params.append(("kv_quant", _KV_QUANT_PARAMS[self.kv_quant]))
         if self.pooled_ratio is not None:
             params.append(("pooled_ratio", (self.pooled_ratio,)))
         if self.is_ragged:
@@ -178,10 +191,10 @@ def paged_attention_state_config_from_type(
             "vectorized kv_caches field."
         )
     params = dict(value_type.parameters)
-    kv_quant = "int8_g64" if params.get("kv_quant") == (1,) else None
+    kv_quant = next((name for name, tag in _KV_QUANT_PARAMS.items() if tag == params.get("kv_quant")), None)
     pooled_param = params.get("pooled_ratio")
     pooled_ratio = int(pooled_param[0]) if pooled_param and len(pooled_param) == 1 else None
-    allowed_dtypes = {DType.UINT8} if kv_quant == "int8_g64" else {DType.BFLOAT16, DType.FLOAT16}
+    allowed_dtypes = {DType.UINT8} if kv_quant is not None else {DType.BFLOAT16, DType.FLOAT16}
     if cache.dtype.elem_type not in allowed_dtypes:
         raise IRSchemaError("Paged-attention KV cache element type does not match its cache quantization contract.")
     if len(cache.dtype.lanes) != 1:
@@ -201,6 +214,8 @@ def paged_attention_state_config_from_type(
         if shape[3] % 33:
             raise IRSchemaError("Paged-attention int8_g64 storage rows must be divisible by 33.")
         block_size = shape[3] * 32 // 33
+    elif kv_quant in ("fp8_e4m3", "nvfp4_g16"):
+        block_size = 256
     elif pooled_ratio is not None:
         block_size = (shape[3] - pooled_ratio) * pooled_ratio
     else:

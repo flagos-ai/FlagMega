@@ -40,6 +40,8 @@ class SpeculativeTrace:
         state.context[:] = prefix.context
         state.length = prefix.length
         for cache in (state.paged, state.index):
+            if cache is None:
+                continue
             cache.seq_lens.fill_(prefix.length)
             cache.slot_mapping.fill_(prefix.length - 1)
         state.staged_token = None
@@ -58,22 +60,28 @@ class SpeculativeTrace:
         return guard.check
 
     def _reference_tensors(self, state):
-        paged, index = state.paged, state.index
+        caches = (
+            value for cache in (state.paged, state.index) if cache is not None
+            for value in _paged_state_values(cache).values()
+        )
         return (
             state.gdn.convolution, state.gdn.recurrent,
-            paged.kv_caches, paged.query_start_loc, paged.seq_lens, paged.slot_mapping, paged.block_table,
-            index.kv_caches, index.query_start_loc, index.seq_lens, index.slot_mapping, index.block_table,
+            *caches,
             *((state.verify_trace.buffer,) if state.verify_trace is not None else ()), *state.rows,
         )
 
     @staticmethod
     def _state_reference_values(state):
         gdn = {"convolution": state.gdn.convolution, "recurrent": state.gdn.recurrent}
-        index = _paged_state_values(state.index)
+        values = (gdn, _paged_state_values(state.paged))
         if state.verify_trace is not None:
             gdn.update((name, getattr(state.verify_trace, name)) for name in GDN_TRACE_LAYOUT)
+        if state.index is None:
+            return values
+        index = _paged_state_values(state.index)
+        if state.verify_trace is not None:
             index.update((name, getattr(state.verify_trace, name)) for name in INDEX_TRACE_LAYOUT)
-        return gdn, _paged_state_values(state.paged), index
+        return (*values, index)
 
     def keep_tokens(self, state, count):
         """Let the next prefill chunk store the state after its first ``count`` tokens; the rest is padding."""
@@ -104,13 +112,14 @@ class SpeculativeTrace:
             slot = state.token_states[accepted - 1]
             state.gdn.convolution.copy_(slot.convolution)
             state.gdn_updates.keep(accepted)
-            rows = state.history[0].shape[0]
             for history, steps in zip(state.history, state.history_steps, strict=True):
-                history.copy_(steps.reshape(tokens - 1, rows, -1)[accepted - 1])
+                history.copy_(steps.reshape(tokens - 1, *history.shape)[accepted - 1])
         state.length -= tokens - accepted
         before, step = state.step_context
-        state.context[:] = [*before, *step[:accepted]][-len(before):]
+        state.context[:] = [*before, *step[:accepted]][-len(before):] if before else []
         for cache in (state.paged, state.index):
+            if cache is None:
+                continue
             cache.seq_lens.fill_(state.length)
             cache.slot_mapping.fill_(state.length - 1)
 

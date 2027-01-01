@@ -5,6 +5,85 @@
 # changes only pointer/active-coordinate expressions, never the algorithm.
 {% if render_calls is defined %}
 {% import "entrypoints/_common.py.jinja" as entry with context %}
+{% macro rms_single_pass(call) %}
+rms_reduction_offsets = tl.arange(0, {{ call.tile }})
+rms_mask = (rms_reduction_offsets < {{ call.reduction_capacity }}) & ({{ call.active }})
+rms_value = tl.load({{ call.value }} + ({{ call.value_offset }}), mask=rms_mask, other=0.0).to(tl.float32)
+rms_square_sum = tl.sum(tl.where(rms_mask, rms_value * rms_value, 0.0), axis=0)
+rms_inverse = tl.rsqrt(rms_square_sum / {{ call.normalization_size }} + {{ call.epsilon }})
+{% if call.fp32_scale_mul | default(false) %}
+rms_scale = tl.load({{ call.weight }} + ({{ call.weight_offset }}), mask=rms_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}
+rms_out = (rms_value * rms_inverse * rms_scale).to({{ call.norm_store_type }})
+{% else %}
+rms_scale = (tl.load({{ call.weight }} + ({{ call.weight_offset }}), mask=rms_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}).to({{ call.output_type }})
+rms_out = ((rms_value * rms_inverse).to({{ call.output_type }}) * rms_scale).to({{ call.output_type }})
+{% endif %}
+{% if call.apply_silu | default(false) %}
+rms_out_f = rms_out.to(tl.float32)
+rms_out = (rms_out_f * tl.sigmoid(rms_out_f)).to({{ call.output_type }})
+{% endif %}
+tl.store({{ call.result }} + ({{ call.result_offset }}), rms_out, mask=rms_mask & ({{ call.writer_active }}))
+{% endmacro %}
+{% macro rms_tiled(call) %}
+rms_square_sum = 0.0
+for rms_reduction_start in tl.range(
+    0, {{ call.reduction_capacity }}, {{ call.tile }}
+):
+    rms_reduction_offsets = (
+        rms_reduction_start + tl.arange(0, {{ call.tile }})
+    )
+    rms_mask = (
+        (rms_reduction_offsets < {{ call.reduction_capacity }})
+        & ({{ call.active }})
+    )
+    rms_value = tl.load(
+        {{ call.value }} + ({{ call.value_offset }}),
+        mask=rms_mask,
+        other=0.0,
+    ).to(tl.float32)
+    rms_square_sum += tl.sum(
+        tl.where(rms_mask, rms_value * rms_value, 0.0), axis=0,
+    )
+rms_inverse = tl.rsqrt(
+    rms_square_sum / {{ call.normalization_size }} + {{ call.epsilon }}
+)
+for rms_apply_start in tl.range(
+    0, {{ call.reduction_capacity }}, {{ call.tile }}
+):
+    rms_reduction_offsets = rms_apply_start + tl.arange(0, {{ call.tile }})
+    rms_mask = (
+        (rms_reduction_offsets < {{ call.reduction_capacity }})
+        & ({{ call.active }})
+    )
+    rms_value = tl.load(
+        {{ call.value }} + ({{ call.value_offset }}),
+        mask=rms_mask,
+        other=0.0,
+    ).to(tl.float32)
+{% if call.fp32_scale_mul | default(false) %}
+    rms_scale = tl.load({{ call.weight }} + ({{ call.weight_offset }}), mask=rms_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}
+    rms_out = (rms_value * rms_inverse * rms_scale).to({{ call.norm_store_type }})
+{% else %}
+    rms_scale = (
+        tl.load(
+            {{ call.weight }} + ({{ call.weight_offset }}),
+            mask=rms_mask,
+            other=0.0,
+        ).to(tl.float32) + {{ call.weight_bias }}
+    ).to({{ call.output_type }})
+    rms_normalized = (rms_value * rms_inverse).to({{ call.output_type }})
+    rms_out = (rms_normalized * rms_scale).to({{ call.output_type }})
+{% endif %}
+{% if call.apply_silu | default(false) %}
+    rms_out_f = rms_out.to(tl.float32)
+    rms_out = (rms_out_f * tl.sigmoid(rms_out_f)).to({{ call.output_type }})
+{% endif %}
+    tl.store(
+        {{ call.result }} + ({{ call.result_offset }}),
+        rms_out,
+        mask=rms_mask & ({{ call.writer_active }}),
+    )
+{% endmacro %}
 {% for call in render_calls %}
 {% if call.family == "rms_norm" and call.variant == "portable" %}
 {{ entry.kernel_decorator(call) }}
@@ -19,84 +98,33 @@ def {{ call.symbol }}({{ call.signature }}):
     for rms_outer_index in tl.range(0, {{ call.active_outer | default(call.outer_capacity) }}):
 {% endif %}
 {% if call.single_pass | default(false) %}
-        rms_reduction_offsets = tl.arange(0, {{ call.tile }})
-        rms_mask = (rms_reduction_offsets < {{ call.reduction_capacity }}) & ({{ call.active }})
-        rms_value = tl.load({{ call.value }} + ({{ call.value_offset }}), mask=rms_mask, other=0.0).to(tl.float32)
-        rms_square_sum = tl.sum(tl.where(rms_mask, rms_value * rms_value, 0.0), axis=0)
-        rms_inverse = tl.rsqrt(rms_square_sum / {{ call.normalization_size }} + {{ call.epsilon }})
-{% if call.fp32_scale_mul | default(false) %}
-        rms_scale = tl.load({{ call.weight }} + ({{ call.weight_offset }}), mask=rms_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}
-        rms_out = (rms_value * rms_inverse * rms_scale).to({{ call.output_type }})
+{{ rms_single_pass(call) | indent(8, true) }}
 {% else %}
-        rms_scale = (tl.load({{ call.weight }} + ({{ call.weight_offset }}), mask=rms_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}).to({{ call.output_type }})
-        rms_out = ((rms_value * rms_inverse).to({{ call.output_type }}) * rms_scale).to({{ call.output_type }})
-{% endif %}
-{% if call.apply_silu | default(false) %}
-        rms_out_f = rms_out.to(tl.float32)
-        rms_out = (rms_out_f * tl.sigmoid(rms_out_f)).to({{ call.output_type }})
-{% endif %}
-        tl.store({{ call.result }} + ({{ call.result_offset }}), rms_out, mask=rms_mask & ({{ call.writer_active }}))
-{% else %}
-        rms_square_sum = 0.0
-        for rms_reduction_start in tl.range(
-            0, {{ call.reduction_capacity }}, {{ call.tile }}
-        ):
-            rms_reduction_offsets = (
-                rms_reduction_start + tl.arange(0, {{ call.tile }})
-            )
-            rms_mask = (
-                (rms_reduction_offsets < {{ call.reduction_capacity }})
-                & ({{ call.active }})
-            )
-            rms_value = tl.load(
-                {{ call.value }} + ({{ call.value_offset }}),
-                mask=rms_mask,
-                other=0.0,
-            ).to(tl.float32)
-            rms_square_sum += tl.sum(
-                tl.where(rms_mask, rms_value * rms_value, 0.0), axis=0,
-            )
-        rms_inverse = tl.rsqrt(
-            rms_square_sum / {{ call.normalization_size }} + {{ call.epsilon }}
-        )
-        for rms_apply_start in tl.range(
-            0, {{ call.reduction_capacity }}, {{ call.tile }}
-        ):
-            rms_reduction_offsets = rms_apply_start + tl.arange(0, {{ call.tile }})
-            rms_mask = (
-                (rms_reduction_offsets < {{ call.reduction_capacity }})
-                & ({{ call.active }})
-            )
-            rms_value = tl.load(
-                {{ call.value }} + ({{ call.value_offset }}),
-                mask=rms_mask,
-                other=0.0,
-            ).to(tl.float32)
-{% if call.fp32_scale_mul | default(false) %}
-            rms_scale = tl.load({{ call.weight }} + ({{ call.weight_offset }}), mask=rms_mask, other=0.0).to(tl.float32) + {{ call.weight_bias }}
-            rms_out = (rms_value * rms_inverse * rms_scale).to({{ call.output_type }})
-{% else %}
-            rms_scale = (
-                tl.load(
-                    {{ call.weight }} + ({{ call.weight_offset }}),
-                    mask=rms_mask,
-                    other=0.0,
-                ).to(tl.float32) + {{ call.weight_bias }}
-            ).to({{ call.output_type }})
-            rms_normalized = (rms_value * rms_inverse).to({{ call.output_type }})
-            rms_out = (rms_normalized * rms_scale).to({{ call.output_type }})
-{% endif %}
-{% if call.apply_silu | default(false) %}
-            rms_out_f = rms_out.to(tl.float32)
-            rms_out = (rms_out_f * tl.sigmoid(rms_out_f)).to({{ call.output_type }})
-{% endif %}
-            tl.store(
-                {{ call.result }} + ({{ call.result_offset }}),
-                rms_out,
-                mask=rms_mask & ({{ call.writer_active }}),
-            )
+{{ rms_tiled(call) | indent(8, true) }}
 {% endif %}
 
+
+{% elif call.family == "rms_norm" and call.variant == "portable_tap_pack" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    task = tl.program_id(0)
+    slot = task % {{ 1 + call.taps | length }}
+    rms_outer_index = task // {{ 1 + call.taps | length }}
+    if rms_outer_index < {{ call.active_outer | default(call.outer_capacity) }}:
+        if slot == 0:
+{% if call.single_pass %}
+{{ rms_single_pass(call) | indent(12, true) }}
+{% else %}
+{{ rms_tiled(call) | indent(12, true) }}
+{% endif %}
+{% for tap in call.taps %}
+        elif slot == {{ loop.index }}:
+            rms_reduction_offsets = tl.arange(0, {{ call.tap_tile }})
+            mask = rms_reduction_offsets < {{ call.reduction_capacity }}
+            value = tl.load({{ tap.pointer }} + ({{ tap.offset }}), mask, 0.0)
+            tl.store({{ call.concat_result }} + ({{ tap.concat_offset }}), value, mask & ({{ call.concat_writer_active }}))
+{% endfor %}
 
 {% elif call.family == "layer_norm" and call.variant == "portable" %}
 {{ entry.kernel_decorator(call) }}

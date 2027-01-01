@@ -130,11 +130,21 @@ from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.
 def {{ call.symbol }}({{ call.signature }}):
     _sm120_dp4a3_head_matmul_tile({{ call.source_ptr }}, {{ call.weight_ptr }}, {{ call.scale_ptr }}, {{ call.output_ptr }}, {{ call.tokens }}, {{ call.source_row_stride }}, {{ call.output_row_stride }}, {{ call.width }}, {{ call.k }}, {{ call.output_dtype }})
 {% endfor %}
-{% for call in render_calls if call.family in ("quantized_matmul", "q6_k_swiglu", "q6_k_split") and call.variant == "sm120_q6_k_dp4a" %}
-from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.q6_k_dp4a import q6_k_dp4a_m8 as _sm120_q6_k_dp4a_m8, q6_k_q8_1_prepare_m8 as _sm120_q6_k_q8_1_prepare_m8
+{% for call in render_calls if call.family in ("quantized_matmul", "q6_k_swiglu", "q6_k_split", "q6_k_residual") and call.variant == "sm120_q6_k_dp4a" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.q6_k_dp4a import (
+    q6_k_dp4a_m8 as _sm120_q6_k_dp4a_m8,
+    q6_k_norm_q8_1_prepare as _sm120_q6_k_norm_q8_1_prepare,
+    q6_k_q8_1_prepare_m8 as _sm120_q6_k_q8_1_prepare_m8,
+)
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
-{% if call.native_phase == "prep" %}
+{% if call.native_phase == "prep" and call.norm_weight is defined %}
+    _sm120_q6_k_norm_q8_1_prepare(
+        {{ call.source_ptr }}, {{ call.norm_weight }}, {{ call.q8_codes_ptr }}, {{ call.q8_scales_ptr }},
+        {{ call.tokens }}, {{ call.source_row_stride }}, {{ call.k }}, {{ call.norm_k_pad }},
+        {{ call.norm_epsilon }}, {{ call.norm_weight_bias }}, {{ handles_pdl | default(false) }},
+    )
+{% elif call.native_phase == "prep" %}
     _sm120_q6_k_q8_1_prepare_m8({{ call.source_ptr }}, {{ call.q8_codes_ptr }}, {{ call.q8_scales_ptr }}, {{ call.tokens }}, {{ call.source_row_stride }}, {{ call.k }}, {{ call.groups }}, {{ handles_pdl | default(false) }})
 {% else %}
     _sm120_q6_k_dp4a_m8(
@@ -146,10 +156,11 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.out1_ptr | default(call.output_ptr) }}, {{ call.out1_stride | default(0) }},
         {{ call.out2_ptr | default(call.output_ptr) }}, {{ call.out2_stride | default(0) }},
         {{ call.out3_ptr | default(call.output_ptr) }}, {{ call.out3_stride | default(0) }},
+        {{ call.residual_ptr | default("None") }}, {{ call.residual_stride | default(0) }}, {{ call.single_row }},
     )
 {% endif %}
 {% endfor %}
-{% for call in render_calls if call.family in ("quantized_matmul", "q6_k_swiglu", "q6_k_split") and call.variant == "sm120_q6_k_int8_mma" %}
+{% for call in render_calls if call.family in ("quantized_matmul", "q6_k_swiglu", "q6_k_split", "q6_k_residual") and call.variant == "sm120_q6_k_int8_mma" %}
 from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.q6_k_int8_mma import q6_k_int8_mma as _sm120_q6_k_int8_mma, q6_k_unpack as _sm120_q6_k_unpack
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
@@ -159,18 +170,19 @@ def {{ call.symbol }}({{ call.signature }}):
     _sm120_q6_k_int8_mma(
         {{ call.dense_value_ptr }}, {{ call.dense_weight_ptr }}, {{ call.output_ptr }},
         {{ call.tokens }}, {{ call.output_row_stride }}, {{ call.width }}, {{ call.k }},
-        {{ call.tile_m }}, {{ call.tile_n }}, {{ call.tile_k }}, {{ call.num_stages }}, 4, {{ call.output_dtype }},
+        {{ call.tile_m }}, {{ call.tile_n }}, {{ call.tile_k }}, {{ call.num_stages }}, {{ call.group_m | default(4) }}, {{ call.output_dtype }},
         {{ call.paired_swiglu | default(false) }}, {{ call.gate_first | default(true) }},
         {{ call.num_splits | default(1) }}, {{ call.split1 | default(0) }}, {{ call.split2 | default(0) }}, {{ call.split3 | default(0) }},
         {{ call.out1_ptr | default(call.output_ptr) }}, {{ call.out1_stride | default(0) }},
         {{ call.out2_ptr | default(call.output_ptr) }}, {{ call.out2_stride | default(0) }},
         {{ call.out3_ptr | default(call.output_ptr) }}, {{ call.out3_stride | default(0) }},
+        {{ call.residual_ptr | default("None") }}, {{ call.residual_stride | default(0) }},
     )
 {% endif %}
 {% endfor %}
 {% for call in render_calls if call.family == "routed_nvfp4_mlp" and call.variant == "sm120_compact_m8" %}
 from flagmega.compiler.ops.moe.codegen.triton.kernels.platforms.nvidia.sm120.nvfp4_moe_compact import dispatch_compact_moe_phase as _sm120_dispatch_compact_moe_phase
-{% set phase_map = {"plan": 0, "plan_quant_x": 0, "quant_x": 1, "res_gate_up": 2, "res_quant_act": 3, "res_down": 4, "cold_gate_up": 5, "cold_quant_act": 6, "cold_down": 7, "combine": 8} %}
+{% set phase_map = {"plan_quant_x": 0, "res_gate_up": 2, "res_down": 4, "cold_gate_up": 5, "cold_down": 7, "combine": 8} %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
     _sm120_dispatch_compact_moe_phase(
@@ -179,14 +191,18 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.moe_offsets_ptr }}, {{ call.moe_sorted_tok_ptr }}, {{ call.moe_sorted_route_ptr }},
         {{ call.moe_expert_bases_ptr }}, {{ call.moe_unique_count_ptr }},
         {{ call.moe_a_codes_ptr }}, {{ call.moe_a_scales_ptr }}, {{ call.moe_a_globals_ptr }},
-        {{ call.moe_act_bf16_ptr }}, {{ call.moe_act_codes_ptr }}, {{ call.moe_act_scales_ptr }},
-        {{ call.moe_act_globals_ptr }}, {{ call.moe_parts_ptr }},
+        None, {{ call.moe_act_codes_ptr }}, {{ call.moe_act_scales_ptr }},
+        None, {{ call.moe_parts_ptr }},
         {{ call.tokens }}, {{ call.x_stride }}, {{ call.out_stride }},
         {{ call.gate_off }}, {{ call.up_off }}, {{ call.down_off }}, {{ call.slot_bytes }},
         {{ call.top_k }}, {{ call.inter }}, {{ call.k }}, {{ call.tile_m }}, {{ call.tile_n }}, {{ call.tile_k }}, {{ call.num_stages }},
         {{ call.out_dtype }}, {{ phase_map[call.native_phase] }},
         {{ call.shared_out_ptr }}, {{ call.shared_gate_ptr }}, {{ call.shared_out_stride }}, {{ call.shared_gate_stride }}, {{ call.has_shared_gate }},
         {{ handles_pdl | default(false) }},
+        {{ call.residual_ptr }}, {{ call.residual_stride }}, {{ call.project_shared_gate }},
+        {{ call.gate_warps }}, {{ call.down_warps }},
+        {{ call.down_tile_m }}, {{ call.down_tile_n }}, {{ call.down_tile_k }}, {{ call.down_num_stages }},
+        ACT_PRE_SCALE=16.0,
     )
 {% endfor %}
 {% for call in render_calls if call.family == "quantized_matmul" and call.variant == "sm120_q8_dp4a_m8" %}

@@ -132,3 +132,10 @@ variant = "sm120_dynamic"
 platform = "nvidia"
 architecture = "sm120"
 template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_mma.py.jinja"
+
+[[shared_templates]]
+family = "quantize_nvfp4"
+variant = "sm120_rms_norm_nvfp4"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_mma.py.jinja"

@@ -3,6 +3,7 @@
 """Orthogonal block-quantized matrix multiplication parameters and phased call encoders."""
 
 from dataclasses import dataclass, replace
+from math import gcd
 from typing import Literal
 
 from flagmega.compiler.core.codegen.triton.families.bindings.common import register_builtin_family_encoder
@@ -57,6 +58,7 @@ def bind_phased_quant_rule(impl, rule, scheme: str, k: int, params: dict):
         return impl, None, {
             **params, "kernel_scheme": scheme, "tile_n": rule.candidate.tile_n,
             "compute_num_warps": rule.candidate.num_warps,
+            "single_row": rule.candidate.tile_m == 1, "dp4a_maxnreg": rule.candidate.maxnreg,
         }
     if scheme == "q6_k_int8_mma":
         if k % 256 != 0:
@@ -103,7 +105,7 @@ def encode_q6_k_phased_call(raw, scheme: str, source, result, width: int, k: int
         tiles_n = -(-width // tile_n)
         return {
             "width": width, "k": k, "tile_n": tile_n, "groups": groups, "warps": warps,
-            "tokens": tokens, "output_dtype": out_dtype,
+            "tokens": tokens, "output_dtype": out_dtype, "single_row": bool(params.get("single_row", False)),
             "source_ptr": _pointer(source),
             "source_row_stride": source["abi"]["scalar_storage_strides"][0],
             "weight_ptr": _pointer(codes),
@@ -113,7 +115,7 @@ def encode_q6_k_phased_call(raw, scheme: str, source, result, width: int, k: int
             "q8_scales_ptr": _pointer(_buffer(raw, "workspaces", "q8_scales")),
             "native_phases": (
                 ("prep", (k // 128, groups, 1), 4, None),
-                ("dp4a", (tiles_n, 1, 1), warps, None),
+                ("dp4a", (tiles_n, 1, 1), warps, params.get("dp4a_maxnreg")),
             ),
         }
     bm = int(params.get("mma_tile_m", 128))
@@ -124,6 +126,7 @@ def encode_q6_k_phased_call(raw, scheme: str, source, result, width: int, k: int
     return {
         "width": width, "k": k, "tile_m": bm, "tile_n": bn, "tile_k": bk,
         "num_stages": stages, "tokens": tokens, "output_dtype": out_dtype,
+        "group_m": int(params.get("mma_group_m", 4)),
         "source_ptr": _pointer(source),
         "source_row_stride": source["abi"]["scalar_storage_strides"][0],
         "weight_ptr": _pointer(codes),
@@ -241,10 +244,24 @@ def propose_q6_k_split(node, context, hint):
         return None
     scheme = impl.contract.get("kernel_scheme")
     extra = {"total_width": width, "split_ends": tuple(int(v) for v in hint["split_ends"])}
+    if prologue := hint.get("norm_prologue"):
+        if scheme != "q6_k_dp4a_m8":
+            return None
+        extra["norm_prologue"] = prologue
     bound = bind_phased_quant_rule(impl, rule, scheme, k, extra)
     if bound is None:
         return None
     chosen_impl, _, params = bound
+    split_ends = extra["split_ends"][:-1]
+    if scheme == "q6_k_dp4a_m8":
+        if any(end % params["tile_n"] for end in split_ends):
+            return None
+    else:
+        # Each tile writes to one destination. Keep the accumulator shape
+        # balanced when a short output split requires narrower tiles.
+        tile_n = gcd(params["mma_tile_n"], *split_ends)
+        if tile_n != params["mma_tile_n"]:
+            params = {**params, "mma_tile_n": tile_n, "mma_tile_m": min(params["mma_tile_m"], tile_n * 2)}
     return _proposal((context.configure_implementation(chosen_impl, semantic_parameters=params),))
 
 
@@ -263,6 +280,16 @@ def q6_k_split_call(raw):
         "inputs": [{"formal": "lhs", "buffers": [source]}, {"formal": "rhs", "buffers": [weight]}],
     }
     encoded = encode_q6_k_phased_call(raw_view, scheme, source, outs[0], total_width, k)
+    if norm := params.get("norm_prologue"):
+        gamma = raw["inputs"][2]["buffers"][0]
+        encoded.update(
+            norm_weight=_pointer(gamma), norm_epsilon=norm["epsilon"], norm_weight_bias=norm["weight_bias"],
+            norm_k_pad=1 << (k - 1).bit_length(),
+            native_phases=[
+                ("prep", (_static_shape(source["abi"], "local_capacity_shape")[0], 1, 1), 4, None),
+                encoded["native_phases"][1],
+            ],
+        )
     padded = [outs[i] if i < len(outs) else outs[0] for i in range(4)]
     s = [split_ends[i] if i < len(split_ends) else total_width for i in range(3)]
     return {
@@ -314,6 +341,7 @@ def encode_q8_phased_call(raw, scheme: str, source, result, width: int, k: int):
     return {
         "width": width, "k": k, "tile_m": bm, "tile_n": bn, "tile_k": bk,
         "num_stages": stages, "tokens": tokens, "output_dtype": out_dtype,
+        "group_m": int(params.get("mma_group_m", 4)),
         "source_ptr": _pointer(source),
         "source_row_stride": source["abi"]["scalar_storage_strides"][0],
         "weight_ptr": _pointer(codes),
@@ -365,7 +393,7 @@ def encode_nvfp4_w4a4_call(raw, params, result, width: int, weight_global_scale:
     return {
         "width": width, "k": k_logical, "tile_m": bm, "tile_n": bn, "tile_k": bk,
         "tiles_n": -(-width // bn), "mma_warps_m": wm, "mma_warps_n": wn,
-        "group_m": group_m, "even_m": even_m, "even_n": even_n,
+        "group_m": group_m, "even_m": even_m, "even_n": even_n, "single_m": rows <= bm,
         "swizzled_scales": bool(params.get("swizzled_scales", False)),
         "num_stages": num_stages, "unmasked": unmasked,
         "tokens": emit_active_extent(result["abi"], 0),
@@ -374,4 +402,64 @@ def encode_nvfp4_w4a4_call(raw, params, result, width: int, weight_global_scale:
         "output_ptr": _pointer(result), "output_row_stride": result["abi"]["scalar_storage_strides"][0],
         "output_dtype": _triton_dtype(str(result["abi"]["scalar_dtype"])),
         "weight_global_scale": weight_global_scale, "act_global_scale": act_global_scale,
+    }
+
+
+def encode_nvfp4_epilogue_call(raw, params, epilogue, weight_global_scale):
+    outputs = tuple(item["buffers"][0] for item in raw["outputs"])
+    bindings = encode_nvfp4_w4a4_call(raw, params, outputs[0], epilogue["width"], weight_global_scale)
+    bindings["split_ends"] = epilogue["split_ends"]
+    if epilogue["split_ends"]:
+        bindings["split_ptrs"] = tuple(_pointer(buffer) for buffer in outputs)
+        bindings["split_strides"] = tuple(buffer["abi"]["scalar_storage_strides"][0] for buffer in outputs)
+    operands = iter(raw["inputs"][2:])
+    for name in ("column_scale", "row_scale", "residual"):
+        if epilogue.get(name):
+            operand = next(operands)["buffers"][0]
+            bindings[f"{name}_ptr"] = _pointer(operand)
+            if name != "column_scale":
+                bindings[f"{name}_stride"] = operand["abi"]["scalar_storage_strides"][0]
+    return bindings
+
+
+@register_fused_region_provider("q6_k_residual")
+def propose_q6_k_residual(node, context, hint):
+    from flagmega.compiler.core.codegen.triton.families.selection.core import _proposal
+    from flagmega.compiler.core.codegen.triton.families.selection.dispatch import select_scheduled_implementation
+    from flagmega.contracts.schedule_solver import ScheduleProblem
+    from flagmega.ir import logical_type
+
+    source = logical_type(context.module.node_map[node.inputs[0]].type)
+    output = logical_type(node.type)
+    m, k = source.shape
+    problem = ScheduleProblem(
+        "matmul", m=m.maximum, n=output.shape[1].fixed_value, k=k.fixed_value, dtype=source.dtype,
+        weight_encoding="q6_k", fusion_role="q6_k_residual",
+    )
+    impl, rule = select_scheduled_implementation(
+        getattr(context.target, "hardware", None), context.implementations("q6_k_residual", node=node), problem,
+        allow_portable=False,
+    )
+    if impl is None or rule is None:
+        return None
+    scheme = impl.contract.get("kernel_scheme")
+    bound = bind_phased_quant_rule(impl, rule, scheme, k.fixed_value, {})
+    if bound is not None and scheme == "q6_k_int8_mma":
+        bound[2]["mma_group_m"] = int(rule.extra_param("group_m", 4))
+    if bound is None:
+        return None
+    return _proposal((context.configure_implementation(bound[0], semantic_parameters=bound[2]),))
+
+
+@register_builtin_family_encoder("q6_k_residual", category="matmul")
+def q6_k_residual_call(raw):
+    source, weight, residual = (item["buffers"][0] for item in raw["inputs"])
+    result = raw["outputs"][0]["buffers"][0]
+    k = _static_shape(source["abi"], "local_capacity_shape")[1]
+    width = _static_shape(result["abi"], "local_capacity_shape")[1]
+    as_matmul = {**raw, "inputs": [{"formal": "rhs", "buffers": [weight]}]}
+    return {
+        **encode_q6_k_phased_call(as_matmul, raw["parameters"]["kernel_scheme"], source, result, width, k),
+        "residual_ptr": _pointer(residual),
+        "residual_stride": residual["abi"]["scalar_storage_strides"][0],
     }

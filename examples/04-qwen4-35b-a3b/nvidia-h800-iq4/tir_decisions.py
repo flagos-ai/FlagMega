@@ -7,7 +7,7 @@ from flagmega.compiler.core.selection import SelectionPlan
 
 PLAN = SelectionPlan(
     # Verified fuse-regions output for the published H800 boundary.
-    input_semantic_hash='5e22bc59982d4ae717ae663598cfbdc3b54b0b55aca57876f7406a334aaaefd6',
+    input_semantic_hash='03f75cddedc7098874fbfc492376201a3b7c273dd48637422a544a87ccc5719b',
     records=(
         fm.SelectionRecord(
             point_id='tir.decode_linear_gguf_0_attention_output',

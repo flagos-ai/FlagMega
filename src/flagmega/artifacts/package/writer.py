@@ -394,6 +394,7 @@ def _pack_expert_assets(
                 raise ArtifactError("ModelOpt expert bank requires its safetensors checkpoint.")
             bank_descriptor, bank_sections = pack_modelopt_expert_bank(
                 destination, bank, checkpoint, module.metadata["model_prefix"],
+                source_artifact=os.environ.get("FLAGMEGA_REUSE_EXPERT_BANK_FROM"),
             )
         else:
             bank_descriptor, bank_sections = snapshot_expert_bank(

@@ -156,9 +156,13 @@ def _store_split_2d(
     out0, st0, out1, st1, out2, st2, out3, st3,
     col0, m, n, val, mask,
     NUM_SPLITS: tl.constexpr, S1: tl.constexpr, S2: tl.constexpr, S3: tl.constexpr,
+    residual_ptr=None, residual_stride=0,
 ):
     m64 = m[:, None].to(tl.int64)
     if NUM_SPLITS == 1:
+        if residual_ptr is not None:
+            residual = tl.load(residual_ptr + m64 * residual_stride + n[None, :], mask, 0)
+            val = val.to(tl.float32) + residual.to(tl.float32)
         tl.store(out0 + m64 * st0 + n[None, :], val, mask)
     elif NUM_SPLITS == 2:
         if col0 < S1:
@@ -192,6 +196,7 @@ def q6_k_int8_mma(
     PAIRED_SWIGLU: tl.constexpr = False, GATE_FIRST: tl.constexpr = True,
     NUM_SPLITS: tl.constexpr = 1, S1: tl.constexpr = 0, S2: tl.constexpr = 0, S3: tl.constexpr = 0,
     out1=None, st1=0, out2=None, st2=0, out3=None, st3=0,
+    residual_ptr=None, residual_stride=0,
 ):
     """Per-row INT8 Tensor Core GEMM (tokens >= 64) with spill-free BF16 fallback (< 64)."""
     tl.static_assert(BLOCK_K % 64 == 0 and K % BLOCK_K == 0)
@@ -239,7 +244,7 @@ def q6_k_int8_mma(
             _store_split_2d(
                 output, out_stride, out1, st1, out2, st2, out3, st3,
                 col0, m, n, result.to(OUT_DTYPE), (m[:, None] < tokens) & (n[None, :] < N),
-                NUM_SPLITS, S1, S2, S3,
+                NUM_SPLITS, S1, S2, S3, residual_ptr, residual_stride,
             )
         elif BLOCK_M == 128 and BLOCK_N == 128 and not PAIRED_SWIGLU:
             val_bf16 = dense_value.to(tl.pointer_type(tl.bfloat16))
@@ -257,7 +262,7 @@ def q6_k_int8_mma(
                     _store_split_2d(
                         output, out_stride, out1, st1, out2, st2, out3, st3,
                         col0, mh, n, acc_h.to(OUT_DTYPE), (mh[:, None] < tokens) & (n[None, :] < N),
-                        NUM_SPLITS, S1, S2, S3,
+                        NUM_SPLITS, S1, S2, S3, residual_ptr, residual_stride,
                     )
         else:
             val_bf16 = dense_value.to(tl.pointer_type(tl.bfloat16))
@@ -281,5 +286,5 @@ def q6_k_int8_mma(
             _store_split_2d(
                 output, out_stride, out1, st1, out2, st2, out3, st3,
                 col0, m, n, acc_f32.to(OUT_DTYPE), (m[:, None] < tokens) & (n[None, :] < N),
-                NUM_SPLITS, S1, S2, S3,
+                NUM_SPLITS, S1, S2, S3, residual_ptr, residual_stride,
             )

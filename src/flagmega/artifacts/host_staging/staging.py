@@ -27,10 +27,11 @@ from flagmega.errors import ArtifactError
 from flagmega.io.checkpoint_storage import CheckpointStorage
 from flagmega.io.file_integrity import clone_file, file_identity, hash_file
 from flagmega.ir.schemas.host_staging import HOST_STAGING_DIMENSIONS as _DIMENSIONS
+from flagmega.ir.schemas.host_staging import host_staging_state_count
 from flagmega.ir.schemas.host_staging import host_staging_table_indices as _table_indices
 
 
-def _generic_tables(metadata):
+def _generic_tables(metadata, state_count):
     """Read the descriptor-shaped IR metadata, with paths to checkpoint sources."""
     if not isinstance(metadata, Mapping):
         raise ArtifactError("Host staging metadata must be an object.")
@@ -48,10 +49,14 @@ def _generic_tables(metadata):
         values = _object_list(values, "metadata tables")
     for index, table in enumerate(values):
         tables.append({
-            **_table_indices(index), **table,
+            **_table_indices(index, state_count), **table,
             "shards": [dict(shard) for shard in _object_list(table.get("shards"), "table shards")],
         })
-    return {name: metadata.get(name) for name in _DIMENSIONS}, paths, tables, embedding
+    config = {name: metadata.get(name, 0 if not tables and name not in _DIMENSIONS[:2] else None)
+              for name in _DIMENSIONS}
+    if state_count != 3:
+        config["state_count"] = state_count
+    return config, paths, tables, embedding
 
 
 def _descriptor(config, sources, tables, embedding=None):
@@ -164,7 +169,7 @@ def pack_host_staging(module, checkpoint: CheckpointStorage, destination, *, req
     generic = module.metadata.get("host_staging_tables")
     if generic is None:
         return None, []
-    config, paths, tables, embedding = _generic_tables(generic)
+    config, paths, tables, embedding = _generic_tables(generic, host_staging_state_count(module.metadata))
     destination = Path(destination)
     directory = destination / "assets" / "host_tables"
     directory.mkdir(parents=True, exist_ok=True)

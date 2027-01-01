@@ -11,6 +11,33 @@ import torch
 from flagmega.serving.speculative.dflash2_speculative import DFlash2SpeculativeSession
 from flagmega.runtime.host_staged.tests.test_dflash2_speculative_integration import FakeDrafter
 from flagmega.runtime.host_staged.tests.test_dflash2_speculative_integration import FakeTarget
+from flagmega.runtime.host_staged.verify import HostBucketVerify
+
+
+@pytest.mark.parametrize(("attention", "rotary"), [(False, False), (True, False), (False, True), (True, True)])
+def test_tree_verify_support_requires_enabled_call_sites(tmp_path, attention, rotary):
+    source = [
+        "def _verify_conv(_tree_meta_ptr): ...",
+        "def _fp8_tree_mask(): ...",
+        "def gqa_decode_fp8(): ...",
+        "def _flagmega_rotary_tree_depth(): ...",
+    ]
+    if attention:
+        source.append("gqa_decode_fp8(TREE_VERIFY_ENABLED=True)")
+    if rotary:
+        source.append("rotary_tree = _flagmega_rotary_tree_depth()")
+    (tmp_path / "verify.py").write_text("\n".join(source))
+    bucket = SimpleNamespace(
+        artifact=tmp_path,
+        codegen={"program_sources": [{"source": "verify.py"}]},
+        ir_module=SimpleNamespace(metadata={}),
+    )
+    runtime = HostBucketVerify()
+    runtime._lazy_gdn_commit = True
+    runtime._unified_small_t = True
+    runtime._verify_bucket_id = "small_t"
+    runtime.bucket_runtime = lambda _: bucket
+    assert runtime.supports_tree_verify is (attention and rotary)
 
 
 def test_draft_policy_survives_generate_and_observes_live_residency(monkeypatch):
@@ -34,7 +61,7 @@ def test_draft_policy_survives_generate_and_observes_live_residency(monkeypatch)
     session.prefill([3] * 4096, state)
     assert session.policy is policy
     assert policy.scale is None
-    assert policy.base[-1] > base[-1]
+    assert policy.base[-1] < base[-1]
     assert session.generate([3], state, gen_len=3)["token_ids"] == [11, 12, 42]
     assert session.policy is policy and policy.scale is not None
 
@@ -116,6 +143,27 @@ def test_speculative_warmup_requests_prefill_logits():
     session.generate([3, 4], SimpleNamespace(length=0), gen_len=1, check_logits=checked.append)
     assert target.require_logits is True
     assert len(checked) == 1 and torch.equal(checked[0][0], torch.arange(32))
+
+
+def test_strict_decode_interval_includes_host_prefix_selection(monkeypatch):
+    from flagmega.serving.speculative import dflash2_speculative
+
+    calls = []
+    target = FakeTarget(7, calls)
+    session = DFlash2SpeculativeSession(target, FakeDrafter(calls, target.ev_taps_ready))
+    clock = 0
+    original = dflash2_speculative.longest_greedy_prefix
+
+    def count_prefix(draft, verified):
+        nonlocal clock
+        clock += 2_000_000
+        return original(draft, verified)
+
+    monkeypatch.setattr(dflash2_speculative, "longest_greedy_prefix", count_prefix)
+    monkeypatch.setattr(dflash2_speculative, "perf_counter_ns", lambda: clock)
+    result = session.generate([3, 4], SimpleNamespace(length=0), gen_len=4)
+    assert result["decode_ms"] == 2.0
+
 
 def test_adaptive_warmup_samples_every_width(monkeypatch):
     from itertools import count

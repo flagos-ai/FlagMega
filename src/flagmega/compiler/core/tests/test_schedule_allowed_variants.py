@@ -60,7 +60,7 @@ def test_allowed_variants_selects_variant_and_tile_from_sm120_toml():
         allowed_variants=("sm120_nvfp4_mma_w4a4", "sm120_nvfp4_mma"),
     )
     assert r_w4a4 is not None and r_w4a4.variant == "sm120_nvfp4_mma_w4a4"
-    assert (r_w4a4.candidate.tile_m, r_w4a4.candidate.tile_n, r_w4a4.candidate.num_stages) == (128, 128, 3)
+    assert (r_w4a4.candidate.tile_m, r_w4a4.candidate.tile_n, r_w4a4.candidate.num_stages) == (64, 128, 1)
 
     r_iq4_short = lookup_schedule_rule(
         hw, ScheduleProblem("matmul", m=1, n=5120, k=5120, dtype=DType.BFLOAT16, weight_encoding="iq4_xs"),

@@ -77,7 +77,8 @@ class HostPrefillRows:
             context, indices = list(state.context), []
             for value in tokens:
                 indices.extend(table.device_rows(value, context))
-                context = [*context[1:], value]
+                if context:
+                    context = [*context[1:], value]
             buffers = table.__dict__.setdefault("_index_buffers", {})
             count = len(indices)
             if count not in buffers:
@@ -119,9 +120,9 @@ class HostPrefillRows:
                 bindings.update(_bind_ref_buffers(runtime.ir_module.node_map[node].type, buffers, values))
         for row, (_, descriptor) in zip(rows, self._staged_rows, strict=True):
             bindings[params[descriptor["rows_parameter_index"]][1][0]] = row
-        next_history = (state.verify_trace.ple_output,) if is_transactional_verify(
-            runtime.ir_module.metadata,
-        ) else state.next_history
+        next_history = state.next_history
+        if self._tables and is_transactional_verify(runtime.ir_module.metadata):
+            next_history = (state.verify_trace.ple_output,)
         for index, (_, descriptor) in enumerate(self._tables):
             bindings[params[descriptor["history_parameter_index"]][1][0]] = state.history[index]
             output_index = descriptor["next_history_output_index"] - (2 - head_outputs)
@@ -388,7 +389,8 @@ class HostPrefillRows:
                 for i, (table, _) in enumerate(self._staged_rows):
                     size = len(pinned_bytes[i]) // len(token)
                     table.gather_into(value, context, pinned_bytes[i][t * size:(t + 1) * size])
-                context = [*context[1:], value]
+                if context:
+                    context = [*context[1:], value]
         else:
             for i, (table, _) in enumerate(self._staged_rows):
                 table.gather_into(token, state.context, pinned_bytes[i])

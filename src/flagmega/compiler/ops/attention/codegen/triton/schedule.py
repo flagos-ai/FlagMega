@@ -33,6 +33,19 @@ def bind_flash_attention_schedule(impl, rule: ScheduleTuningRule, tokens_dim, he
     return impl, work, params
 
 
+def bind_prefix_split_schedule(impl, query, key, *, static_seq: bool, causal: bool):
+    """Bind the fixed two-phase BF16 ring schedule when all rows fit one MMA tile."""
+    splits = int(impl.contract.get("prefix_splits", 0))
+    if not splits or not static_seq or causal or query.shape[2].fixed_value != 256:
+        return None
+    q_tokens, q_heads = (dim.fixed_value for dim in query.shape[:2])
+    kv_tokens, kv_heads = (dim.fixed_value for dim in key.shape[:2])
+    if not (0 < q_tokens <= 16 and 0 < kv_tokens <= 64 and kv_heads > 0
+            and q_heads % kv_heads == 0 and q_tokens * (q_heads // kv_heads) <= 64):
+        return None
+    return {"sdpa_dispatch": "prefix_split", "prefix_splits": splits, "compute_num_warps": 4}
+
+
 def resolve_sdpa_dispatch(
     impl, params: dict[str, object], *, dtype, head_dim: int,
     static_seq: bool, has_prefix: bool, has_prefix_bounds: bool, causal: bool, precision: str,
@@ -60,4 +73,4 @@ def resolve_sdpa_dispatch(
     return "generic"
 
 
-__all__ = ["bind_flash_attention_schedule", "resolve_sdpa_dispatch"]
+__all__ = ["bind_flash_attention_schedule", "bind_prefix_split_schedule", "resolve_sdpa_dispatch"]

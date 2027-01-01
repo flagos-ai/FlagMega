@@ -6,7 +6,9 @@ import os
 from bisect import bisect_right
 from math import isfinite
 
+BRANCH_STEPS = ((0, 1), (0, 2), (1, 1), (2, 1))
 CONFIDENCE_EDGES = (0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 0.995)
+_LONG_CONTEXT_START = 8192
 
 
 def adaptive_window_enabled(target):
@@ -21,16 +23,23 @@ class DraftPolicy:
     _BASE_ALPHA = 0.15
     _PRIOR_WEIGHT = 1.5
     _STALE_ROUNDS = 64
-    _SPIKE_RATIO = 1.35
-    _ZERO_MISS_SLOPE = 0.05
+    _SPIKE_RATIO = 1.25
+    _ZERO_MISS_SLOPE = 0.075
+    _LONG_CONTEXT_SLOPE = 0.085
+    _SIBLING_THRESHOLD = 0.12
+    _TREE_COST_FACTOR = 1.015
 
     def __init__(self, *, max_width):
         if type(max_width) is not int or max_width < 1:
             raise ValueError("Expected a positive verify width.")
+        env_width = int(os.environ.get("FLAGMEGA_DFLASH2_MAX_VERIFY_WIDTH", "10"))
+        if env_width < 1:
+            raise ValueError("FLAGMEGA_DFLASH2_MAX_VERIFY_WIDTH must be positive.")
+        self._width_cap = min(env_width, max_width)
+        self._context_length = 0
         self._max_width = max_width
         self._cpu_cold_enabled = False
         self._off_card_fraction = 0.0
-        self._context = None
         self.scale = None
         self._relative = [1.0] * max_width
         self._samples = [0] * max_width
@@ -40,30 +49,34 @@ class DraftPolicy:
         self._rounds = 0
 
     def on_new_request(self):
-        """Reset acceptance calibration while retaining the measured width costs."""
+        """Reset request-local acceptance while retaining recent width costs."""
         self._trials[:] = [0.0] * len(self._trials)
         self._successes[:] = self._trials
+
+    def _reset_costs(self):
+        self.scale = None
+        self._relative[:] = [1.0] * self._max_width
+        self._samples[:] = [0] * self._max_width
+        self._last_seen[:] = [self._rounds - self._STALE_ROUNDS] * self._max_width
 
     def on_context_change(self, length, off_card_fraction, *, cpu_cold_enabled=False):
         if length < 0 or not 0 <= off_card_fraction <= 1:
             raise ValueError("Expected a nonnegative context and an off-card fraction in [0, 1].")
-        if (self._context is None or cpu_cold_enabled != self._cpu_cold_enabled
-                or (abs(length - self._context) >= 128
-                    and max(length, self._context) >= 2 * min(length, self._context))
+        regime_changed = (length >= _LONG_CONTEXT_START) != (self._context_length >= _LONG_CONTEXT_START)
+        if (regime_changed or cpu_cold_enabled != self._cpu_cold_enabled
                 or abs(off_card_fraction - self._off_card_fraction) >= 0.125):
-            self.scale = None
-            self._context = length
-            self._relative[:] = [1.0] * self._max_width
-            self._samples[:] = [0] * self._max_width
-            self._last_seen[:] = [self._rounds - self._STALE_ROUNDS] * self._max_width
+            self._reset_costs()
+        self._context_length = length
         self._cpu_cold_enabled = cpu_cold_enabled
         self._off_card_fraction = off_card_fraction
 
     def _slope(self):
+        if self._context_length >= _LONG_CONTEXT_START:
+            return self._LONG_CONTEXT_SLOPE
         if self._cpu_cold_enabled:
             return self._ZERO_MISS_SLOPE
         weight = min(1.0, self._off_card_fraction * 2.5)
-        return self._ZERO_MISS_SLOPE + weight * (0.105 - self._ZERO_MISS_SLOPE)
+        return self._ZERO_MISS_SLOPE + weight * (0.055 - self._ZERO_MISS_SLOPE)
 
     def _shape(self, index):
         return 1.0 + self._slope() * index
@@ -78,7 +91,7 @@ class DraftPolicy:
             return
         if index == 0 or self.scale is None:
             self.scale = elapsed_ms / shape
-        self._relative[index] = min(2.0, max(0.5, elapsed_ms / (self.scale * shape)))
+        self._relative[index] = min(1.35, max(0.75, elapsed_ms / (self.scale * shape)))
         self._samples[index] = 1
         self._last_seen[index] = self._rounds
 
@@ -124,7 +137,13 @@ class DraftPolicy:
         bucket = bisect_right(CONFIDENCE_EDGES, confidence)
         return (10.0 * confidence + self._successes[bucket]) / (10.0 + self._trials[bucket])
 
+    def limit_width(self, limit, *, context_len=None):
+        length = self._context_length if context_len is None else context_len
+        cap = min(self._width_cap, 8) if length >= _LONG_CONTEXT_START else self._width_cap
+        return min(limit, cap)
+
     def choose(self, confidences, limit):
+        limit = self.limit_width(limit)
         joint = expected = 1.0
         base = self.base
         best_width, best_rate = 1, 1.0 / base[0]
@@ -137,12 +156,90 @@ class DraftPolicy:
             if rate > best_rate:
                 best_width, best_rate = width, rate
         if (best_width < limit and not self._fresh(best_width)
-                and prefix_probabilities[best_width - 1] >= 0.50):
+                and prefix_probabilities[best_width - 1] >= 0.35):
             return best_width + 1
         return best_width
 
-    def observe(self, confidences, accepted, elapsed_ms):
-        cost_index = len(confidences)
+    def choose_tree(self, draft, confidences, top_ids, top_probs, branches, limit):
+        """Return tokens, parents and depths in verify order for the best prefix of the tree."""
+        chain_probabilities = [self.probability(conf) for conf in confidences]
+        limit = min(self.limit_width(limit), len(draft) + 1)
+        width = self.choose(confidences, limit)
+        best = (draft[:width - 1], list(range(width - 1)), list(range(1, width)))
+        costs = self.cost_ms
+        expected = joint = 1.0
+        for chance in chain_probabilities[:width - 1]:
+            joint *= chance
+            expected += joint
+        best_rate = expected / costs[width - 1]
+
+        # The anchor has implicit candidate index zero. Candidates are listed
+        # parent first so their marginal acceptance probabilities compose.
+        chain_count = min(limit - 1, len(draft))
+        candidates = [(index, draft[index], chain_probabilities[index]) for index in range(chain_count)]
+        children = dict(zip(BRANCH_STEPS, branches, strict=False))
+        expanded = {}
+        for step, siblings in enumerate((3, 2, 2, 2, 1)[:min(chain_count, len(top_ids))]):
+            alternate_mass = sum(top_probs[step][1:])
+            if alternate_mass <= 0:
+                continue
+            factor = min(1.0, (1.0 - chain_probabilities[step]) / alternate_mass)
+            for rank in range(1, siblings + 1):
+                token = top_ids[step][rank]
+                chance = factor * top_probs[step][rank]
+                if token < 0 or token == draft[step] or chance < self._SIBLING_THRESHOLD:
+                    continue
+                sibling = len(candidates) + 1
+                candidates.append((step, token, chance))
+                child, child_chance = children.get((step, rank), (-1, 0.0))
+                if child >= 0:
+                    candidates.append((sibling, child, self.probability(child_chance)))
+                    expanded[sibling] = len(candidates)
+
+        marginal = [1.0]
+        for parent, _, chance in candidates:
+            marginal.append(marginal[parent] * chance)
+        available = set(range(1, len(marginal)))
+        selected = {0}
+        best_nodes = None
+        expected = 1.0
+        has_branch = has_non_root = False
+        pair_scores = {i: max(marginal[i], 0.5 * (marginal[i] + marginal[child]))
+                       for i, child in expanded.items()}
+        while available and len(selected) < limit:
+            eligible = (i for i in available if candidates[i - 1][0] in selected)
+            scores = pair_scores if len(selected) + 2 <= limit else {}
+            index = max(eligible, key=lambda i: (scores.get(i, marginal[i]), -i), default=None)
+            if index is None or marginal[index] <= 0:
+                break
+            parent, _, _ = candidates[index - 1]
+            has_branch |= index > chain_count
+            has_non_root |= parent != 0
+            available.remove(index)
+            selected.add(index)
+            expected += marginal[index]
+            rate = expected / (costs[len(selected) - 1] * (self._TREE_COST_FACTOR if has_branch else 1.0))
+            # All-zero parents are reserved for the contiguous verify ABI.
+            if has_branch and has_non_root and rate > best_rate:
+                best_rate = rate
+                best_nodes = selected.copy()
+        if best_nodes is None:
+            return best
+        # Pack the primary chain contiguously. Its accepted prefix can publish
+        # without copying KV rows even when the verify window contains siblings.
+        slots = {0: 0}
+        tokens, parents, depths = [], [], [0]
+        for index in sorted(best_nodes - {0}):
+            parent, token, _ = candidates[index - 1]
+            slots[index] = len(slots)
+            parent_slot = slots[parent]
+            tokens.append(token)
+            parents.append(parent_slot)
+            depths.append(depths[parent_slot] + 1)
+        return tokens, parents, depths[1:]
+
+    def observe(self, confidences, accepted, elapsed_ms, width=None):
+        cost_index = len(confidences) if width is None else width - 1
         if isfinite(elapsed_ms) and elapsed_ms > 0:
             base = self.base[cost_index]
             scale_sample = elapsed_ms / base

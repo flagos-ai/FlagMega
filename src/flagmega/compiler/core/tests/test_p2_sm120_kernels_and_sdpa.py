@@ -107,13 +107,16 @@ def _nvfp4_matmul_module(m: int, n: int = 256, k: int = 256):
 
 
 def test_nvfp4_dispatches_sm120_mma_and_gemv_and_sm90_local(tmp_path):
-    decode_mod = _nvfp4_matmul_module(1)
+    decode_mod = _nvfp4_matmul_module(1, n=128)
     assert "# flagmega-kernel: quantized_matmul/sm120_nvfp4_gemv" in _compile_source(
         decode_mod, "nvidia-sm120", tmp_path / "sm120_gemv"
     )
     assert "# flagmega-kernel: quantized_matmul/portable" in _compile_source(
         decode_mod, "nvidia-sm90", tmp_path / "sm90_gemv"
     )
+    scaled_mma = _compile_source(_nvfp4_matmul_module(1), "nvidia-sm120", tmp_path / "sm120_scaled_mma")
+    assert "_nvfp4_dot_scaled_matmul(" in scaled_mma
+    assert "SINGLE_M=True" in scaled_mma
 
     prefill_mod = _nvfp4_matmul_module(64)
     assert "# flagmega-kernel: quantized_matmul/sm120_nvfp4_mma" in _compile_source(

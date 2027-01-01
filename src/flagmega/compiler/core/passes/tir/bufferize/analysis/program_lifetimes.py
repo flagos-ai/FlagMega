@@ -4,7 +4,10 @@
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.schemas.program_order import module_stream_schedule, program_ancestors
-from flagmega.ir.schemas.states.speculative_verify import compact_shared_expert_regions
+from flagmega.ir.schemas.states.speculative_verify import (
+    compact_nvfp4_shared_expert_regions,
+    compact_shared_expert_regions,
+)
 
 
 def _stream_schedule_use_ends(module, nodes) -> dict[str, int]:
@@ -143,6 +146,13 @@ def program_use_ends(module, function, nodes):
                 # both branches reach the residual consumer.
                 for call in (router, routing, *shared, routed):
                     ends[call] = max(ends.get(call, -1), indexes[routed])
+        nvfp4_regions = compact_nvfp4_shared_expert_regions(module, nodes)
+        if nvfp4_regions:
+            indexes = {node.id: index for index, node in enumerate(nodes)}
+            for region in nvfp4_regions:
+                join = indexes[region[-1]]
+                for call in region[2:-1]:
+                    ends[call] = max(ends.get(call, -1), join)
         return ends
     indexes = {node.id: index for index, node in enumerate(nodes)}
     by_call, ends, flat = {}, {}, []

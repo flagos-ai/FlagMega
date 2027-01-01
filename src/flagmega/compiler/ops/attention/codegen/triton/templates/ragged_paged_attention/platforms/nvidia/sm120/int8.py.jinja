@@ -1,0 +1,65 @@
+# flagmega-kernel: ragged_paged_attention/sm120_flash_int8_g64 platform=nvidia arch=sm120
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% if render_calls | default([]) | selectattr("variant", "in", ("sm120_gqa_decode_packed", "sm120_gqa_decode_fp8")) | list %}
+from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.gqa_decode_int8 import (
+    gqa_decode_packed_reduce as _gqa_decode_packed_reduce,
+    gqa_decode_packed_split_k as _gqa_decode_packed_split_k,
+)
+{% endif %}
+{% if render_calls | default([]) | selectattr("variant", "equalto", "sm120_gqa_decode_fp8") | list %}
+from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.gqa_decode_fp8 import (
+    gqa_decode_fp8_reduce as _gqa_decode_fp8_reduce,
+    gqa_decode_fp8_split_k as _gqa_decode_fp8_split_k,
+)
+{% endif %}
+{% for call in render_calls | default([]) if call.variant in ("sm120_gqa_decode_packed", "sm120_gqa_decode_fp8") %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{% if call.native_phase == "split_k" %}
+    {{ "_gqa_decode_fp8_split_k" if call.variant == "sm120_gqa_decode_fp8" else "_gqa_decode_packed_split_k" }}(
+        {{ call.query }}, {{ call.cache }}, {{ call.pages }}, {{ call.slots }}, {{ call.offsets }}, {{ call.lengths }},
+        {{ call.gqa_partial_m }}, {{ call.gqa_partial_l }}, {{ call.gqa_partial_acc }}, {{ call.tokens }}, {{ call.layer }},
+        {{ call.q_stride_t }}, {{ call.q_stride_h }}, {{ call.q_stride_d }},
+        {{ call.heads }}, {{ call.gqa_group }}, {{ call.block }}, {{ call.storage_rows }}, {{ call.layers }},
+        {{ call.tile_m }}, {{ call.tile_kv }}, {{ call.num_stages }}, {{ call.num_splits }},
+        {{ call.scale }} * 1.4426950408889634, {{ "True" if call.is_ragged_state else "False" }},
+    )
+{% else %}
+    {{ "_gqa_decode_fp8_reduce" if call.gate else "_gqa_decode_packed_reduce" }}(
+        {{ call.gqa_partial_m }}, {{ call.gqa_partial_l }}, {{ call.gqa_partial_acc }}, {{ call.output }},
+        {{ call.tokens }}, {{ call.out_stride_t }}, {{ call.out_stride_h }}, {{ call.out_stride_d }},
+        {{ call.query_heads }}, {{ call.num_splits }},
+{% if call.gate %}
+        {{ call.gate }}, {{ call.gate_stride_t }}, {{ call.gate_stride_h }}, {{ call.gate_stride_d }},
+{% endif %}
+    )
+{% endif %}
+
+{% endfor %}
+{% if render_calls | default([]) | selectattr("variant", "equalto", "sm120_flash_int8_g64") | list %}
+from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.flash_paged_int8 import (
+    flash_paged_int8_g64_sm120 as _flash_paged_int8_g64,
+)
+{% endif %}
+{% if render_calls | default([]) | selectattr("variant", "equalto", "sm120_flash_paged_fp8") | list %}
+from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.flash_paged_fp8 import (
+    flash_paged_fp8_sm120 as _flash_paged_fp8,
+)
+{% endif %}
+{% for call in render_calls | default([]) if call.variant in ("sm120_flash_int8_g64", "sm120_flash_paged_fp8") %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    {{ "_flash_paged_fp8" if call.variant == "sm120_flash_paged_fp8" else "_flash_paged_int8_g64" }}(
+        {{ call.query }}, {{ call.cache }}, {{ call.pages }}, {{ call.slots }}, {{ call.offsets }}, {{ call.lengths }},
+        {{ call.output }}, {{ call.tokens }}, {{ call.layer }},
+        {{ call.q_stride_t }}, {{ call.q_stride_h }}, {{ call.q_stride_d }},
+        {{ call.out_stride_t }}, {{ call.out_stride_h }}, {{ call.out_stride_d }},
+        {{ call.heads }}, {{ call.gqa_group }}, {{ call.block }}, {{ call.storage_rows }}, {{ call.layers }},
+        {{ call.tile_m }}, {{ call.tile_n }}, {{ call.num_stages }}, {{ call.scale }} * 1.4426950408889634,
+        {{ "True" if call.is_ragged_state else "False" }},
+{% if call.gate %}
+        {{ call.gate }}, {{ call.gate_stride_t }}, {{ call.gate_stride_h }}, {{ call.gate_stride_d }},
+{% endif %}
+    )
+
+{% endfor %}

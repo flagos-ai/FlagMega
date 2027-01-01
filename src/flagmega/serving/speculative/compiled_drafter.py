@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -15,94 +15,16 @@ import torch
 from flagmega.artifacts.speculative import is_compiled_dflash2_artifact as is_compiled_dflash2_artifact
 from flagmega.errors import RuntimeContractError
 from flagmega.runtime.hal import device_hal_for_device, device_namespace
+from flagmega.runtime.host_staged.dspark_head import PackedDSparkHead
+from flagmega.serving.speculative.drafter_artifacts import (
+    DrafterStepGraph,
+    commit_readonly_options,
+    load_commit_step,
+    load_selector_codebooks,
+)
+from flagmega.serving.speculative.drafter_config import CompiledDrafterConfig, config_from_module
+from flagmega.serving.speculative.dspark_head import DSparkHead, load_dspark_head
 from flagmega.serving.speculative.vocab_map import VocabShortlist, candidate_selector_walk_torch
-
-
-@dataclass(frozen=True)
-class CompiledDrafterConfig:
-    """Self-describing drafter geometry parsed from compiled artifact metadata."""
-
-    hidden_size: int
-    vocab_size: int
-    num_hidden_layers: int
-    num_key_value_heads: int
-    head_dim: int
-    sliding_window: int
-    block_size: int
-    target_layer_ids: tuple[int, ...]
-    mask_token_id: int = 0
-    selector_rank: int = 0
-    selector_top_k: int = 16
-
-    @property
-    def tap_width(self) -> int:
-        return self.hidden_size * len(self.target_layer_ids)
-
-    @classmethod
-    def from_source(cls, source: CompiledDrafterConfig | Mapping[str, Any] | Any) -> CompiledDrafterConfig:
-        if isinstance(source, cls):
-            return source
-        if isinstance(source, Mapping):
-            layers = source.get("target_layer_ids")
-            if not layers:
-                raise RuntimeContractError("Compiled DFlash2 metadata is missing 'target_layer_ids'.")
-            return cls(
-                hidden_size=int(source["hidden_size"]), vocab_size=int(source["vocab_size"]),
-                num_hidden_layers=int(source["num_hidden_layers"]),
-                num_key_value_heads=int(source["num_key_value_heads"]), head_dim=int(source["head_dim"]),
-                sliding_window=int(source["sliding_window"]), block_size=int(source["block_size"]),
-                target_layer_ids=tuple(int(layer) for layer in layers),
-                mask_token_id=int(source.get("mask_token_id", 0)),
-                selector_rank=int(source.get("selector_rank", 0)),
-                selector_top_k=int(source.get("selector_top_k", 16) or 16),
-            )
-        if hasattr(source, "to_metadata"):
-            return cls.from_source(source.to_metadata())
-        raise RuntimeContractError(f"Unsupported DFlash2 drafter config source: {type(source).__name__}.")
-
-
-def _config_from_module(module: Any) -> CompiledDrafterConfig:
-    meta = getattr(module, "metadata", {}) or {}
-    raw = meta.get("dflash2_config")
-    if not isinstance(raw, Mapping):
-        raise RuntimeContractError("Compiled DFlash2 artifact is missing 'dflash2_config' metadata.")
-    return CompiledDrafterConfig.from_source(raw)
-
-
-def _load_commit_step(root: Path, config: CompiledDrafterConfig, dev: torch.device, commit_stream: Any, load_artifact):
-    if not (root / "commit_step" / "artifact.json").is_file():
-        return None
-    cs_rt = load_artifact(root / "commit_step", device=dev)
-    if commit_stream is not None:
-        cs_rt._fixed_graph_stream = commit_stream
-    cs_outs = tuple(
-        torch.empty((config.block_size, config.num_key_value_heads, config.head_dim), dtype=torch.bfloat16, device=dev)
-        for _ in range(2 * config.num_hidden_layers)
-    )
-    hal = device_hal_for_device(torch, dev)
-    cs_handle = hal.stream_handle(commit_stream) if commit_stream is not None else None
-
-    def commit_step_fn(taps: torch.Tensor, positions: torch.Tensor) -> tuple[torch.Tensor, ...]:
-        args = (taps, positions, *cs_outs)
-        if not cs_rt.prepared:
-            cs_rt.prepare(*args)
-        cs_rt.run_into(*args, stream=cs_handle)
-        return cs_outs
-
-    return commit_step_fn
-
-
-def _load_selector_codebooks(root: Path) -> tuple[torch.Tensor | None, torch.Tensor | None]:
-    codebook_file = root / "selector_codebooks.safetensors"
-    if not codebook_file.is_file():
-        return None, None
-    from safetensors import safe_open
-
-    with safe_open(str(codebook_file), framework="pt", device="cpu") as storage:
-        keys = set(storage.keys())
-        if "predecessor_codebook" in keys and "successor_codebook" in keys:
-            return storage.get_tensor("predecessor_codebook"), storage.get_tensor("successor_codebook")
-    return None, None
 
 
 class CompiledDFlash2DrafterRuntime:
@@ -112,12 +34,12 @@ class CompiledDFlash2DrafterRuntime:
         self, config: CompiledDrafterConfig | Mapping[str, Any] | Any, *,
         commit_fn: Callable[[torch.Tensor, torch.Tensor], tuple[torch.Tensor, ...]],
         draft_fn: Callable[..., tuple[torch.Tensor, ...] | torch.Tensor],
-        embed_fn: Callable[[torch.Tensor], torch.Tensor], head_weights: torch.Tensor,
+        embed_fn: Callable[[torch.Tensor], torch.Tensor], head_weights: torch.Tensor | None,
         device: str | torch.device = "cpu", vocab_map: VocabShortlist | None = None,
         selector_pred: torch.Tensor | None = None, selector_succ: torch.Tensor | None = None,
         ring_abi: bool = False,
         commit_step_fn: Callable[[torch.Tensor, torch.Tensor], tuple[torch.Tensor, ...]] | None = None,
-        commit_stream: Any = None,
+        commit_stream: Any = None, dspark_head: DSparkHead | PackedDSparkHead | None = None,
     ) -> None:
         self.config = CompiledDrafterConfig.from_source(config)
         self.device = torch.device(device)
@@ -125,25 +47,28 @@ class CompiledDFlash2DrafterRuntime:
         self._commit_fn, self._draft_fn, self._embed_fn = commit_fn, draft_fn, embed_fn
         self._commit_step_fn = commit_step_fn
         self._ring_abi = ring_abi
+        self._dspark_head = dspark_head
+        self.sample_from_anchor = self.config.sample_from_anchor
+        self._head_dtype = torch.float32 if dspark_head is not None else torch.bfloat16
         self.vocab = vocab_map
-        self._head_cpu = head_weights.contiguous()
-        if tuple(self._head_cpu.shape) != (self.config.vocab_size, self.config.hidden_size):
-            raise RuntimeContractError(
-                f"Target head must have shape ({self.config.vocab_size}, {self.config.hidden_size}), "
-                f"got {tuple(self._head_cpu.shape)}."
-            )
+        self._head_cpu = None
         self._head_dev: torch.Tensor | None = None
         self._shortlist_head: torch.Tensor | None = None
         self._shortlist_ids: torch.Tensor | None = None
-        if self.vocab is None:
-            self._head_dev = self._head_cpu.to(device=self.device, dtype=torch.bfloat16).contiguous()
-        else:
-            self._init_shortlist_buffers()
-        if self.device.type != "cpu":
+        if not isinstance(dspark_head, PackedDSparkHead):
+            expected = (self.config.vocab_size, self.config.hidden_size)
+            if head_weights is None or tuple(head_weights.shape) != expected:
+                raise RuntimeContractError(f"Target head must have shape {expected}.")
+            self._head_cpu = head_weights.contiguous()
+            if self.vocab is None:
+                self._head_dev = self._head_cpu.to(device=self.device, dtype=self._head_dtype).contiguous()
+            else:
+                self._init_shortlist_buffers()
+        if self.device.type != "cpu" and self._head_cpu is not None:
             head_ref = self._shortlist_head if self._shortlist_head is not None else self._head_dev
             assert head_ref is not None
             torch.matmul(
-                torch.zeros((1, self.config.hidden_size), dtype=torch.bfloat16, device=self.device),
+                torch.zeros((1, self.config.hidden_size), dtype=self._head_dtype, device=self.device),
                 head_ref[:16].t(),
             )
         self._selector_pred = (
@@ -178,17 +103,19 @@ class CompiledDFlash2DrafterRuntime:
             if commit_step_fn is not None else None
         )
         self._end: int | None = None
+        self._embed_on_host = False
+        self._step_graph = None
         self.min_pos = 0
         self.defer_anchor_admission = False
 
     def _init_shortlist_buffers(self) -> None:
         assert self.vocab is not None
         rows = self.vocab.head_rows
-        self._shortlist_head = torch.zeros((rows, self.config.hidden_size), dtype=torch.bfloat16, device=self.device)
+        self._shortlist_head = torch.zeros((rows, self.config.hidden_size), dtype=self._head_dtype, device=self.device)
         self._shortlist_ids = torch.full((rows,), -1, dtype=torch.int32, device=self.device)
         base_idx = torch.tensor(self.vocab.base_ids, dtype=torch.int64, device=self._head_cpu.device)
         self._shortlist_head[:self.vocab.base_rows].copy_(
-            self._head_cpu.index_select(0, base_idx).to(dtype=torch.bfloat16),
+            self._head_cpu.index_select(0, base_idx).to(dtype=self._head_dtype),
         )
         self._shortlist_ids[:self.vocab.base_rows].copy_(
             torch.tensor(self.vocab.base_ids, dtype=torch.int32, device=self.device),
@@ -201,7 +128,7 @@ class CompiledDFlash2DrafterRuntime:
             if token < 0:
                 self._shortlist_ids[slot] = -1
             else:
-                self._shortlist_head[slot].copy_(self._head_cpu[token].to(device=self.device, dtype=torch.bfloat16))
+                self._shortlist_head[slot].copy_(self._head_cpu[token].to(device=self.device, dtype=self._head_dtype))
                 self._shortlist_ids[slot] = token
 
     @property
@@ -223,7 +150,9 @@ class CompiledDFlash2DrafterRuntime:
     def load(
         cls, artifact_dir: str | Path,
         target_embed_fn_or_table: Callable[[torch.Tensor], torch.Tensor] | torch.Tensor | None,
-        target_head_weights: torch.Tensor, *, draft_vocab_path: str | Path | None = None,
+        target_head_weights: torch.Tensor | Callable[[], torch.Tensor] | None, *,
+        verify_head_weights: Callable[[], tuple[torch.Tensor, torch.Tensor]] | None = None,
+        draft_vocab_path: str | Path | None = None,
         device: str | torch.device = "cpu", host_embedding: Callable[[torch.Tensor], torch.Tensor] | None = None,
     ) -> CompiledDFlash2DrafterRuntime:
         """Load compiled ``commit/`` and ``draft/`` FlagMega artifacts from ``artifact_dir``."""
@@ -235,16 +164,20 @@ class CompiledDFlash2DrafterRuntime:
                 f"Expected compiled DFlash2 artifact directories 'commit/' and 'draft/' under {root}."
             )
         dev = torch.device(device)
-        commit_rt = load_artifact(root / "commit", device=dev)
+        readonly_options = commit_readonly_options(root, dev)
+        commit_rt = load_artifact(root / "commit", device=dev, **readonly_options)
         draft_rt = load_artifact(root / "draft", device=dev)
-        config = _config_from_module(draft_rt.ir_module)
-        commit_config = _config_from_module(commit_rt.ir_module)
+        config = config_from_module(draft_rt.ir_module)
+        commit_config = config_from_module(commit_rt.ir_module)
         if commit_config != config:
             raise RuntimeContractError("Compiled DFlash2 commit and draft artifacts have mismatched configs.")
 
         vocab_file = Path(draft_vocab_path) if draft_vocab_path is not None else (root / "draft_vocab.txt")
         vocab_map = VocabShortlist.from_file(vocab_file, vocab_size=config.vocab_size) if vocab_file.is_file() else None
-        selector_pred, selector_succ = _load_selector_codebooks(root)
+        selector_pred, selector_succ = load_selector_codebooks(root)
+        dspark_head = load_dspark_head(
+            root, config, dev, verify_head_weights=verify_head_weights if vocab_map is None else None,
+        )
 
         def embed_fn(token_ids: torch.Tensor) -> torch.Tensor:
             if host_embedding is not None:
@@ -260,34 +193,49 @@ class CompiledDFlash2DrafterRuntime:
             return tuple(out) if isinstance(out, (list, tuple)) else (out,)
 
         commit_stream = device_hal_for_device(torch, dev).create_stream(dev)
-        commit_step_fn = _load_commit_step(root, config, dev, commit_stream, load_artifact)
+        commit_step_fn = load_commit_step(root, config, dev, commit_stream, load_artifact, readonly_options)
 
         draft_meta = getattr(draft_rt.ir_module, "metadata", {}) or {}
         ring_abi = bool(draft_meta.get("dflash2_ring_abi"))
         if ring_abi:
-            dt = config.block_size - 1
+            dt = config.draft_tokens
             outs = [torch.empty((dt, config.hidden_size), dtype=torch.bfloat16, device=dev)]
             if draft_meta.get("has_selector") and config.selector_rank > 0:
                 outs.append(torch.empty((dt, config.selector_rank), dtype=torch.bfloat16, device=dev))
             draft_outs = tuple(outs)
+            if isinstance(dspark_head, PackedDSparkHead):
+                dspark_head.bind_hidden(draft_outs[0])
+            single_tensor = getattr(draft_rt, "result_kind", None) == "tensor"
 
             def draft_fn(block_embeds, positions, prefix_bounds, prefix_ks, prefix_vs) -> tuple[torch.Tensor, ...]:
-                args = (block_embeds, positions, prefix_bounds, *prefix_ks, *prefix_vs, *draft_outs)
-                if not draft_rt.prepared:
-                    draft_rt.prepare(*args)
-                draft_rt.run_into(*args)
+                inputs = (block_embeds, positions, prefix_bounds, *prefix_ks, *prefix_vs)
+                if single_tensor:
+                    output, = draft_outs
+                    if not draft_rt.prepared:
+                        draft_rt.prepare(*inputs, output=output)
+                    draft_rt.run_into(output, *inputs)
+                else:
+                    args = (*inputs, *draft_outs)
+                    if not draft_rt.prepared:
+                        draft_rt.prepare(*args)
+                    draft_rt.run_into(*args)
                 return draft_outs
         else:
             def draft_fn(block_embeds, positions, prefix_ks, prefix_vs) -> tuple[torch.Tensor, ...]:
                 out = draft_rt.run(block_embeds, positions, *prefix_ks, *prefix_vs)
                 return tuple(out) if isinstance(out, (list, tuple)) else (out,)
 
-        return cls(
+        dense_head = None
+        if not isinstance(dspark_head, PackedDSparkHead):
+            dense_head = target_head_weights() if callable(target_head_weights) else target_head_weights
+        runtime = cls(
             config, commit_fn=commit_fn, draft_fn=draft_fn, embed_fn=embed_fn,
-            head_weights=target_head_weights, device=dev, vocab_map=vocab_map,
+            head_weights=dense_head, device=dev, vocab_map=vocab_map,
             selector_pred=selector_pred, selector_succ=selector_succ, ring_abi=ring_abi,
-            commit_step_fn=commit_step_fn, commit_stream=commit_stream,
+            commit_step_fn=commit_step_fn, commit_stream=commit_stream, dspark_head=dspark_head,
         )
+        runtime._embed_on_host = host_embedding is not None
+        return runtime
 
     @classmethod
     def from_callables(
@@ -318,6 +266,8 @@ class CompiledDFlash2DrafterRuntime:
     def reset(self) -> None:
         with self._lock:
             self._end = None
+            if self._step_graph is not None:
+                self._step_graph.reset()
             self.min_pos = 0
             if self.vocab is not None:
                 self._apply_shortlist_updates(self.vocab.reset())
@@ -333,7 +283,31 @@ class CompiledDFlash2DrafterRuntime:
                 self._apply_shortlist_updates(self.vocab.note_token(token_id))
 
     def bind_verify_taps(self, taps: torch.Tensor) -> None:
-        del taps
+        if not (
+            isinstance(self._dspark_head, PackedDSparkHead) and self._dspark_head.draft_vocab_ids is not None
+            and self._ring_abi and self._commit_step_fn is not None and self._embed_on_host
+            and self.block_size <= 16 and self.window >= self.block_size
+            and os.environ.get("FLAGMEGA_DSPARK_STEP_GRAPH", "1") == "1"
+            and os.environ.get("FLAGMEGA_DISABLE_CUDA_GRAPH") != "1"
+            and os.environ.get("FLAGMEGA_DISABLE_DEVICE_GRAPH") != "1"
+            and self._hal.supports_triton_step_graph(self.device)
+        ):
+            return
+        if self._step_graph is None or taps.data_ptr() != self._step_graph.taps.data_ptr():
+            self._step_graph = DrafterStepGraph(self, taps)
+        elif taps.shape[0] > self._step_graph.taps.shape[0]:
+            self._step_graph.taps = taps
+
+    def set_max_verify_width(self, width):
+        if isinstance(self._dspark_head, PackedDSparkHead):
+            self._dspark_head.set_active_steps(width - 1)
+
+    def queue_verify_taps(self, taps, accepted_slots, position):
+        return self._step_graph is not None and self._step_graph.queue_taps(taps, accepted_slots, position)
+
+    def stage_anchor(self, anchor, gather_rows=None, *, gather_row_into=None):
+        if self._step_graph is not None:
+            self._step_graph.stage_anchor(anchor, gather_rows, gather_row_into=gather_row_into)
 
     @torch.inference_mode()
     def commit_taps(self, taps: torch.Tensor, position: int) -> None:
@@ -387,8 +361,11 @@ class CompiledDFlash2DrafterRuntime:
 
     def commit_after(self, event: Any, taps: torch.Tensor, position: int, *, stream: Any = None) -> None:
         """Wait for target taps event (via HAL stream if async) and commit into ring."""
-        if event is not None and self._commit_stream is not None:
-            self._commit_stream.wait_event(event)
+        if self._commit_stream is not None:
+            if event is not None:
+                self._commit_stream.wait_event(event)
+            else:
+                self._commit_stream.wait_stream(self._hal.current_stream(self.device))
             ns = device_namespace(torch, self.device)
             stream_ctx = ns.stream(self._commit_stream) if ns is not None and hasattr(ns, "stream") else None
             with self._hal.device_context(torch, self.device):
@@ -397,10 +374,19 @@ class CompiledDFlash2DrafterRuntime:
                         self.commit_taps(taps, position)
                 else:
                     self.commit_taps(taps, position)
+            if taps.is_cuda:
+                taps.record_stream(self._commit_stream)
             if self._done is not None:
                 self._done.record(self._commit_stream)
             return
         self.commit_taps(taps, position)
+
+    def enable_tree(self):
+        return isinstance(self._dspark_head, PackedDSparkHead) and self._dspark_head.enable_tree()
+
+    def tree_candidates(self):
+        readout = None if self._step_graph is None else self._step_graph.readout
+        return self._dspark_head.tree_candidates(readout)
 
     def _prefix_kv(self, position: int) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
         window, layers = self.config.sliding_window, self.config.num_hidden_layers
@@ -417,6 +403,10 @@ class CompiledDFlash2DrafterRuntime:
     def _project_and_select(
         self, anchor: int, hidden: torch.Tensor, sel_hidden: torch.Tensor | None,
     ) -> tuple[list[int], list[float]]:
+        if self._dspark_head is not None:
+            head = self._shortlist_head if self._shortlist_head is not None else self._head_dev
+            assert head is not None
+            return self._dspark_head.select(anchor, hidden, head, self._shortlist_ids)
         hidden_bf16 = hidden.to(device=self.device, dtype=torch.bfloat16)
         if self._shortlist_head is not None and self._shortlist_ids is not None:
             logits = torch.matmul(hidden_bf16, self._shortlist_head.t())
@@ -449,6 +439,9 @@ class CompiledDFlash2DrafterRuntime:
         self, anchor: int, position: int, *,
         on_queued: Callable[[], None] | None = None, defer_anchor: bool = False,
     ) -> tuple[list[int], list[float]]:
+        if self._step_graph is not None:
+            with self._lock, self._hal.device_context(torch, self.device):
+                return self._step_graph.run(anchor, position, on_queued)
         if self.vocab is not None and not defer_anchor:
             self.note_token(anchor)
         if self._done is not None:
@@ -473,12 +466,20 @@ class CompiledDFlash2DrafterRuntime:
             with self._lock:
                 prefix_ks, prefix_vs = self._prefix_kv(position)
             outputs = self._draft_fn(self._block_embeds, self._positions, prefix_ks, prefix_vs)
-        if on_queued is not None:
-            on_queued()
         if isinstance(outputs, (list, tuple)):
             hidden, sel_hidden = outputs[0], (outputs[1] if len(outputs) > 1 else None)
         else:
             hidden, sel_hidden = outputs, None
+        if isinstance(self._dspark_head, PackedDSparkHead):
+            self._dspark_head.enqueue(anchor, hidden)
+            try:
+                if on_queued is not None:
+                    on_queued()
+            finally:
+                selection = self._dspark_head.read_selection()
+            return selection
+        if on_queued is not None:
+            on_queued()
         return self._project_and_select(anchor, hidden, sel_hidden)
 
     @torch.inference_mode()

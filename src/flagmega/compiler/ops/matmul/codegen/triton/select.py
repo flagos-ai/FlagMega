@@ -196,7 +196,7 @@ def _propose_router_warp_fma(node, context, vector_contract, distribution_contra
         or lhs_dtype not in {DType.FLOAT32, DType.BFLOAT16}
         or rhs_dtype not in {DType.FLOAT32, DType.BFLOAT16}
         or lhs_dtype != rhs_dtype
-        or _scalar_dtype(out_t) != DType.FLOAT32
+        or _scalar_dtype(out_t) not in {DType.FLOAT32, DType.BFLOAT16}
     ):
         return None
     m_dim, k_dim = lhs_t.shape
@@ -205,7 +205,8 @@ def _propose_router_warp_fma(node, context, vector_contract, distribution_contra
         return None
     m_max = m_dim.fixed_value if m_dim.is_fixed else (m_dim.maximum or 1)
     n, k = n_dim.fixed_value, k_dim.fixed_value
-    if k % 128 != 0 or not distribution_contract.get("all_broadcast", True):
+    if (k % 128 != 0 or not distribution_contract.get("all_broadcast", True)
+            or (_scalar_dtype(out_t) != DType.FLOAT32 and n != 1)):
         return None
     candidates = context.implementations("dense_matmul", node=node)
     problem = ScheduleProblem("matmul", m=m_max, n=n, k=k, dtype=lhs_dtype)

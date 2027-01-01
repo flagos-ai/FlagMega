@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Structured validation."""
 
+import re
 from collections import Counter
 
 from flagmega.abi.package.package_plan import plain_package_value
@@ -54,7 +55,6 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
         _invocation_key,
         _selected_parameters,
         _verify_bounded_pdl,
-        _verify_dynamic_grid,
         _verify_shared_expert_launches,
         _verify_structured_launch,
         verify_structured_schedule,
@@ -121,18 +121,58 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
                         "preweighted_parts", False),
                 )
             else:
-                request = matches[0]
-                if (fixed_projection_geometry(codegen.get("target_architecture")) and len(calls) == 1
-                        and selected.get(calls[0], {}).get("family") == "slice" and phase_count == 1):
-                    tuned = prefill_slice_recipe(request.get("launch_recipe"))
-                    if tuned and plain_package_value(spec.get("launch_recipe")) == tuned.to_data():
-                        request = {**request, "launch_recipe": tuned.to_data()}
-                _verify_dynamic_grid(spec, request)
+                _verify_dynamic_phase_geometry(
+                    raw, index, matches[0], phase_count, params, codegen.get("target_architecture"),
+                )
         elif "dynamic_grid_expressions" in spec:
             raise ArtifactError("Dynamic launch has no unique typed program.")
         result.append({**spec, "grid": tuple(grid),
                        "dynamic_argument_indices": tuple(spec["dynamic_argument_indices"])})
     return tuple(result)
+
+
+def _verify_dynamic_phase_geometry(raw, index, request, phase_count, parameters, architecture):
+    from flagmega.abi.programs.validation import _verify_dynamic_grid
+
+    if recipes := parameters.get("native_phase_launch_recipes"):
+        _verify_native_phase_recipes(raw, index, request, phase_count, recipes)
+        return
+    spec = raw[index]
+    if (fixed_projection_geometry(architecture) and len(request["calls"]) == 1
+            and parameters.get("family") == "slice" and phase_count == 1):
+        tuned = prefill_slice_recipe(request.get("launch_recipe"))
+        if tuned and plain_package_value(spec.get("launch_recipe")) == tuned.to_data():
+            request = {**request, "launch_recipe": tuned.to_data()}
+    _verify_dynamic_grid(spec, request)
+
+
+def _verify_native_phase_recipes(raw, index, request, phase_count, recipes):
+    from flagmega.abi.programs.validation import _invocation_key, _verify_dynamic_grid
+
+    message = "Native phase launches differ from their ordered typed task recipes."
+    if phase_count != len(recipes):
+        raise ArtifactError(message)
+
+    def matches(spec, phase):
+        symbol = re.escape(f"{request['symbol']}_{phase}")
+        return re.fullmatch(symbol + r"(?:_abi[0-9_]*)?", spec["entry_symbol"])
+
+    spec = raw[index]
+    offset = next((i for i, (name, _, _) in enumerate(recipes) if matches(spec, name)), None)
+    if offset is None or index < offset:
+        raise ArtifactError(message)
+    first = index - offset
+    phases = raw[first:first + phase_count]
+    if len(phases) != phase_count:
+        raise ArtifactError(message)
+    for launch, (name, raw_recipe, warps) in zip(phases, recipes, strict=True):
+        recipe = TaskLaunchRecipe.from_data(raw_recipe)
+        if (_invocation_key(launch) != _invocation_key(spec) or not matches(launch, name)
+                or tuple(launch["grid"]) != recipe.grid_upper_bound or launch["num_warps"] != warps
+                or launch["requires_grid_wide_sync"]
+                or plain_package_value(launch.get("launch_recipe")) != recipe.to_data()):
+            raise ArtifactError(message)
+        _verify_dynamic_grid(launch, {"launch_recipe": raw_recipe})
 
 
 def _is_compact_grouped(request, selected, module):
