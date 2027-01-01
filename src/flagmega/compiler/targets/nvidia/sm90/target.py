@@ -19,6 +19,7 @@ from flagmega.compiler.targets.nvidia.machine import NvidiaSm90Machine
 from flagmega.ir import Placement
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
 from flagmega.ir.schemas.decode_geometry import is_exact_single_token
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, node_execution_mesh, with_execution_mesh
 
 
 @register_builtin_target
@@ -140,6 +141,38 @@ class NvidiaSm90Target(ConfiguredTarget):
 
             module = preserve_injected_rms(module)
         return module
+
+    def prepare_before_hoist(self, module):
+        module = super().prepare_before_hoist(module)
+        if not (
+            self.codegen_backend in (None, "triton")
+            and module.metadata.get("scope") == "text-decoder"
+            and is_exact_single_token(module)
+        ):
+            return module
+
+        from flagmega.compiler.ops.attention.fuse_rope import fuse_rotary_blocks
+        from flagmega.compiler.ops.fused.fuse_regions import FusionPolicy
+        from flagmega.compiler.ops.fused.fuse_structured_regions import norm_rope_chains
+
+        module = fuse_rotary_blocks(module, fuse_repeated_fp32=True)
+        policy = FusionPolicy.from_hardware(self.hardware)
+        owner = ExecutionMesh.fixed(1)
+        nodes = {
+            node.id
+            for chain in norm_rope_chains(module)
+            if policy.evaluate("norm_rope", chain, self.hardware).feasible
+            and all(node_execution_mesh(node) in (None, owner)
+                    and node.metadata.get("kernel_program_kind") in (None, "ordinary") for node in chain)
+            for node in chain
+        }
+        if not nodes:
+            return module
+        return replace(module, nodes=tuple(
+            with_execution_mesh(replace(node, metadata={**node.metadata, "kernel_program_kind": "ordinary"}), owner)
+            if node.id in nodes else node
+            for node in module.nodes
+        ))
 
     def prefer_scalar_vectorization(self, node, module):
         if (

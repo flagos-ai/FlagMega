@@ -72,3 +72,12 @@ variant = "tiled"
 standalone_tasks = true
 fusion_kinds = ["mixed_stream_residual"]
 facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[fusion_rules]]
+pattern = "norm_rope"
+action = "prefer"
+dtype = "float32"
+m_range = [1, 16]
+n_range = [128, 256]
+ops_range = [2, 3]
+rationale = "Fuse FP32 head-wise RMSNorm with partial RoPE on Hopper decode"

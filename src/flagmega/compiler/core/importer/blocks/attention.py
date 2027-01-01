@@ -231,7 +231,7 @@ def scalar_storage(value, *, axis=-1, name=None):
     return F.tensors.repack(value, dtype=value.type.dtype.elem_type, name=name)
 
 
-def apply_rotary(value, cosine, sine, *, rotary_dim=None, name=None):
+def apply_rotary(value, cosine, sine, *, rotary_dim=None, name=None, metadata=None):
     """Apply a split-half rotary table to the leading features in FP32."""
     head_dim = value.type.shape[-1].fixed_value
     extent = head_dim if rotary_dim is None else rotary_dim
@@ -254,5 +254,6 @@ def apply_rotary(value, cosine, sine, *, rotary_dim=None, name=None):
 
     result = F.math.add(F.math.mul(prefix, table(cosine)), F.math.mul(rotated, table(sine)))
     if extent == head_dim:
-        return F.tensors.cast(result, value.type.dtype, name=name)
-    return F.tensors.concat(F.tensors.cast(result, value.type.dtype), part(value, extent, head_dim), axis=-1, name=name)
+        return F.tensors.cast(result, value.type.dtype, name=name, metadata=metadata)
+    return F.tensors.concat(F.tensors.cast(result, value.type.dtype), part(value, extent, head_dim),
+                            axis=-1, name=name, metadata=metadata)

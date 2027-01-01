@@ -160,7 +160,9 @@ def full_attention(value, paged, index_cache, layer_id, advance, cosine, sine, w
         name = f"{prefix}_{weight_name.removesuffix('.weight')}"
         norm_dtype = DType.BFLOAT16 if bf16_norm_boundaries else x.type.dtype
         normalized = rms_norm(x, w(weight_name), config.epsilon, name=name, output_dtype=norm_dtype)
-        rotated = apply_rotary(normalized, cosine, sine, rotary_dim=config.rotary_dim)
+        rotated = apply_rotary(
+            normalized, cosine, sine, rotary_dim=config.rotary_dim, metadata={"rotary_repeated_tables": True},
+        )
         result = rotated if rotated.type.dtype == output_dtype else F.tensors.cast(rotated, output_dtype)
         return vectorize_storage(result, lanes[0], axis=-1) if lanes else result
 

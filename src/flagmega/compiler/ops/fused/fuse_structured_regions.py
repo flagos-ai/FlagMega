@@ -358,6 +358,17 @@ def _match_norm_rope(node: Node, node_map: Mapping[str, Node], uses: Counter[str
     return fused, dead, tuple(chain), "norm_rope", "norm_rope"
 
 
+def norm_rope_chains(module: IRModule) -> tuple[tuple[Node, ...], ...]:
+    """Find the chains that can share an execution owner before distribution."""
+    nodes = module.node_map
+    uses = Counter(inp for node in module.nodes for inp in node.inputs)
+    protected = {value for fn in module.functions for value in (*fn.parameters, *fn.outputs)}
+    return tuple(
+        match[2] for node in module.nodes if node.op in {"nn.rope", "tensors.cast"}
+        if (match := _match_norm_rope(node, nodes, uses, protected)) is not None
+    )
+
+
 def _apply_multi_output_regions(
     nodes: list[Node],
     protected: set[str],
@@ -485,4 +496,4 @@ def form_structured_fused_regions(
     return verify_module(replace(module, nodes=tuple(nodes), selection_points=points, selections=selections))
 
 
-__all__ = ["form_structured_fused_regions"]
+__all__ = ["form_structured_fused_regions", "norm_rope_chains"]

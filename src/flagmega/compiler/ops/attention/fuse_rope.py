@@ -67,6 +67,8 @@ def _match_split_half_rope(
     node: Node,
     node_map: Mapping[str, Node],
     uses: Counter[str],
+    *,
+    fuse_repeated_fp32: bool,
 ) -> tuple[str, str, str, int] | None:
     """Match apply_rotary(value, cosine, sine, rotary_dim=extent) on rank-3 tensors."""
     out_t = logical_type(node.type)
@@ -85,9 +87,13 @@ def _match_split_half_rope(
         if tail is None or tail[2] != head_dim or tail[1] <= 0 or tail[1] % 2 != 0:
             return None
         tail_src, extent = tail[0], tail[1]
-    if cast_node.op != "tensors.cast" or logical_type(cast_node.type).dtype != out_t.dtype:
+    if cast_node.op == "tensors.cast" and logical_type(cast_node.type).dtype == out_t.dtype:
+        add_node = node_map[cast_node.inputs[0]]
+    elif (fuse_repeated_fp32 and out_t.dtype == DType.FLOAT32
+          and node.metadata.get("rotary_repeated_tables") is True):
+        add_node = cast_node
+    else:
         return None
-    add_node = node_map[cast_node.inputs[0]]
     if add_node.op != "math.add" or len(add_node.inputs) != 2:
         return None
     m0, m1 = node_map[add_node.inputs[0]], node_map[add_node.inputs[1]]
@@ -180,7 +186,7 @@ def _build_rope_table_nodes(
     return tbl_id, created
 
 
-def fuse_rotary_blocks(module: IRModule) -> IRModule:
+def fuse_rotary_blocks(module: IRModule, *, fuse_repeated_fp32: bool = False) -> IRModule:
     """Replace decomposed split-half full/partial RoPE subgraphs with nn.rope."""
     node_map = module.node_map
     uses = Counter(inp for n in module.nodes for inp in n.inputs)
@@ -190,7 +196,7 @@ def fuse_rotary_blocks(module: IRModule) -> IRModule:
     fn_outputs = {out for fn in module.functions for out in fn.outputs}
 
     for node in module.nodes:
-        matched = _match_split_half_rope(node, node_map, uses)
+        matched = _match_split_half_rope(node, node_map, uses, fuse_repeated_fp32=fuse_repeated_fp32)
         if matched is None:
             continue
         val_id, cos_id, sin_id, extent = matched
