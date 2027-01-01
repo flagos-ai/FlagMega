@@ -109,3 +109,31 @@ def test_sm90_projection_residual_pdl_prefetches_only_readonly_weights(readonly_
     if readonly_weight:
         assert source.index("_fm_w = tl.load") < source.index("griddepcontrol.wait;")
         assert source.index("griddepcontrol.wait;") < source.index("_fm_x = tl.load")
+
+
+@pytest.mark.parametrize("readonly", (False, True))
+def test_dependent_residual_projection_preloads_only_readonly_weight(readonly, tmp_path):
+    class Graph(ir.Module):
+        def forward(self):
+            source = self.input("source", ir.tensor_type("bfloat16", (1, 6144)))
+            residual = self.input("residual", ir.tensor_type("bfloat16", (1, 256)))
+            wtype = ir.tensor_type("bfloat16", (256, 6144))
+            weight = ir.F.builtin.splat_const(wtype, 0.125) if readonly else self.input("weight", wtype)
+            projection = ir.F.math.matmul(source, weight, transpose_b=True, name="projection")
+            result = ir.F.math.add(projection, residual, name="result")
+            args = (source, residual) if readonly else (source, residual, weight)
+            self.function("main", args, (result,))
+
+    graph = Graph(
+        dialect="high_level", stage="imported", entry="main",
+        metadata={"single_gpu_ordinary_decode": True, "nvidia_pdl": True, "prefer_static_pdl": True},
+    ).build()
+    graph = replace(graph, nodes=tuple(
+        with_execution_mesh(replace(node, metadata={"kernel_program_kind": "ordinary"}), ExecutionMesh.dynamic())
+        if node.id == "projection" else node
+        for node in graph.nodes
+    ))
+    compiled = Compiler().compile(preserve_dense_projection_residuals(graph)).module
+    path = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_source=True)
+    sources = (path / "program_sources").glob("*.py")
+    assert any("_dense_residual_pdl(" in file.read_text() for file in sources) == readonly
