@@ -1221,22 +1221,28 @@ def test_symbolic_hyper_inject_grouped_norm_and_scale_chains_fuse_cleanly():
     assert len(sels) == 7
 
 
-def test_sm90_short_middle_axis_reduction_tiles_output_rows():
+@pytest.mark.parametrize(("width", "candidate", "grid"), [
+    (1024, "tir.reduce_sum.tiled_rows_short_middle_axis", [1, 1, 1]),
+    (2048, "tir.reduce_sum.portable", [2048, 1, 1]),
+])
+def test_sm90_short_middle_axis_reduction_tiles_output_rows(tmp_path, width, candidate, grid):
     from flagmega.compiler import CompileOptions, Compiler
+    from flagmega.compiler.core.codegen.triton import render_triton_package
     from flagmega.ir import F, Module, tensor_type
     from flagmega.ir.schemas.execution_mesh import ExecutionMesh, with_execution_mesh
 
     class ReduceStreams(Module):
         def forward(self):
-            value = self.input("value", tensor_type("float32", (1, 4, 2048)))
+            value = self.input("value", tensor_type("float32", (1, 4, width)))
             output = F.math.reduce_sum(value, axes=(1,), keep_dims=False)
             self.function("main", (value,), (output,))
 
     module = ReduceStreams(dialect="high_level", stage="imported", entry="main").build()
     module = with_execution_mesh(module, ExecutionMesh.fixed(1))
     compiled = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="triton")).compile(module)
-    assert any(selection.candidate_id == "tir.reduce_sum.tiled_rows_short_middle_axis"
-               for selection in compiled.module.selections)
+    assert any(selection.candidate_id == candidate for selection in compiled.module.selections)
+    kernel, = render_triton_package(compiled.module, tmp_path)["kernels"]
+    assert kernel["grid"] == grid
 
 
 @pytest.mark.gpu
