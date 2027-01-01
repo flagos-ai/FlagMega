@@ -138,6 +138,8 @@ def bind_gemv_schedule(
 ):
     contract = impl.contract
     tile_n = rule.candidate.tile_n
+    if contract.get("requires_full_output_tiles", False) and width % tile_n:
+        return None
     max_tk = int(contract.get("max_tile_k", 256))
     requested_tk = min(max_tk, rule.candidate.tile_k)
     ladder = contract.get("tile_k_ladder", (64, 16))
