@@ -425,9 +425,10 @@ def _verify_static_pdl(module, abi, raw, runtime_binding):
 
 
 def _verify_bounded_pdl(module, abi, raw, runtime_binding=None):
-    if not layout_flag(module.metadata, "bounded_programmatic_launch"):
+    required = layout_flag(module.metadata, "bounded_programmatic_launch")
+    if not required and not (module.metadata.get("prefer_static_pdl") is True and _pdl_enabled_entries(raw)):
         return set()
-    if not is_bounded_pdl_bucket(module.metadata):
+    if not required or not is_bounded_pdl_bucket(module.metadata):
         if runtime_binding is None:
             raise ArtifactError("Static programmatic launch requires a runtime binding.")
         return _verify_static_pdl(module, abi, raw, runtime_binding)

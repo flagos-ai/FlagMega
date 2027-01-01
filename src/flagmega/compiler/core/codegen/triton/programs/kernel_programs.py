@@ -108,7 +108,7 @@ def describe_kernel_programs(module, plan, descriptor):
                 launches[index].update(options)
         if descriptor.get("platform") == "ascend":
             return _project_inline_f16_arguments(projected)
-        if module.metadata.get("nvidia_pdl"):
+        if module.metadata.get("nvidia_pdl") or _can_enable_static_pdl(module, descriptor, projected):
             enable_bounded_pdl(projected)
         return projected
     requested = module.metadata.get("kernel_program_partition")
@@ -126,6 +126,19 @@ def describe_kernel_programs(module, plan, descriptor):
     for program, launch in zip(projected["programs"], projected["kernels"], strict=True):
         launch.update(ascend_program_options(descriptor.get("platform"), program["render_calls"]))
     return projected
+
+
+def _can_enable_static_pdl(module, descriptor, projected):
+    if module.metadata.get("prefer_static_pdl") is not True:
+        return False
+    from flagmega.abi.programs.contracts import is_static_pdl_eligible, is_static_pdl_schedule
+
+    return (
+        is_static_pdl_eligible(
+            module.metadata, module.metadata.get("target_capability", {}), descriptor["runtime_binding"],
+        )
+        and is_static_pdl_schedule(projected["kernels"])
+    )
 
 
 def _overlap_compact_bank_stage(projected):

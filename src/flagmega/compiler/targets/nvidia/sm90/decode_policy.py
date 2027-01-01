@@ -27,7 +27,17 @@ class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
         if not self.supports_iq4_xs_decode(module):
             return module
         owner = ExecutionMesh.fixed(1)
-        return replace(module, nodes=tuple(
+        target_capability = self.target.capability
+        binding = module.metadata.get(BINDING_KEY)
+        prefer_pdl = (
+            target_capability.supports_pdl and target_capability.compute_capability[0] >= 9
+            and (binding is None or binding.get("is_static_point") is True)
+        )
+        metadata = (
+            {**module.metadata, "kernel_program_kind": "ordinary", "prefer_static_pdl": True}
+            if prefer_pdl else module.metadata
+        )
+        return replace(module, metadata=metadata, nodes=tuple(
             with_execution_mesh(replace(node, metadata={**node.metadata, "kernel_program_kind": "ordinary"}), owner)
             if (node.op in _LOCAL_DECODE_OPS and effective_execution_mesh(module, node) is None
                 and node.metadata.get("kernel_program_kind") is None)

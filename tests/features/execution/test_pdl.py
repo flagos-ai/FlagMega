@@ -100,6 +100,41 @@ def test_program_0_rotary_embedding_inline_and_store_policy(launch_pdl):
     assert source.count('eviction_policy="evict_last"') == (2 if launch_pdl else 0)
 
 
+
+@pytest.mark.parametrize(
+    ("fields", "runtime_symbols", "eligible"),
+    [
+        ({}, (), True),
+        ({"requires_grid_wide_sync": True}, (), False),
+        ({"program_kind": "persistent"}, (), False),
+        ({"stream_index": 1}, (), False),
+        ({}, ("tokens",), False),
+    ],
+)
+def test_optional_static_pdl_checks_final_schedule(fields, runtime_symbols, eligible):
+    from types import SimpleNamespace
+
+    from flagmega.abi.programs.validation import _verify_bounded_pdl
+    from flagmega.compiler.core.codegen.triton.programs.kernel_programs import _can_enable_static_pdl
+    from flagmega.errors import ArtifactError
+
+    capability = Sm90Capability().to_data()
+    module = SimpleNamespace(metadata={"prefer_static_pdl": True, "target_capability": capability})
+    abi = SimpleNamespace(target_platform="nvidia", capability_snapshot=capability)
+    binding = {"runtime_dim_symbols": runtime_symbols}
+    launch = {"symbol": "entry", "program_kind": "ordinary", "requires_grid_wide_sync": False, **fields}
+
+    assert _can_enable_static_pdl(module, {"runtime_binding": binding}, {"kernels": [launch]}) is eligible
+    assert _verify_bounded_pdl(module, abi, [launch], binding) == set()
+    enabled = {**launch, "launch_pdl": True}
+    if eligible:
+        assert _verify_bounded_pdl(module, abi, [enabled], binding) == {"entry"}
+        with pytest.raises(ArtifactError, match="runtime binding"):
+            _verify_bounded_pdl(module, abi, [enabled])
+    else:
+        with pytest.raises(ArtifactError, match="ordinary single-stream schedule"):
+            _verify_bounded_pdl(module, abi, [enabled], binding)
+
 def test_hygiene():
     report = scan_source_hygiene(Path(__file__).resolve().parents[3])
     assert not report["violations"]
