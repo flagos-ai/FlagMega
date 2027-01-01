@@ -129,3 +129,15 @@ variant = "iq4_xs"
 use_kernel_decorator = true
 operands = ["source", "weights", "head", "gate", "rows"]
 kwargs = { K = "k", RANK = "rank", STREAMS = "streams", WARPS = "warps", ALIGNMENT = "weight_alignment", WIDE_SOURCE = "wide_source", HEAD_SCALE = "head_scale", GATE_IN_SCALE = "gate_in_scale", GATE_OUT_SCALE = "gate_out_scale" }
+
+[[template_recipes]]
+path = "kernels/fused/iq4_xs_swiglu/dp4a.py.jinja"
+kind = "native_call"
+header = "iq4_xs_swiglu/dp4a platform=nvidia architecture=sm90"
+module = "flagmega.compiler.ops.matmul.codegen.triton.kernels.portable.swiglu_block_scaled"
+symbol = "iq4_swiglu_projection"
+family = "iq4_xs_swiglu"
+variant = "dp4a"
+use_kernel_decorator = true
+operands = ["source", "gate_weight", "up_weight", "result"]
+kwargs = { K = "k", TILE = "tile", WARPS = "warps", GATE_ALIGNMENT = "gate_alignment", UP_ALIGNMENT = "up_alignment", WIDE_SOURCE = "wide_source" }

@@ -52,3 +52,31 @@ def swiglu_call(raw) -> dict[str, object]:
 
 
 __all__ = ["propose_swiglu_region", "swiglu_call"]
+
+
+@register_fused_region_provider("iq4_xs_swiglu")
+def propose_iq4_xs_swiglu_region(node: Node, context, _hint: Mapping[str, object]):
+    implementations = context.implementations("iq4_xs_swiglu", node=node)
+    if not implementations:
+        return None
+    tile_n = int(implementations[0].parameters["tile_n"])
+    return propose_tiled_region(node, context, "iq4_xs_swiglu", tile_n)
+
+
+@register_builtin_family_encoder("iq4_xs_swiglu")
+def iq4_xs_swiglu_call(raw) -> dict[str, object]:
+    source, gate, up = (arg["buffers"][0] for arg in raw["inputs"])
+    output = raw["outputs"][0]["buffers"][0]
+    _, k = _static_shape(source["abi"], "local_capacity_shape")
+    return {
+        "source": _pointer(source),
+        "gate_weight": _pointer(gate),
+        "up_weight": _pointer(up),
+        "result": _pointer(output),
+        "k": k,
+        "tile": int(raw["parameters"]["tile_n"]),
+        "warps": int(raw["parameters"]["compute_num_warps"]),
+        "gate_alignment": 8 if gate["abi"].get("alignment_bytes", 1) % 8 == 0 else 1,
+        "up_alignment": 8 if up["abi"].get("alignment_bytes", 1) % 8 == 0 else 1,
+        "wide_source": source["abi"].get("alignment_bytes", 1) % 16 == 0,
+    }

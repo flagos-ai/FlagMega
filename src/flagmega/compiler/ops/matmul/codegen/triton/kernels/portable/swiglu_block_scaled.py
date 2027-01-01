@@ -81,3 +81,16 @@ def iq4_swiglu_rows(
         activated = mul_rn(gate, tl.sigmoid(gate))
         result = mul_rn(activated, up)
         tl.store(destination + row_id + lane * 0, result, active & (lane == 0))
+
+
+@triton.jit
+def iq4_swiglu_projection(
+    source, gate, up, output, K: tl.constexpr, TILE: tl.constexpr, WARPS: tl.constexpr,
+    GATE_ALIGNMENT: tl.constexpr, UP_ALIGNMENT: tl.constexpr, WIDE_SOURCE: tl.constexpr,
+):
+    row = tl.program_id(0) * TILE
+    offset = row * (K // 256 * 136)
+    iq4_swiglu_rows(
+        source, gate + offset, up + offset, output + row, K, TILE, WARPS,
+        GATE_ALIGNMENT, UP_ALIGNMENT, WIDE_SOURCE, True,
+    )

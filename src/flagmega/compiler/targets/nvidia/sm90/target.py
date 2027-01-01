@@ -111,6 +111,10 @@ class NvidiaSm90Target(ConfiguredTarget):
         if catalog is None:
             return module
         supported = catalog.supported_fusion_kinds(self.hardware)
+        if "iq4_xs_swiglu" in supported:
+            from flagmega.compiler.ops.fused.fuse_moe_regions import preserve_iq4_xs_swiglu
+
+            module = preserve_iq4_xs_swiglu(module)
         if "routed_bank_gate_up" in supported:
             from flagmega.compiler.ops.fused.routed.fuse_packed import preserve_packed_routed_gate_up
 
@@ -139,6 +143,7 @@ class NvidiaSm90Target(ConfiguredTarget):
         if any(node.metadata.get(kind) for kind in (
             "paired_dense_glu_candidate", "packed_routed_gate_up_candidate",
             "hc_stream_collapse_operand", "gated_rms_candidate", "packed_down_gate_candidate",
+            "iq4_xs_swiglu_candidate",
         )):
             return True
         return super().prefer_scalar_vectorization(node, module)
