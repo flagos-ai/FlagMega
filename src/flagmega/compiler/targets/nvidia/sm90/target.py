@@ -190,7 +190,9 @@ class NvidiaSm90Target(ConfiguredTarget):
         return super().prefer_scalar_vectorization(node, module)
 
     def allow_scalar_boundary_repack_avoidance(self, module):
-        return self.execution_domain_policy.supports_iq4_xs_decode(module)
+        return self.execution_domain_policy.supports_iq4_xs_decode(module) or (
+            module.metadata.get("single_gpu_ordinary_decode") is True and module.metadata.get("nvidia_pdl") is True
+        )
 
     def prepare_distribution_search(self, module):
         return self.execution_domain_policy.prepare_quantized_decode_owners(module)

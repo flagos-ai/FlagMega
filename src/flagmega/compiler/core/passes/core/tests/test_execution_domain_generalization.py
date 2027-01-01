@@ -91,3 +91,30 @@ def test_narrow_iq4_projection_uses_independent_dp4a_ctas(rows, width, variant):
         assert candidate.parameters["dp4a_num_warps"] == 4
         recipe = TaskLaunchRecipe.from_data(candidate.parameters["task_mapping"])
         assert recipe.work_size == rows
+
+
+@pytest.mark.parametrize(("ordinary", "pdl", "scalar"), [
+    (True, True, True),
+    (True, False, False),
+    (False, True, False),
+])
+def test_sm90_ordinary_pdl_keeps_residual_boundaries_scalar(ordinary, pdl, scalar):
+    from flagmega.compiler.core.passes.vectorize.auto_vectorize import AutoVectorizePass
+
+    class ResidualNorm(ir.Module):
+        def forward(self):
+            row = ir.tensor_type("bfloat16", (1, 1024))
+            state = self.input("state", row)
+            branch = self.input("branch", row)
+            weight = self.input("weight", ir.tensor_type("bfloat16", (1024,)))
+            residual = ir.F.math.add(state, branch, name="residual")
+            norm = ir.F.nn.rms_norm(residual, weight, epsilon=1e-6, weight_bias=0.0)
+            self.function("main", (state, branch, weight), (residual, norm))
+
+    source = ResidualNorm(
+        dialect="high_level", stage="imported", entry="main",
+        metadata={"single_gpu_ordinary_decode": ordinary, "nvidia_pdl": pdl},
+    ).build()
+    selected = AutoVectorizePass.propose(source, NvidiaSm90Target(topology=H800_SXM_132SM))
+    rule = selected.selection_map["vectorization.residual"].candidate_id
+    assert (rule == "vectorization.scalar") is scalar
