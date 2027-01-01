@@ -124,6 +124,43 @@ def test_gate_measures_only_the_candidate(tmp_path, monkeypatch, capsys):
     assert report["candidate_median_ms_per_token"] == 1.0
 
 
+
+def test_numeric_gate_reports_first_nonfinite_token(tmp_path, monkeypatch):
+    import torch
+    from flagmega import runtime
+
+    class Decode:
+        def __init__(self):
+            self.token = 0
+
+        def create_state(self):
+            return None
+
+        def create_outputs(self):
+            return torch.empty((1, 2)), torch.empty((1,), dtype=torch.int32)
+
+        def prepare(self, *args, **kwargs):
+            pass
+
+        def run_into(self, logits, next_token, input_ids, state):
+            self.token += 1
+            logits.fill_(1.0 if self.token != 2 else float("nan"))
+            next_token.zero_()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(runtime, "load", lambda *args, **kwargs: Decode())
+    tensor, empty = torch.tensor, torch.empty
+    monkeypatch.setattr(torch, "tensor", lambda *args, device=None, **kwargs: tensor(*args, **kwargs))
+    monkeypatch.setattr(torch, "empty", lambda *args, device=None, **kwargs: empty(*args, **kwargs))
+    decode = gate["decode"]
+    monkeypatch.setitem(decode.__globals__, "CONTEXT", 2)
+    monkeypatch.setitem(decode.__globals__, "STEPS", 1)
+    with pytest.raises(RuntimeError, match="Non-finite logits at token 2"):
+        decode(tmp_path, "check")
+
+
 def test_rejects_unmeasured_hardware():
     path = BENCHMARK / "performance_baseline.json"
     with pytest.raises(ValueError, match="No performance baseline"):

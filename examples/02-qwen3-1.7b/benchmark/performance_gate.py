@@ -69,7 +69,12 @@ def decode(artifact, mode):
                     finite[index].copy_(torch.isfinite(logits).all())
                     greedy[index].copy_((input_ids == logits.argmax(dim=-1)).all())
                 if not finite.all().item():
-                    raise RuntimeError(f"Non-finite logits in {artifact}.")
+                    failing_tokens = (~finite).nonzero().flatten()
+                    first_token = int(failing_tokens[0].item()) + 1
+                    raise RuntimeError(
+                        f"Non-finite logits at token {first_token} in {artifact} "
+                        f"({failing_tokens.numel()} of {len(finite)} tokens)."
+                    )
                 if not greedy.all().item():
                     raise RuntimeError(f"Greedy decode disagrees with logits in {artifact}.")
                 return len(finite)
