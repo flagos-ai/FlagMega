@@ -40,3 +40,12 @@ variant = "tiled"
 standalone_tasks = true
 fusion_kinds = ["injected_stream_rms"]
 facts = { required_codegen_backend = "triton" }
+
+
+[[implementations]]
+family = "packed_hc_stream_collapse"
+variant = "iq4_xs"
+standalone_tasks = true
+fusion_kinds = ["packed_hc_stream_collapse"]
+parameters = { tile_n = 4, compute_num_warps = 8 }
+facts = { required_codegen_backend = "triton", isolated_launch = true }

@@ -9,7 +9,9 @@ from dataclasses import replace
 from flagmega.compiler.core.rewrite.engine.fusion_registry import register_fusion_matcher
 from flagmega.compiler.ops.fused.fuse_hc_regions import _unpack_norm_mul_gate, _unpack_scale_reduce
 from flagmega.compiler.ops.fused.fuse_structured_regions import _build_region_node, _is_single_owner_float
+from flagmega.ir import QuantizedTensorType
 from flagmega.ir.core.model import DType, IRModule, Node, TensorLayout, logical_type
+from flagmega.ir.fusion.op_fusion import has_ops
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, with_execution_mesh
 
 
@@ -93,3 +95,41 @@ def _match_hc_stream_collapse(
     chain = tuple(node_map[nid] for nid in (*dead, node.id))
     fused = with_execution_mesh(fused, ExecutionMesh.dynamic())
     return fused, tuple(dead), chain, "residual_stream_mix", "hc_stream_collapse"
+
+
+@register_fusion_matcher(name="FusePackedHcStreamCollapse", pattern="residual_stream_mix", egraph=False, order=27)
+def _match_packed_hc_stream_collapse(node, nodes, uses, protected):
+    match = _match_hc_stream_collapse(node, nodes, uses, protected)
+    if match is None:
+        return None
+    collapse, retired, chain, pattern, _ = match
+    norm, projection = (nodes[value] for value in collapse.inputs)
+    if (
+        projection.op != "math.matmul" or has_ops(projection.attrs)
+        or uses[projection.id] != 1 or projection.id in protected
+        or projection.attrs.get("transpose_a") or not projection.attrs.get("transpose_b")
+        or projection.attrs.get("activation_quantization") != "ggml_q8_1_fp32"
+    ):
+        return None
+    head, packed_weight = (nodes[value] for value in projection.inputs)
+    weight_type = logical_type(packed_weight.type)
+    head_type = logical_type(head.type)
+    width = logical_type(node.type).shape[-1].fixed_value
+    if (
+        not isinstance(weight_type, QuantizedTensorType) or weight_type.encoding.name != "iq4_xs"
+        or packed_weight.op != "tensors.quantize" or len(packed_weight.inputs) != 1
+        or head_type.rank != 2 or head_type.dtype != DType.FLOAT32 or head_type.layout != TensorLayout()
+        or head_type.shape[-1].fixed_value != 256
+        or width % 4 or len({norm.id, head.id, packed_weight.id}) != 3
+    ):
+        return None
+    body = collapse.attrs["region"]
+    projection_body = (replace(projection, metadata={}), *(n for n in body.nodes if n.op != "builtin.var"))
+    hint = {**collapse.attrs["schedule_hint"], "fusion_kind": "packed_hc_stream_collapse"}
+    fused = _build_region_node(
+        node.id, (norm, head, packed_weight), projection_body, (node.id,),
+        pattern=pattern, schedule_hint=hint, metadata=node.metadata,
+    )
+    return with_execution_mesh(fused, ExecutionMesh.dynamic()), (*retired, projection.id), (
+        projection, *chain
+    ), pattern, "packed_hc_stream_collapse"

@@ -103,3 +103,16 @@ variant = "tiled"
 use_kernel_decorator = true
 operands = ["residual", "branch", "gate", "weight", "updated", "normalized", "rows"]
 kwargs = { STREAMS = "streams", WIDTH = "width", TILE = "tile", EPSILON = "epsilon", WEIGHT_BIAS = "weight_bias", GATE_STRIDE = "gate_stride", GATE_OFFSET = "gate_col_offset", HAS_GATE_SCALE = "has_gate_scale", GATE_IN_SCALE = "gate_in_scale", GATE_OUT_SCALE = "gate_out_scale" }
+
+[[template_recipes]]
+path = "kernels/fused/packed_hc_stream_collapse/iq4_xs.py.jinja"
+kind = "native_call"
+header = "packed_hc_stream_collapse/iq4_xs platform=nvidia architecture=sm90"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.platforms.nvidia.sm90.packed_hc_stream_collapse"
+symbol = "packed_hc_stream_collapse"
+alias = "_packed_hc_stream_collapse"
+family = "packed_hc_stream_collapse"
+variant = "iq4_xs"
+use_kernel_decorator = true
+operands = ["head", "weights", "norm", "result", "rows"]
+kwargs = { WIDTH = "width", STREAMS = "streams", TILE = "tile", WARPS = "warps", ALIGNMENT = "weight_alignment", WIDE_HEAD = "wide_head", STREAM_SCALE = "stream_scale" }
