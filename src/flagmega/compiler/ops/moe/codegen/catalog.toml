@@ -91,7 +91,7 @@ symbol = "grouped_q4_0_gemv"
 family = "grouped_matmul"
 variant = "c220_q4_0_gemv"
 operands = ["source_ptr", "weights_ptr", "indices_ptr", "output_ptr"]
-kwargs = { EXPERTS = "experts", ROUTES = "routes", WIDTH = "width", K = "k", TILE_N = "tile", TILES_PER_PROGRAM = "tiles_per_program", SOURCE_ROUTE_STRIDE = "source_route_stride", SOURCE_FEATURE_STRIDE = "source_feature_stride", INDICES_STRIDE = "indices_stride", OUTPUT_ROUTE_STRIDE = "output_route_stride", OUTPUT_FEATURE_STRIDE = "output_feature_stride", ACCUMULATE_LANES = "accumulate_lanes?False", ALIGNED_HEADER = "aligned_header?False" }
+kwargs = { EXPERTS = "experts", ROUTES = "routes", WIDTH = "width", K = "k", TILE_N = "tile", TILES_PER_PROGRAM = "tiles_per_program", SOURCE_ROUTE_STRIDE = "source_route_stride", SOURCE_FEATURE_STRIDE = "source_feature_stride", INDICES_STRIDE = "indices_stride", OUTPUT_ROUTE_STRIDE = "output_route_stride", OUTPUT_FEATURE_STRIDE = "output_feature_stride", ACCUMULATE_LANES = "accumulate_lanes?False", ALIGNED_HEADER = "aligned_header?False", PLANAR = "planar?False" }
 
 [[template_recipes]]
 path = "kernels/moe/grouped_matmul/nvfp4_mma.py.jinja"

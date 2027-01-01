@@ -5,6 +5,6 @@
 id = "tir.reduce_sum.tiled_rows_short_middle_axis"
 family = "reduce_sum"
 variant = "tiled_rows"
-parameters = { elements_per_program = 2048, row_tile = 512 }
+parameters = { elements_per_program = 8192, row_tile = 2048 }
 contract = { indexing = "local" }
 facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }

@@ -60,3 +60,10 @@ class Ascend910Target(ConfiguredTarget):
         return replace(module, nodes=nodes)
 
     prepare_distribution_search = _ordinary_domains
+
+    def canonicalize_tir_weights(self, module, *, final=False):
+        if not final or self.codegen_backend not in (None, "triton"):
+            return module
+        from flagmega.compiler.targets.ascend.planar_q4_weights import canonicalize_ascend_planar_q4_weights
+
+        return canonicalize_ascend_planar_q4_weights(module, vector_cores=self.machine.capability.vector_core_num)

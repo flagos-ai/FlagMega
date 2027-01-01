@@ -88,3 +88,58 @@ def test_ascend_short_middle_axis_reduce_sum_uses_contiguous_tiled_rows(tmp_path
     ast.parse(source)
     assert "tle.gpu" not in source
     assert "tl.sum(_fm_values, 0)" in source
+    assert "tl.arange(0, 2048)" in source
+    assert "_fm_offsets[:, None] * 2048 + _fm_row[None, :]" in source
+
+
+@pytest.mark.parametrize(
+    ("width", "k", "expected_layout", "expected_symbol"),
+    [
+        (12288, 2048, "tiled_k_major", "_flagmega_ascend_tiled_planar_q4_0_gemv"),
+        (260, 8192, "matrix", "_flagmega_ascend_matrix_planar_q4_0_gemv"),
+    ],
+)
+def test_ascend_constant_q4_0_repacks_to_planar_layouts(tmp_path, width, k, expected_layout, expected_symbol):
+    class ConstProjection(ir.Module):
+        def forward(self):
+            source = self.input("source", ir.tensor_type("float32", (1, k)))
+            packed = self.weight("w", ir.tensor_type("uint8", (width, k // 32 * 18)), source="test.gguf", key="w")
+            weight = ir.F.tensors.quantize(
+                packed, encoding="q4_0", native_encoding="Q4_0", logical_dtype="float32", logical_width=k,
+            )
+            projected = ir.F.math.matmul(source, weight, transpose_b=True, activation_quantization="dynamic_fp8")
+            self.function("main", (source,), (projected,))
+
+    imported = ConstProjection(dialect="high_level", stage="imported", entry="main").build()
+    compiled = Compiler(CompileOptions(target="ascend-910", codegen_backend="triton")).compile(imported).module
+    assert any(
+        node.op == "tensors.repack"
+        and node.attrs.get("transform") == "q4_0_planar"
+        and node.attrs.get("options", {}).get("layout") == expected_layout
+        for recipe in compiled.constant_recipes
+        for node in recipe.nodes
+    )
+    package = render_triton_package(compiled, tmp_path)
+    source = read_program_sources(tmp_path, package)
+    ast.parse(source)
+    assert expected_symbol in source
+
+
+@pytest.mark.parametrize("shape", [(1, 9, 8192), (1, 8192, 9)])
+def test_ascend_2d_permute_uses_tiled_transpose(tmp_path, shape):
+    class Permute(ir.Module):
+        def forward(self):
+            value = self.input("value", ir.tensor_type("float32", shape))
+            output = ir.F.tensors.permute(value, axes=(0, 2, 1))
+            self.function("main", (value,), (output,))
+
+    imported = Permute(dialect="high_level", stage="imported", entry="main").build()
+    imported = with_execution_mesh(imported, ExecutionMesh.fixed((1,), axes=("b",)))
+    compiled = Compiler(CompileOptions(target="ascend-910", codegen_backend="triton")).compile(imported).module
+    assert any(sel.candidate_id == "tir.permute.c220_transpose_2d" for sel in compiled.selections)
+    package = render_triton_package(compiled, tmp_path)
+    kernel, = package["kernels"]
+    assert kernel["grid"] == [48, 1, 1]
+    source = read_program_sources(tmp_path, package)
+    ast.parse(source)
+    assert "transpose_2d_kernel" in source

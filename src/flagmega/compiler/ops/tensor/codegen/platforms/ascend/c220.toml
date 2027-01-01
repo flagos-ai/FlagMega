@@ -1,0 +1,11 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[[implementations]]
+id = "tir.permute.c220_transpose_2d"
+family = "permute"
+variant = "c220_transpose_2d"
+priority = 300
+parameters = { elements_per_program = 2048, tile_large = 128, vector_cores = "$vector_core_num", compute_num_warps = 32 }
+contract = { indexing = "local" }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }

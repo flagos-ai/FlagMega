@@ -28,8 +28,46 @@ def prepare_q8_1_fp32(source, prepared, K: tl.constexpr):
 
 
 @triton.jit
-def narrow_q4_gemv(prepared, weight, output, K: tl.constexpr, N: tl.constexpr):
-    if K % 512 == 0:
+def narrow_q4_gemv(prepared, weight, output, K: tl.constexpr, N: tl.constexpr, PLANAR: tl.constexpr = False):
+    if PLANAR:
+        groups: tl.constexpr = K // 32
+        code_stride: tl.constexpr = K // 2
+        scales = (weight + N * code_stride).to(tl.pointer_type(tl.float16))
+        if K <= 4096 and (groups & (groups - 1)) == 0:
+            group = tl.arange(0, groups)
+            lane = tl.arange(0, 16)
+            offsets = group[:, None] * 32 + lane[None, :]
+            x_lo = tl.load(prepared + offsets).to(tl.float32)
+            x_hi = tl.load(prepared + offsets + 16).to(tl.float32)
+            x_hi_delta = x_hi - 16.0 * x_lo
+            bias = -8.0 * tl.sum(x_lo + x_hi, axis=1)
+            code_lanes = tl.arange(0, code_stride)
+            for row in tl.range(tl.program_id(0), N, tl.num_programs(0)):
+                codes = tl.load(weight + row * code_stride + code_lanes).reshape((groups, 16))
+                scale = tl.load(scales + row * groups + group).to(tl.float32)
+                high_code = (codes.to(tl.int16) >> 4).to(tl.float32)
+                products = tl.fma(codes.to(tl.float32), x_lo, high_code * x_hi_delta)
+                tl.store(output + row, tl.sum((tl.sum(products, axis=1) + bias) * scale, axis=0))
+        else:
+            tile_groups: tl.constexpr = min(groups & -groups, 32)
+            group_lane = tl.arange(0, tile_groups)
+            code_lanes = tl.arange(0, tile_groups * 16)
+            lane = tl.arange(0, 16)
+            for row in tl.range(tl.program_id(0), N, tl.num_programs(0)):
+                acc = tl.zeros((tile_groups,), tl.float32)
+                for g in tl.range(0, groups, tile_groups):
+                    x_off = (g + group_lane[:, None]) * 32 + lane[None, :]
+                    x_lo = tl.load(prepared + x_off).to(tl.float32)
+                    x_hi = tl.load(prepared + x_off + 16).to(tl.float32)
+                    x_hi_delta = x_hi - 16.0 * x_lo
+                    bias = -8.0 * tl.sum(x_lo + x_hi, axis=1)
+                    codes = tl.load(weight + row * code_stride + g * 16 + code_lanes).reshape((tile_groups, 16))
+                    scale = tl.load(scales + row * groups + g + group_lane).to(tl.float32)
+                    high_code = (codes.to(tl.int16) >> 4).to(tl.float32)
+                    products = tl.fma(codes.to(tl.float32), x_lo, high_code * x_hi_delta)
+                    acc = tl.fma(tl.sum(products, axis=1) + bias, scale, acc)
+                tl.store(output + row, tl.sum(acc, axis=0))
+    elif K % 512 == 0:
         row_bytes: tl.constexpr = K // 32 * 18
         BLOCKS: tl.constexpr = 16 if K % 1024 == 0 else 8
         x0, x1, x2, x3 = load_q4_burst_activation(prepared, K)

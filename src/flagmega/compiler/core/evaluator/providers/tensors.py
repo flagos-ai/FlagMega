@@ -12,7 +12,12 @@ from flagmega.compiler.core.evaluator.providers.quantized_tensor import (
     reference_quantize,
 )
 from flagmega.compiler.core.evaluator.providers.registry import register_evaluator, weight_transform
-from flagmega.ir.formats.weight_storage import swap_nibbles, swizzle_block_scale, unswizzle_block_scale
+from flagmega.ir.formats.weight_storage import (
+    q4_0_to_planar,
+    swap_nibbles,
+    swizzle_block_scale,
+    unswizzle_block_scale,
+)
 from flagmega.ir.ops.tensors.broadcast_to import _input_physical_shape
 from flagmega.ir.types import DType, VectorType
 from flagmega.ir.types.axis import normalize_axis
@@ -91,6 +96,8 @@ def evaluate_weight_storage_recipe(cls, node, arguments, context):
                                dtype=context.torch_dtype(DType(options["dtype"])))
     if transform == "u8_as_f16":
         return arguments[0].to(context.torch_dtype(DType.FLOAT16)).add_(256)
+    if transform == "q4_0_planar":
+        return q4_0_to_planar(arguments[0], **node.attrs.get("options", {}))
     return weight_transform(transform)(cls, node, arguments, context)
 
 

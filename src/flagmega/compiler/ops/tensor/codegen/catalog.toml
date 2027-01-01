@@ -78,6 +78,19 @@ use_kernel_decorator = true
 operands = ["source", "indices", "result", "rows", "tokens"]
 kwargs = { WIDTH = "width", TILE = "tile" }
 
+[[template_recipes]]
+path = "kernels/tensor/permute/platforms/ascend/c220/c220_transpose_2d.py.jinja"
+kind = "native_call"
+header = "permute/c220_transpose_2d platform=ascend architecture=c220"
+module = "flagmega.compiler.ops.tensor.codegen.triton.kernels.platforms.ascend.c220.transpose_2d"
+symbol = "transpose_2d_kernel"
+alias = "_transpose_2d_kernel"
+family = "permute"
+variant = "c220_transpose_2d"
+use_kernel_decorator = true
+operands = ["source", "result"]
+kwargs = { SRC_ROWS = "src_rows", SRC_COLS = "src_cols", TILE_LARGE = "tile_large", SMALL_PAD = "small_pad", ROW_IS_SMALL = "row_is_small" }
+
 [[shared_templates]]
 family = "pad"
 variant = "portable"

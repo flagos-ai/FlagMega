@@ -326,24 +326,9 @@ def reduce_sum_call(raw):
                                     dynamic_rows=bool(axes) and raw["variant"] in ("portable", "local")
                                     and bool(raw.get("dynamic_active_prefix", False)))
     if raw["variant"] == "tiled_rows":
-        row_tile = int(raw["parameters"]["row_tile"])
-        if row_tile <= 0 or row_tile & (row_tile - 1):
-            raise CodegenError("A reduction row tile must be a positive power of two.")
-        # Spend the existing element budget on independent rows when K is short.
-        # Large K retains the original one-row reduction and register footprint.
-        row_tile = min(row_tile, 1 << (max(domain["rows"], 1) - 1).bit_length(),
-                       int(raw["parameters"]["elements_per_program"]) // domain["tile"])
-        src_abi, budget = source["abi"], int(raw["parameters"]["elements_per_program"])
-        td = local_reduction_domain(src_abi, axes, budget, row_index="_fm_row[:, None]",
-                                    reduction_index="_fm_offsets[None, :]", lane_wise=True)
-        cd = local_reduction_domain(src_abi, axes, budget, row_index="_fm_row[None, :]",
-                                    reduction_index="_fm_offsets[:, None]", lane_wise=True)
-        t_off, c_off = (
-            emit_local_scalar_offset(src_abi, d["coordinates"], lane_coordinate=d.get("lane_coordinate"))
-            for d in (td, cd)
-        )
-        tiled = {"row_tile": row_tile, "tiled_active": td["active"], "col_major_tiled_active": cd["active"],
-                 "tiled_source_offset": t_off, "col_major_tiled_source_offset": c_off}
+        from flagmega.compiler.ops.elementwise.codegen.triton.reduce_tiled import encode_tiled_rows_reduction
+
+        tiled = encode_tiled_rows_reduction(raw, source, result, axes, domain)
     output_coordinates = (tuple("0" if axis in axes else coordinate
                                 for axis, coordinate in enumerate(domain["coordinates"]))
                           if attrs["keep_dims"] else domain["outer_coordinates"])
@@ -411,10 +396,16 @@ def reduce_sum_call(raw):
                 result["abi"], vec_out_coords, lane_coordinate=lane_coordinate,
             ),
         }
+    result_offset = tiled.pop(
+        "direct_result_offset",
+        emit_local_scalar_offset(result["abi"], output_coordinates, lane_coordinate=lane_coordinate),
+    )
+    direct_outer_active = tiled.pop("direct_outer_active", None)
     return {
         **program,
         **domain,
         **tiled,
+        **({"outer_active": direct_outer_active} if direct_outer_active is not None else {}),
         "identity": not axes,
         "identity_tile": min(maximum_tile, 1 << (max(domain["rows"], 1) - 1).bit_length()) if not axes else 1,
         "scalar_value": scalar_value,
@@ -422,7 +413,7 @@ def reduce_sum_call(raw):
         "source_offset": emit_local_scalar_offset(source["abi"], domain["coordinates"],
                                                    lane_coordinate=domain.get("lane_coordinate")),
         "result": _pointer(result),
-        "result_offset": emit_local_scalar_offset(result["abi"], output_coordinates, lane_coordinate=lane_coordinate),
+        "result_offset": result_offset,
         "writer_active": _canonical_writer_active(result["abi"]),
     }
 

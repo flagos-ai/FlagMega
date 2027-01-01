@@ -13,6 +13,42 @@ from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.p
 )
 from flagmega.compiler.ops.matmul.codegen.triton.kernels.portable.fp8_roundtrip import fp8_roundtrip
 
+_HAS_EXTRACT_SLICE = tl.constexpr(extract_slice is not None)
+
+
+@triton.jit
+def _slice_planar_2d(table, start, COUNT: tl.constexpr, WIDTH: tl.constexpr):
+    if _HAS_EXTRACT_SLICE:
+        return extract_slice(table, (start, 0), (COUNT, WIDTH), (1, 1))
+    indices = tl.broadcast_to((start + tl.arange(0, COUNT))[:, None], (COUNT, WIDTH))
+    return tl.gather(table, indices, 0)
+
+
+@triton.jit
+def _slice_planar_1d(table, start, COUNT: tl.constexpr):
+    if _HAS_EXTRACT_SLICE:
+        return extract_slice(table, (start,), (COUNT,), (1,))
+    return tl.gather(table, start + tl.arange(0, COUNT), 0)
+
+
+@triton.jit
+def _load_planar_q4_activation(source, K: tl.constexpr):
+    blocks: tl.constexpr = K // 32
+    padded_blocks: tl.constexpr = triton.next_power_of_2(blocks)
+    group = tl.arange(0, padded_blocks)
+    lane = tl.arange(0, 16)
+    offsets = group[:, None] * 32 + lane[None, :]
+    if blocks == padded_blocks:
+        x_lo = tl.load(source + offsets).to(tl.float32)
+        x_hi = tl.load(source + offsets + 16).to(tl.float32)
+    else:
+        active = group[:, None] < blocks
+        x_lo = tl.load(source + offsets, active, 0.0).to(tl.float32)
+        x_hi = tl.load(source + offsets + 16, active, 0.0).to(tl.float32)
+    x_hi_delta = x_hi - 16.0 * x_lo
+    bias = -8.0 * tl.sum(x_lo + x_hi, axis=1)
+    return x_lo, x_hi_delta, bias
+
 
 @triton.jit
 def prepare_q4_fp8(source, prepared):
@@ -199,9 +235,9 @@ def _tiled_planar_q4_0_tile(weight, x_lo, x_hi_delta, bias, tile, col_start,
             )
             packed = tl.load(code_ptr)
             scale = tl.load(scales + (block_base + group) * TILE_N + cols)
-            lo = extract_slice(x_lo, (group, 0), (1, 16), (1, 1)).reshape((16, 1))
-            hi = extract_slice(x_hi_delta, (group, 0), (1, 16), (1, 1)).reshape((16, 1))
-            correction = extract_slice(bias, (group,), (1,), (1,))
+            lo = _slice_planar_2d(x_lo, group, 1, 16).reshape((16, 1))
+            hi = _slice_planar_2d(x_hi_delta, group, 1, 16).reshape((16, 1))
+            correction = _slice_planar_1d(bias, group, 1)
             high_code = (packed.to(tl.int16) >> 4).to(tl.float32)
             products = tl.fma(packed.to(tl.float32), lo, high_code * hi)
             acc = tl.fma(tl.sum(products, axis=0) + correction, scale.to(tl.float32), acc)
@@ -215,9 +251,9 @@ def _tiled_planar_q4_0_tile(weight, x_lo, x_hi_delta, bias, tile, col_start,
                         + tl.arange(0, groups)[:, None] * TILE_N + cols[None, :])
         high_code = (packed.to(tl.int16) >> 4).reshape((groups, 16, WIDTH))
         packed = packed.reshape((groups, 16, WIDTH))
-        lo = extract_slice(x_lo, (group, 0), (groups, 16), (1, 1))
-        hi = extract_slice(x_hi_delta, (group, 0), (groups, 16), (1, 1))
-        correction = extract_slice(bias, (group,), (groups,), (1,))
+        lo = _slice_planar_2d(x_lo, group, groups, 16)
+        hi = _slice_planar_2d(x_hi_delta, group, groups, 16)
+        correction = _slice_planar_1d(bias, group, groups)
         products = tl.fma(packed.to(tl.float32), lo[:, :, None],
                           high_code.to(tl.float32) * hi[:, :, None])
         acc = tl.fma(tl.sum(products, axis=1) + correction[:, None], scale.to(tl.float32), acc)
@@ -228,17 +264,7 @@ def _tiled_planar_q4_0_tile(weight, x_lo, x_hi_delta, bias, tile, col_start,
 def tiled_planar_q4_0_gemv(source, weight, destination, row_start, row_step,
                           K: tl.constexpr, N: tl.constexpr, TILE_N: tl.constexpr,
                           TILE_K: tl.constexpr, TAIL_N: tl.constexpr = 0):
-    padded_k: tl.constexpr = triton.next_power_of_2(K)
-    lanes = tl.arange(0, padded_k)
-    x = tl.load(source + lanes) if padded_k == K else tl.load(source + lanes, lanes < K, other=0)
-    x = x.to(tl.float32).reshape((padded_k // 32, 32))
-    x_lo = extract_slice(x, (0, 0), (padded_k // 32, 16), (1, 1))
-    x_hi = extract_slice(x, (0, 16), (padded_k // 32, 16), (1, 1))
-    # For a packed byte p = lo + 16 * hi, the signed dot is
-    # p * x_lo + hi * (x_hi - 16 * x_lo) - 8 * (x_lo + x_hi).
-    # Evaluate the coefficient and the group correction once per program.
-    x_hi_delta = x_hi - 16.0 * x_lo
-    bias = -8.0 * tl.sum(x_lo + x_hi, axis=1)
+    x_lo, x_hi_delta, bias = _load_planar_q4_activation(source, K)
     tiles: tl.constexpr = N // TILE_N
     full_tiles = tiles // row_step * row_step if TAIL_N else tiles
     cols = tl.arange(0, TILE_N)
@@ -259,6 +285,42 @@ def tiled_planar_q4_0_gemv(source, weight, destination, row_start, row_step,
             logits = _tiled_planar_q4_0_tile(weight, x_lo, x_hi_delta, bias, tile, col_start,
                                              K, N, TILE_N, TILE_K, TAIL_N)
             tl.store(destination + tile * TILE_N + col_start + tl.arange(0, TAIL_N), logits)
+
+
+@triton.jit
+def matrix_planar_q4_0_gemv(source, weight, destination, row_start, row_step,
+                            K: tl.constexpr, N: tl.constexpr, TILE_N: tl.constexpr,
+                            TILE_K: tl.constexpr):
+    """Persistent vector GEMV over matrix-planar Q4_0 weights."""
+    groups: tl.constexpr = TILE_K // 32
+    k_blocks: tl.constexpr = K // 32
+    code_stride: tl.constexpr = K // 2
+    x_lo, x_hi_delta, bias = _load_planar_q4_activation(source, K)
+    scales = (weight + N * code_stride).to(tl.pointer_type(tl.float16))
+    code_lanes = tl.arange(0, groups * 16)
+    group_lanes = tl.arange(0, groups)
+    for start in tl.range(row_start * TILE_N, N, row_step * TILE_N):
+        rows = start + tl.arange(0, TILE_N)
+        row_mask = rows < N
+        row_i = rows.to(tl.int64) if N * code_stride > 2**31 else rows
+        acc = tl.zeros((TILE_N, groups), tl.float32)
+        for k_block in tl.range(0, k_blocks, groups):
+            code_ptr = weight + row_i[:, None] * code_stride + k_block * 16 + code_lanes[None, :]
+            scale_ptr = scales + row_i[:, None] * k_blocks + k_block + group_lanes[None, :]
+            if N % TILE_N:
+                codes = tl.load(code_ptr, row_mask[:, None], other=0)
+                scale = tl.load(scale_ptr, row_mask[:, None], other=0.0).to(tl.float32)
+            else:
+                codes = tl.load(code_ptr)
+                scale = tl.load(scale_ptr).to(tl.float32)
+            packed = codes.reshape((TILE_N, groups, 16))
+            lo = _slice_planar_2d(x_lo, k_block, groups, 16)
+            hi = _slice_planar_2d(x_hi_delta, k_block, groups, 16)
+            correction = _slice_planar_1d(bias, k_block, groups)
+            high_code = (packed.to(tl.int16) >> 4).to(tl.float32)
+            products = tl.fma(packed.to(tl.float32), lo[None, :, :], high_code * hi[None, :, :])
+            acc = tl.fma(tl.sum(products, axis=2) + correction[None, :], scale, acc)
+        tl.store(destination + rows, tl.sum(acc, axis=1), mask=row_mask if N % TILE_N else None)
 
 
 @triton.jit

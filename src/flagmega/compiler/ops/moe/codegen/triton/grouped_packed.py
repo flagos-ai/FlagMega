@@ -48,6 +48,8 @@ def bind_grouped_packed(parameters, source, weights, indices, result, routes, wi
         }
     if parameters.get("aligned_iq4_words"):
         refinements["aligned_words"] = weights["abi"].get("alignment_bytes", 1) % 4 == 0
+    if parameters.get("planar_q4_0_layout") == "matrix":
+        refinements["planar"] = True
     return {
         **refinements,
         "source_ptr": _pointer(source), "weights_ptr": _pointer(weights),

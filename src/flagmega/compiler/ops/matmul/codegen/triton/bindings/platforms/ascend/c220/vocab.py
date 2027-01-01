@@ -32,11 +32,29 @@ def encode_q4_vocab(raw, source, result, width, k):
     ):
         raise CodegenError("Ascend packed Q4_0 vocabulary GEMV requires complete contiguous rows.")
     params = raw["parameters"]
-    tile = params["vocab_tile"]
-    cores = min(int(params["vector_cores"]), -(-width // tile))
+    vector_cores = int(params["vector_cores"])
+    planar_layout = params.get("planar_q4_0_layout")
+    if planar_layout == "tiled_k_major":
+        tile = int(params["planar_q4_0_tile_n"])
+        tile_k = min(k, 32 if tile >= 512 else (64 if tile == 256 else (128 if tile == 128 else 256)))
+        tile_k = min(tile_k, k & -k)
+        tiles = width // tile
+        tail_n = 64 if tile >= 512 else (tile // 2 if tiles % vector_cores and tile >= 32 else 0)
+        cores = min(vector_cores, tiles)
+    elif planar_layout == "matrix":
+        tile = next((t for t in (16, 8, 4, 2, 1) if -(-width // t) >= vector_cores), 1)
+        tile_k = min(k, k & -k, 1024 if tile <= 4 else (512 if tile <= 8 else 256))
+        tail_n = 0
+        cores = min(vector_cores, -(-width // tile))
+    else:
+        tile = params["vocab_tile"]
+        tile_k = params["vocab_block_tile"] * 32
+        tail_n = 0
+        cores = min(vector_cores, -(-width // tile))
     warps = params["compute_num_warps"]
     return {
         "width": width, "k": k, "tile": tile, "block_tile": params["vocab_block_tile"], "cores": cores,
+        "planar_layout": planar_layout, "planar_tile_k": tile_k, "planar_tail_n": tail_n,
         "source_ptr": _pointer(source), "weight_ptr": _pointer(codes),
         "prepared_ptr": _pointer(prepared), "output_ptr": _pointer(result),
         "native_phases": (

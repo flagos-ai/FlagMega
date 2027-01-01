@@ -38,6 +38,7 @@ def encode_narrow_q4(raw, source, result, width, k):
     return {
         "width": width,
         "k": k,
+        "planar": params.get("planar_q4_0_layout") == "matrix",
         "source_ptr": _pointer(source),
         "weight_ptr": _pointer(weight),
         "prepared_ptr": _pointer(prepared),
