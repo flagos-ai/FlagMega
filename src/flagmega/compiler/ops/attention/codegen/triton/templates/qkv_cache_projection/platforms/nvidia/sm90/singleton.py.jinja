@@ -20,7 +20,7 @@ from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm90.d
 
 {% for call in render_calls if call.family == "qkv_cache_projection" and call.variant == "singleton" %}
 {% set pipelined = (handles_pdl | default(false)) and (call.pipelined_qkv_weights | default(false)) %}
-{{ entry.kernel_decorator(call) }}
+{{ entry.kernel_decorator(call, prefer_inline=(launch_pdl | default(false))) }}
 def {{ call.symbol }}({{ call.signature }}):
     HALF: tl.constexpr = {{ call.head_dim // 2 }}
     Q_PAIRS: tl.constexpr = {{ call.query_heads }} * HALF
