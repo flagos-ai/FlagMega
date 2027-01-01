@@ -24,7 +24,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% if call.family == "dense_matmul_glu" %}
     _fm_up_acc = tl.full(({{ call.tile_n }}, {{ call.block_k }}), 0, tl.float32)
 {% endif %}
-    for _fm_block in tl.range(0, {{ (call.k + call.block_k - 1) // call.block_k }}):
+    for _fm_block in tl.range(0, {{ (call.k + call.block_k - 1) // call.block_k }}{% if call.num_stages | default(none) %}, num_stages={{ call.num_stages }}{% endif %}):
         _fm_k = _fm_block * {{ call.block_k }} + _fm_cols
         _fm_x = tl.load({{ call.source }} + ({{ call.source_offset }}), mask={{ call.source_active }}, other=0.0{% if call.eviction_policy %}, eviction_policy="evict_last"{% endif %}).to(tl.float32)
         _fm_k = _fm_k[None, :]
@@ -32,7 +32,7 @@ def {{ call.symbol }}({{ call.signature }}):
         _fm_w = tl.load({{ call.weight }} + ({{ call.weight_offset }}), _fm_mask, 0{% if call.eviction_policy %}, eviction_policy="{{ call.eviction_policy }}"{% endif %}).to(tl.float32)
         _fm_acc = tl.fma(_fm_x[None, :], _fm_w, _fm_acc)
 {% if call.family == "dense_matmul_glu" %}
-        _fm_up = tl.load({{ call.up_weight }} + ({{ call.up_offset }}), _fm_mask, 0).to(tl.float32)
+        _fm_up = tl.load({{ call.up_weight }} + ({{ call.up_offset }}), _fm_mask, 0{% if call.eviction_policy %}, eviction_policy="{{ call.eviction_policy }}"{% endif %}).to(tl.float32)
         _fm_up_acc = tl.fma(_fm_x[None, :], _fm_up, _fm_up_acc)
 {% endif %}
     _fm_n = _fm_rows

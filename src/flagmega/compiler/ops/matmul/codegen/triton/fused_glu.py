@@ -14,17 +14,20 @@ from flagmega.ir import logical_type
 @register_fused_region_provider("paired_dense_glu")
 def propose_dense_glu_region(node, context, _hint):
     family = "dense_matmul_glu"
+    width = logical_type(node.type).shape[-1].fixed_value
+    source_width = logical_type(context.module.node_map[node.inputs[0]].type).shape[-1].fixed_value
     implementations = tuple(
         impl for impl in context.implementations(family, node=node)
         if "paired_dense_glu" in impl.contract.get("fusion_kinds", ())
+        and impl.contract.get("required_n_extent", width) == width
+        and impl.contract.get("required_k_extent", source_width) == source_width
     )
     if not implementations:
         return None
-    implementation = implementations[0]
-    width = logical_type(node.type).shape[-1].fixed_value
+    tile = implementations[0].parameters["tile_n"]
     return propose_ragged(
-        node, context, family, width, tile=implementation.parameters["tile_n"],
-        implementations=(implementation,),
+        node, context, family, width, tile=tile,
+        implementations=tuple(impl for impl in implementations if impl.parameters["tile_n"] == tile),
     )
 
 

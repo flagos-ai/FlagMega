@@ -317,6 +317,15 @@ num_warps = 2
 rationale = "Stream aligned Q6_K block pairs through two warps using shared packed Q8_1 activations."
 
 [[implementations]]
+id = "tir.dense_matmul_glu.sm90_split_n_gemv_pipelined"
+family = "dense_matmul_glu"
+variant = "split_n_gemv"
+requires = ["ptx"]
+parameters = { tile_n = 8, block_k = 512, compute_num_warps = 4, num_stages = 3, eviction_policy = "evict_first" }
+contract = { fusion_kinds = ["paired_dense_glu"], supports_task_launch_recipe = true, requires_dynamic_mesh = true, required_n_extent = 8192, required_k_extent = 2048 }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[implementations]]
 id = "tir.dense_matmul_glu.sm90_split_n_gemv"
 family = "dense_matmul_glu"
 variant = "split_n_gemv"
