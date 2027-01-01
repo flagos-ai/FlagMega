@@ -48,3 +48,34 @@ def enable_bounded_pdl(projected):
     for launch in launches:
         if launch["entry_symbol"] in entries:
             launch["launch_pdl"] = True
+
+    _mark_readonly_prefetch_predecessors(projected, entries)
+
+
+def _mark_readonly_prefetch_predecessors(projected, entries):
+    """Allow an early trigger only when every invocation leads to independent prefetch."""
+    programs = projected["programs"]
+    prefetch_entries = {
+        program["symbol"] for program in programs
+        if program.get("handles_pdl") and len(program["render_calls"]) == 1
+        and program["render_calls"][0].get("readonly_pdl_prefetch")
+    }
+    if not prefetch_entries:
+        return
+    launches = projected["kernels"]
+    ordered = tuple(
+        launch["entry_symbol"] in entries and not launch.get("dynamic_grid_expressions")
+        and not any(value for key, value in launch.items() if key.startswith(("fork_", "join_")))
+        for launch in launches
+    )
+    successors = {
+        index for index, following in enumerate(launches[1:])
+        if ordered[index] and ordered[index + 1] and following["entry_symbol"] in prefetch_entries
+    }
+    eligible = {launches[index]["entry_symbol"] for index in successors}
+    eligible.difference_update(
+        launch["entry_symbol"] for index, launch in enumerate(launches) if index not in successors
+    )
+    for program in programs:
+        if program["symbol"] in eligible and not program.get("handles_pdl"):
+            program["release_for_readonly_prefetch"] = True

@@ -328,7 +328,7 @@ def _split_n_gemv_call(raw, *, operands=None):
                 and int(buffer["abi"].get("alignment_bytes", 1)) >= 16
                 for buffer, shape in dense_rows
             ):
-                epilogue.update(handles_pdl=True, pipelined_dense_glu=True)
+                epilogue.update(handles_pdl=True, pipelined_dense_glu=True, readonly_pdl_prefetch=True)
     return {
         **epilogue,
         "weight_offset_2d": weight_offset_2d,

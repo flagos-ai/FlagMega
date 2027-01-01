@@ -71,11 +71,11 @@ def dense_residual_call(raw):
                 or stats_abi["scalar_storage_strides"][-1] != 1):
             raise CodegenError("Dense residual square sums require one complete FP32 output per projection tile.")
         tile["stats_out"] = _pointer(stats)
+    preload = (raw["parameters"].get("pdl_weight_preload") == 1
+               and weight["actual"] in raw.get("readonly_inputs", ()))
     return {
         **tile, "residual": _pointer(residual), "residual_offset": access["offset"],
-        "handles_pdl": (
-            raw["parameters"].get("pdl_weight_preload") == 1
-            and weight["actual"] in raw.get("readonly_inputs", ())
-        ),
+        "handles_pdl": preload,
+        "readonly_pdl_prefetch": preload,
         "residual_active": access["active"], "residual_first": raw["semantic_attrs"]["residual_first"],
     }

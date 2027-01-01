@@ -138,3 +138,31 @@ def test_optional_static_pdl_checks_final_schedule(fields, runtime_symbols, elig
 def test_hygiene():
     report = scan_source_hygiene(Path(__file__).resolve().parents[3])
     assert not report["violations"]
+
+
+@pytest.mark.parametrize("case", ["readonly", "no_prefetch", "stream", "dynamic", "fork", "reused"])
+def test_early_pdl_release_requires_a_readonly_prefetch_successor(case):
+    from flagmega.compiler.core.codegen.triton.programs.structured.pdl import enable_bounded_pdl
+
+    producer = {"symbol": "producer", "render_calls": []}
+    consumer = {
+        "symbol": "consumer",
+        "render_calls": [{"handles_pdl": True, "readonly_pdl_prefetch": case != "no_prefetch"}],
+    }
+    launches = [
+        {
+            "entry_symbol": name, "program_kind": "ordinary", "invocation_kind": "program",
+            "requires_grid_wide_sync": False,
+        }
+        for name in ("producer", "consumer")
+    ]
+    if case == "stream":
+        launches[1]["stream_index"] = 1
+    if case == "dynamic":
+        launches[1]["dynamic_grid_expressions"] = (("tokens",),)
+    if case == "fork":
+        launches[0]["fork_shared"] = True
+    if case == "reused":
+        launches.append(launches[0].copy())
+    enable_bounded_pdl({"programs": [producer, consumer], "kernels": launches})
+    assert producer.get("release_for_readonly_prefetch", False) is (case == "readonly")
