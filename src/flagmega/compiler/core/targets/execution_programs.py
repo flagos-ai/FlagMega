@@ -366,7 +366,9 @@ def _extend_program_group(
         kind = KernelProgramKind.ORDINARY
     # Native phase entries and independent tiles own their launches.
     # Compatible fixed single-CTA calls can share the entry launch.
-    single_cta_entry = (ordinary and getattr(target, "merge_single_cta_entry", True)
+    single_cta_entry = ((ordinary or (module.metadata.get("single_gpu_ordinary_decode") is True
+                                      and module.metadata.get("nvidia_pdl") is True))
+                        and getattr(target, "merge_single_cta_entry", True)
                         and name == module.entry and identity not in isolated
                         and mesh.fixed_size == 1 and geometry in (None, (1, 1, 1)))
     if single_cta_entry:
@@ -375,10 +377,11 @@ def _extend_program_group(
     stream_key = None if stream_ctx is None else stream_ctx["lanes"].get(identity)
     binding = None if stream_ctx is None else stream_ctx["bindings"].get(identity)
     binding_node = None if binding is None else binding.node_id
-    key = (mesh.fusion_key, kind, requested_warps, maxnreg, geometry, static_shared,
+    mesh_key = ("single_cta_entry",) if single_cta_entry else mesh.fusion_key
+    key = (mesh_key, kind, requested_warps, maxnreg, geometry, static_shared,
            stream_key,
            identity if (isolate_calls and not single_cta_entry) or identity in isolated else None)
-    must_split = group is None or mesh.fusion_key is None or group['key'] != key
+    must_split = group is None or mesh_key is None or group['key'] != key
     if not must_split and stream_ctx is not None:
         same_scheduled_node = binding_node is not None and binding_node == group['last_binding_node']
         if (

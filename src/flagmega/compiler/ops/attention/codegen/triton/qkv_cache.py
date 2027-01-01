@@ -14,7 +14,7 @@ from flagmega.compiler.core.codegen.triton.families.bindings.common import (
 from flagmega.compiler.core.codegen.triton.families.selection.core import propose_ragged
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_local_scalar_offset
 from flagmega.compiler.ops.fused.codegen.triton.select import register_fused_region_provider
-from flagmega.ir import Node
+from flagmega.ir import Node, logical_type
 
 _FAMILY = "qkv_cache_projection"
 
@@ -24,9 +24,16 @@ def propose_singleton_qkv_cache(node: Node, context, hint: Mapping[str, object])
     impls = context.implementations(_FAMILY, node=node)
     if not impls:
         return None
-    work = (int(hint["query_heads"]) + 2 * int(hint["num_kv_heads"])) * (int(hint["head_dim"]) // 2)
+    head_dim = int(hint["head_dim"])
+    work = (int(hint["query_heads"]) + 2 * int(hint["num_kv_heads"])) * (head_dim // 2)
+    hidden_size = logical_type(context.module.node_map[node.inputs[0]].type).shape[-1].fixed_value
+    preferred_tile = 2 if work >= 1024 and hidden_size == 2048 and head_dim == 64 else 4
+    selected = next(
+        (impl for impl in impls if impl.parameters["tile_pairs"] == preferred_tile),
+        impls[0],
+    )
     return propose_ragged(
-        node, context, _FAMILY, work, tile=impls[0].parameters["tile_pairs"], implementations=impls[:1],
+        node, context, _FAMILY, work, tile=selected.parameters["tile_pairs"], implementations=(selected,),
     )
 
 
@@ -62,8 +69,9 @@ def singleton_qkv_cache_call(raw):
     weights = ((q[0], int(attrs["query_heads"])), (k[0], int(attrs["num_kv_heads"])),
                (v[0], int(attrs["num_kv_heads"])))
     if (
-        norm_args and params.get("pdl_weight_preload") in (2, 4) and width == 2048
-        and params["tile_pairs"] == 4 and params["block_k"] == 256 and params["num_warps"] == 4
+        norm_args and params.get("pdl_weight_preload") in (2, 3, 4) and width == 2048
+        and params["tile_pairs"] in (2, 4) and params["block_k"] in (256, 512)
+        and params["num_warps"] == params["tile_pairs"]
         and all(weight["actual"] in raw.get("readonly_inputs", ()) for weight, _ in weights)
     ):
         head_dim = int(attrs["head_dim"])
@@ -77,7 +85,11 @@ def singleton_qkv_cache_call(raw):
             and int(weight["abi"].get("alignment_bytes", 1)) >= 16
             for weight, heads in weights
         ):
-            norm_args.update(handles_pdl=True, pipelined_qkv_weights=int(params["pdl_weight_preload"]))
+            norm_args.update(
+                handles_pdl=True,
+                pipelined_qkv_weights=int(params["pdl_weight_preload"]),
+                norm_scale_preload=norm_scale[0][0]["actual"] in raw.get("readonly_inputs", ()),
+            )
     return {
         **norm_args,
         "hidden": _pointer(x[0]),

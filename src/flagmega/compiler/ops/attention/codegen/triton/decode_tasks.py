@@ -34,6 +34,7 @@ def prepare_cooperative_decode(module, catalog):
         )
         if (
             node.op in families
+            and not (node.op == "nn.rotary_embedding" and module.metadata.get("single_gpu_ordinary_decode") is True)
             and node.metadata.get("kernel_program_kind") is None
             and effective_execution_mesh(module, node) is None
             and _is_single_token_task(node, module)
@@ -104,6 +105,18 @@ def propose_decode_tasks(node, context, family, tokens, *, heads=1, implementati
             facts={"requires": ("cooperative_grid", "grid_sync"), "uses_entry_grid": True},
         )
         return TritonCandidateProposal((selected,), selected.id)
+    if (
+        family == "rotary_positions"
+        and tokens.is_fixed and tokens.fixed_value == 1
+        and context.module.metadata.get("single_gpu_ordinary_decode") is True
+        and ((mesh := effective_execution_mesh(context.module, node)) is None or mesh.fixed_size == 1)
+    ):
+        from flagmega.compiler.core.codegen.triton.families.selection.core import _proposal
+
+        candidates = implementations or context.implementations(family, node=node)
+        if candidates:
+            selected = context.configure_implementation(candidates[0], semantic_parameters=parameters or {})
+            return _proposal((selected,))
     return propose_ragged(
         node, context, family, tokens * heads,
         implementations=implementations, semantic_parameters=parameters,

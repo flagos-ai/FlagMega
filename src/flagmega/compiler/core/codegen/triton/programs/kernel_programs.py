@@ -110,6 +110,10 @@ def describe_kernel_programs(module, plan, descriptor):
             return _project_inline_f16_arguments(projected)
         if module.metadata.get("nvidia_pdl") or _can_enable_static_pdl(module, descriptor, projected):
             enable_bounded_pdl(projected)
+        from .structured.pdl import attach_device_ragged_state_advance, attach_pdl_norm_sum_sq
+
+        attach_device_ragged_state_advance(module, descriptor, projected)
+        attach_pdl_norm_sum_sq(module, descriptor, projected)
         return projected
     requested = module.metadata.get("kernel_program_partition")
     if raw is None:

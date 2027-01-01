@@ -1,0 +1,29 @@
+# flagmega-kernel: dense_rms_logits_argmax/pdl_vocab platform=nvidia arch=sm90
+{% for call in render_calls | default([]) if call.family == "dense_rms_logits_argmax" and call.variant == "pdl_vocab" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm90.dense_vocab_pdl import (
+    dense_vocab_pdl as _dense_vocab_pdl,
+)
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _dense_vocab_pdl(
+        {{ call.x_ptr }},
+        {{ call.norm_weight_ptr }},
+        {{ call.weight_ptr }},
+        {{ call.logits_ptr }},
+        {{ call.next_token_ptr }},
+        {{ call.partials_ptr }},
+        {{ call.vocab }},
+        {{ call.k }},
+        {{ call.tile_n }},
+        {{ call.block_k }},
+        {{ call.num_warps }},
+        {{ call.prefetch }},
+        {{ call.grid_p }},
+        {{ call.epsilon }},
+        {{ call.weight_bias }},
+        {{ "True" if call.round_bf16 else "False" }},
+        {{ "True" if (launch_pdl | default(false)) else "False" }},
+        {{ "True" if (call.use_sum_sq | default(false)) else "False" }},
+    )
+
+{% endfor %}

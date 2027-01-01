@@ -323,7 +323,7 @@ variant = "split_n_gemv"
 requires = ["ptx"]
 parameters = { tile_n = 8, block_k = 256, compute_num_warps = 8, pdl_weight_preload = 2 }
 contract = { fusion_kinds = ["paired_dense_glu", "rms_paired_dense_glu"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
-facts = { required_codegen_backend = "triton", isolated_launch = true }
+facts = { required_codegen_backend = "triton", isolated_launch = true, default_maxnreg = 64 }
 
 [[implementations]]
 id = "tir.dense_matmul_glu.sm90_split_n_gemv_grouped"
@@ -341,4 +341,32 @@ variant = "split_n_gemv"
 requires = ["ptx"]
 parameters = { pdl_weight_preload = 1, stats_tile_n = 8, warp_row_fold = true }
 contract = { fusion_kinds = ["dense_projection_residual"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
-facts = { required_codegen_backend = "triton", isolated_launch = true }
+facts = { required_codegen_backend = "triton", isolated_launch = true, default_maxnreg = 128 }
+
+[[implementations]]
+id = "tir.dense_matmul_residual.sm90_pdl_down_gemv"
+family = "dense_matmul_residual"
+variant = "split_n_gemv"
+requires = ["ptx"]
+parameters = { tile_n = 2, block_k = 1024, compute_num_warps = 4, pdl_weight_preload = 3 }
+contract = { fusion_kinds = ["dense_projection_residual"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
+facts = { required_codegen_backend = "triton", isolated_launch = true, default_maxnreg = 64 }
+
+[[implementations]]
+id = "tir.dense_matmul_residual.sm90_pdl_o_gemv"
+family = "dense_matmul_residual"
+variant = "split_n_gemv"
+requires = ["ptx"]
+parameters = { tile_n = 8, block_k = 512, compute_num_warps = 4, pdl_weight_preload = 4, stats_tile_n = 8 }
+contract = { fusion_kinds = ["dense_projection_residual"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
+facts = { required_codegen_backend = "triton", isolated_launch = true, default_maxnreg = 128 }
+
+[[implementations]]
+id = "tir.dense_rms_logits_argmax.sm90_pdl_vocab"
+family = "dense_rms_logits_argmax"
+variant = "pdl_vocab"
+requires = ["ptx"]
+requires_feature = "pdl"
+parameters = { tile_n = 8, block_k = 256, compute_num_warps = 4, pdl_weight_preload = 3, max_ctas = 764 }
+contract = { fusion_kinds = ["rms_dense_logits_argmax"] }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }

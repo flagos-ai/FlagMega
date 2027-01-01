@@ -212,8 +212,17 @@ def {{ symbol }}(
 {{ launch_helpers.wait() }}
 {% endif %}
 {{ entry.mesh_coordinates() }}
-{{ pipeline_role_events(entry_events) }}
+{% if ragged_state_advance is defined %}
 {% if wrap_pdl and not early_pdl %}
+{{ launch_helpers.launch_dependents() }}
+{% endif %}
+{{ launch_helpers.advance_ragged_state(ragged_state_advance) }}
+{% endif %}
+{{ pipeline_role_events(entry_events) }}
+{% if init_norm_sum_sq is defined %}
+{{ launch_helpers.init_norm_sum_sq(init_norm_sum_sq) }}
+{% endif %}
+{% if wrap_pdl and not early_pdl and ragged_state_advance is not defined %}
 {{ launch_helpers.launch_dependents() }}
 {% endif %}
 {% endif %}

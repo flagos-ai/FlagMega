@@ -105,9 +105,13 @@ class PagedAttentionEntry:
             except EvaluationError as error:
                 raise RuntimeContractError(str(error)) from error
 
-    @staticmethod
-    def _advance_ragged(state, stream):
+    def _advance_ragged(self, state, stream):
         if isinstance(state, _RaggedDecodeState):
+            if (
+                self.manifest.get("codegen", {}).get("device_advances_ragged_state") is True
+                and _torch().device(self._device).type != "cpu"
+            ):
+                return
             with nullcontext() if stream is None else _torch().cuda.stream(stream):
                 state.advance()
 

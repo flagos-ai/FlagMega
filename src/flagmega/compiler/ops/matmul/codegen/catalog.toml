@@ -6,6 +6,7 @@ declared_families = [
     "block_fp8",
     "dense_matmul_glu",
     "dense_matmul_residual",
+    "dense_rms_logits_argmax",
     "gated_block_fp8",
     "interleaved_projection",
     "iq4_q8_glu",

@@ -26,7 +26,7 @@ from flagmega.compiler.ops.attention.codegen.triton.paged import (
 )
 from flagmega.compiler.ops.attention.codegen.triton.sparse_attention import propose_indexed_paged_attention
 from flagmega.errors import CodegenError
-from flagmega.ir import Candidate, DType, Node, RefType
+from flagmega.ir import Candidate, DType, Node, RefType, VectorType
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
 from flagmega.ir.schemas.paged_attention_layout import direct_paged_attention_supported
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, paged_attention_state_config_from_type
@@ -137,6 +137,35 @@ def _propose_paged_attention(node, context):
     flash = propose_flash_paged_attention(node, context, query, seq, head)
     if flash is not None:
         return flash
+    q_dtype = query.dtype.elem_type if isinstance(query.dtype, VectorType) else query.dtype
+    if (
+        len(node.inputs) == 3
+        and node.attrs.get("layout") == ("seq", "head", "dim")
+        and node.attrs.get("probability_rounding") != "online_bf16"
+        and context.module.metadata.get("single_gpu_ordinary_decode") is True
+        and context.module.metadata.get("nvidia_pdl") is True
+        and context.module.metadata.get("numerical_contract") is None
+        and query.shape[seq].value == 1
+        and q_dtype is DType.BFLOAT16
+        and config.is_singleton_ragged
+        and config.cache_dtype is DType.BFLOAT16
+        and config.kv_quant is None
+        and config.head_dim == 64
+        and config.block_size >= 64
+        and query.shape[head].fixed_value >= 16
+        and query.shape[head].fixed_value >= config.num_kv_heads
+        and query.shape[head].fixed_value % config.num_kv_heads == 0
+    ):
+        pdl_impl = next(
+            (impl for impl in context.implementations("ragged_paged_attention", node=node)
+             if impl.variant == "pdl_decode"),
+            None,
+        )
+        if pdl_impl is not None:
+            return propose_decode_tasks(
+                node, context, "ragged_paged_attention", query.shape[seq],
+                implementations=(pdl_impl,), heads=query.shape[head].fixed_value,
+            )
     candidates = tuple(
         impl for impl in context.implementations("ragged_paged_attention", node=node)
         if impl.variant == "portable" or (impl.variant == "local" and config.kv_quant != "fp8_e4m3")

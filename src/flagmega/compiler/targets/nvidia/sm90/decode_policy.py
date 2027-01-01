@@ -72,6 +72,12 @@ class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
             from flagmega.compiler.ops.fused.dense.fuse_dense_residual import preserve_dense_projection_residuals
 
             module = preserve_dense_projection_residuals(module)
+        if "rms_dense_logits_argmax" in kinds:
+            from flagmega.compiler.ops.fused.dense.fuse_rms_logits_argmax import (
+                preserve_rms_dense_logits_argmax,
+            )
+
+            module = preserve_rms_dense_logits_argmax(module)
         return replace(module, metadata={**module.metadata, "nvidia_pdl": True})
 
     def _supports_pdl_decode(self, module):

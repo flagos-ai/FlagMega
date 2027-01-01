@@ -30,7 +30,7 @@ def propose_dense_glu_region(node, context, hint):
     topology = getattr(getattr(context.target, "machine", None), "topology", None)
     tile = 8
     if (topology is not None and hint.get("with_stats") and reduction == 2048
-            and width % 16 == 0 and width // 16 >= 3 * topology.sm_count):
+            and width > 8192 and width % 16 == 0 and width // 16 >= 3 * topology.sm_count):
         # The paired projections reuse one prepared activation across two groups
         # while leaving at least three output tiles per SM.
         tile = 16

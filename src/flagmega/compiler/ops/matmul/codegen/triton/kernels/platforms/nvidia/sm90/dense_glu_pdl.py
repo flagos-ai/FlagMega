@@ -42,19 +42,21 @@ def dense_glu_pdl(
     columns = tle.gpu.set_layout(column[None, :], layout)
     rows = tle.gpu.set_layout(row[:, None], layout)
 
+    activation_layout: tl.constexpr = tle.gpu.BlockEncoding([8], [32], [WARPS], [0])
+    activation_index = tle.gpu.set_layout(tl.arange(0, WIDTH), activation_layout)
+    if norm_weight is not None:
+        weight = tl.load(norm_weight + activation_index, eviction_policy="evict_last").to(tl.float32)
+
     gate_weight = _load_weight(gate, rows, columns, WIDTH, layout)
     up_weight = _load_weight(up, rows, columns, WIDTH, layout)
     pending_gate = _load_weight(gate, rows, columns + TILE_K, WIDTH, layout)
     pending_up = _load_weight(up, rows, columns + TILE_K, WIDTH, layout)
     tl.inline_asm_elementwise("griddepcontrol.wait; mov.u32 $0, 0;", "=r,~{memory}", [], tl.int32, False, 1)
 
-    activation_layout: tl.constexpr = tle.gpu.BlockEncoding([8], [32], [WARPS], [0])
-    activation_index = tle.gpu.set_layout(tl.arange(0, WIDTH), activation_layout)
     activation = tl.load(source + activation_index, eviction_policy="evict_last")
     if norm_weight is not None:
         wide = activation.to(tl.float32)
-        weight = tl.load(norm_weight + activation_index, eviction_policy="evict_last").to(tl.float32)
-        if STATS_COUNT:
+        if STATS_COUNT and STATS_COUNT <= 256:
             stats_layout: tl.constexpr = tle.gpu.BlockEncoding([1], [32], [WARPS], [0])
             shard = tle.gpu.set_layout(tl.arange(0, triton.next_power_of_2(STATS_COUNT)), stats_layout)
             squares = tl.load(norm_stats + shard, shard < STATS_COUNT, 0.0, eviction_policy="evict_last")
@@ -63,7 +65,7 @@ def dense_glu_pdl(
             sum_squares = tl.sum(wide * wide, 0)
         inverse = tl.rsqrt(sum_squares / WIDTH + EPSILON)
         normalized = (wide * inverse).to(tl.bfloat16).to(tl.float32)
-        scale = (weight + WEIGHT_BIAS).to(tl.bfloat16).to(tl.float32)
+        scale = weight if WEIGHT_BIAS == 0.0 else (weight + WEIGHT_BIAS).to(tl.bfloat16).to(tl.float32)
         activation = (normalized * scale).to(tl.bfloat16)
     scratch = tle.gpu.alloc((WIDTH,), tl.bfloat16, nv_mma_shared_layout=False)
     shared = tle.gpu.local_ptr(scratch, (0,))

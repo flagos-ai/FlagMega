@@ -40,12 +40,31 @@ contract = { kernel_scheme = "indexed_mma" }
 facts = { required_codegen_backend = "triton" }
 
 [[implementations]]
+family = "ragged_paged_attention"
+variant = "pdl_decode"
+requires_feature = "pdl"
+standalone_tasks = true
+parameters = { compute_num_warps = 8, block_n = 32 }
+contract = { kernel_scheme = "pdl_decode" }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }
+
+[[implementations]]
 family = "qkv_cache_projection"
 variant = "singleton"
 requires_feature = "pdl"
 standalone_tasks = true
 fusion_kinds = ["singleton_qkv_cache"]
 parameters = { tile_pairs = 4, block_k = 256, num_warps = 4, enable_fp_fusion = false, pdl_weight_preload = 4 }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+id = "tir.qkv_cache_projection.singleton_2warp"
+family = "qkv_cache_projection"
+variant = "singleton"
+requires_feature = "pdl"
+standalone_tasks = true
+fusion_kinds = ["singleton_qkv_cache"]
+parameters = { tile_pairs = 2, block_k = 256, num_warps = 2, compute_num_warps = 2, enable_fp_fusion = false, pdl_weight_preload = 3 }
 facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
 
 [[implementations]]

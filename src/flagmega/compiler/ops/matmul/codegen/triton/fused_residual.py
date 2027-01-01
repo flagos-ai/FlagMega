@@ -16,7 +16,7 @@ from flagmega.compiler.ops.fused.codegen.triton.select import register_fused_reg
 from flagmega.compiler.ops.matmul.codegen.triton.bindings.gemv import _split_n_gemv_call
 from flagmega.compiler.ops.matmul.codegen.triton.select import DenseMatmulCandidateProvider
 from flagmega.errors import CodegenError
-from flagmega.ir import TupleType, logical_type
+from flagmega.ir import DType, TupleType, logical_type
 
 _FAMILY = "dense_matmul_residual"
 
@@ -27,7 +27,41 @@ def propose_dense_residual_region(node, context, hint):
     if not implementations:
         return None
     output_type = node.type.fields[0] if isinstance(node.type, TupleType) else node.type
-    width = logical_type(output_type).shape[-1].fixed_value
+    output_logical = logical_type(output_type)
+    width = output_logical.shape[-1].fixed_value
+    reduction = logical_type(context.module.node_map[node.inputs[0]].type).shape[-1].fixed_value
+    text_decoder = context.module.metadata.get("scope") == "text-decoder"
+    if text_decoder and "stats_tile" not in hint and output_logical.dtype == DType.BFLOAT16:
+        pipelined = next(
+            (impl for impl in implementations if impl.parameters.get("pdl_weight_preload") == 3),
+            None,
+        )
+        if pipelined is not None:
+            p_tile = pipelined.parameters["tile_n"]
+            p_bk = pipelined.parameters["block_k"]
+            if reduction >= 4 * p_bk and reduction % p_bk == 0 and width % p_tile == 0 and 256 <= width < reduction:
+                return propose_ragged(
+                    node, context, _FAMILY, width, tile=p_tile, implementations=(pipelined,),
+                )
+    if text_decoder and "stats_tile" in hint and output_logical.dtype == DType.BFLOAT16:
+        pipelined_o = next(
+            (impl for impl in implementations if impl.parameters.get("pdl_weight_preload") == 4),
+            None,
+        )
+        if pipelined_o is not None:
+            p_tile = pipelined_o.parameters["tile_n"]
+            p_bk = pipelined_o.parameters["block_k"]
+            stats_tile = hint["stats_tile"]
+            if (
+                reduction == 4 * p_bk and width >= 1024 and width % p_tile == 0
+                and p_tile % stats_tile == 0
+            ):
+                return propose_ragged(
+                    node, context, _FAMILY, width, tile=p_tile, implementations=(pipelined_o,),
+                )
+    implementations = tuple(impl for impl in implementations if impl.parameters.get("pdl_weight_preload") not in (3, 4))
+    if not implementations:
+        return None
     projection = next(op for op in node.attrs["region"].nodes if op.op == "math.matmul")
     proposal = DenseMatmulCandidateProvider().propose(replace(projection, metadata=node.metadata), context)
     params = {"tile_n": 4, "block_k": 2048, "compute_num_warps": 8}
@@ -94,10 +128,37 @@ def dense_residual_call(raw):
             and tile["k"] == 2048 and tile["tile_n"] == 8
             and raw["parameters"].get("compute_num_warps") == 8
         )
-    prefetch = raw["parameters"].get("pdl_weight_preload") == 1 and weight["actual"] in raw.get("readonly_inputs", ())
+    prefetch_depth = int(raw["parameters"].get("pdl_weight_preload") or 0)
+    weight_readonly = weight["actual"] in raw.get("readonly_inputs", ())
+    contiguous_bf16 = all(
+        tuple(buf["abi"]["local_capacity_shape"]) == shape
+        and tuple(buf["abi"]["scalar_storage_strides"]) == (shape[-1], 1)
+        and buf["abi"].get("scalar_dtype") == "bfloat16"
+        and buf["abi"].get("owner_count") == 1
+        and buf["abi"].get("coordinate_space") == "canonical_global"
+        and tuple(buf["abi"].get("logical_coordinate_expressions", ())) == ("local_coord_0", "local_coord_1")
+        and int(buf["abi"].get("alignment_bytes", 1)) >= 16
+        for buf, shape in (
+            (source, (1, tile["k"])), (weight, (tile["n"], tile["k"])),
+            (residual, (1, tile["n"])), (result, (1, tile["n"])),
+        )
+    )
+    pipelined_down = (
+        not with_stats and prefetch_depth == 3 and weight_readonly and contiguous_bf16
+        and tile["tile_n"] == 2 and tile["block_k"] == 1024
+        and tile["k"] >= 4 * tile["block_k"] and tile["k"] % tile["block_k"] == 0
+        and tile["n"] % tile["tile_n"] == 0 and raw["parameters"].get("compute_num_warps") == 4
+    )
+    pipelined_o = (
+        with_stats and prefetch_depth == 4 and weight_readonly and contiguous_bf16
+        and tile["tile_n"] == 8 and tile["block_k"] == 512
+        and tile["k"] == 4 * tile["block_k"] and tile["n"] % tile["tile_n"] == 0
+        and raw["parameters"].get("compute_num_warps") == 4
+    )
+    prefetch = (prefetch_depth == 1 and weight_readonly) or pipelined_down or pipelined_o
     # Keep the selected dense reduction tile and give the successor time to preload long rows.
     tile["release_mid_reduction"] = (
-        prefetch and tile["tile_n"] == 4 and tile["block_k"] == 2048
+        not pipelined_down and not pipelined_o and prefetch and tile["tile_n"] == 4 and tile["block_k"] == 2048
         and tile["k"] >= 4 * tile["block_k"] and tile["k"] % tile["block_k"] == 0
         and 256 <= tile["n"] < tile["k"] and tile["n"] % tile["tile_n"] == 0
         and raw["parameters"].get("compute_num_warps") == 8 and tile["eviction_policy"] == "evict_first"
@@ -106,5 +167,7 @@ def dense_residual_call(raw):
         **tile, "residual": _pointer(residual), "residual_offset": access["offset"],
         "handles_pdl": prefetch,
         "readonly_pdl_prefetch": prefetch,
+        "pipelined_down_residual": pipelined_down,
+        "pipelined_o_residual": pipelined_o,
         "residual_active": access["active"], "residual_first": raw["semantic_attrs"]["residual_first"],
     }

@@ -209,8 +209,15 @@ def ragged_paged_attention_call(raw):
         else 0
     )
     value_parts = int(params.get("normalized_value_parts", 1)) if not cooperative else 1
+    pdl_decode_extra = {}
+    if raw.get("variant") == "pdl_decode":
+        pdl_decode_extra = {
+            "handles_pdl": True,
+            "pdl_block_n": int(params.get("block_n", 32)),
+        }
     bound = {
         **result,
+        **pdl_decode_extra,
         "value_parts": value_parts,
         "value_tile": _next_power_of_two(result["width"] // value_parts),
         "cooperative_single_token": cooperative,

@@ -12,7 +12,7 @@ from flagmega.compiler.core.passes.distributed.search.task_domains.types import 
     _SYMBOLIC_ROW_TASK_OPS,
     _ordinary,
 )
-from flagmega.ir import IRModule, TensorType, get_definition, logical_type
+from flagmega.ir import IRModule, RefType, TensorType, get_definition, logical_type
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
 from flagmega.ir.schemas.execution_mesh import node_execution_mesh, with_execution_mesh
 from flagmega.ir.types.dim_expr import is_bounded_rows
@@ -114,6 +114,13 @@ def annotate_standalone_tasks(module: IRModule, independent, verify_tiles: bool,
             (impl is not None and impl.prefill_task_work(node, module) is not None)
             or _op_supports_standalone_domain(node, module)
         )
+        if (
+            node.op == "nn.rotary_embedding"
+            and module.metadata.get("single_gpu_ordinary_decode") is True
+            and not isinstance(module.node_map[node.inputs[1]].type, RefType)
+            and logical_type(module.node_map[node.inputs[1]].type).shape[0].fixed_value == 1
+        ):
+            is_dynamic = False
         if (
             not is_dynamic
             or node_execution_mesh(node) is not None

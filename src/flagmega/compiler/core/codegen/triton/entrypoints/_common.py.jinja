@@ -12,7 +12,7 @@
     shard_coord0 = tl.full((), 0, tl.int64)
     shard_index = shard_coord0
     block_index = _flagmega_task_index
-{% elif distributed_entry %}
+{% elif distributed_entry | default(false) %}
 {% set effective_mesh_rank = mesh_rank | default(mesh_hierarchy | length) %}
 {% set effective_mesh_levels = mesh_levels | default("b" * effective_mesh_rank) %}
 {% if tasks_per_owner | default(1) > 1 %}
@@ -74,7 +74,7 @@
     block_index = block_index * {{ tasks_per_owner }} + _flagmega_task_index
 {% endif %}
 {% else %}
-{% set effective_mesh_rank = mesh_rank | default(mesh_hierarchy | length) %}
+{% set effective_mesh_rank = mesh_rank | default((mesh_hierarchy | default(())) | length) %}
 {% for axis in range(effective_mesh_rank) %}
     shard_coord{{ axis }} = tl.full((), 0, tl.int64)
 {% endfor %}

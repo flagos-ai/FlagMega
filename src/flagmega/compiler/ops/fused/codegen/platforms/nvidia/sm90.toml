@@ -97,3 +97,12 @@ action = "prefer"
 dtype = "float32"
 ops_range = [2, 2]
 rationale = "Round a cooperative FP32 RMSNorm result directly to the BF16 projection input"
+
+[[fusion_rules]]
+pattern = "matmul_epilogue"
+action = "prefer"
+dtype = "bfloat16"
+m_range = [1, 1]
+n_range = [1, 1]
+ops_range = [4, 4]
+rationale = "Fuse final RMSNorm, vocabulary projection, FP32 logits cast, and greedy argmax into persistent SM90 PDL phases"
