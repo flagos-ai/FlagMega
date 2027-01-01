@@ -44,7 +44,6 @@ def _supports_contiguous_descriptor_tiles(
     *,
     block_k,
     tile_n,
-    allow_partial_output=False,
 ) -> bool:
     """Check the local affine rectangles required by one descriptor load."""
 
@@ -93,7 +92,7 @@ def _supports_contiguous_descriptor_tiles(
         and lhs_extent >= block_k
         and output_extent >= tile_n
         and lhs_extent % block_k == 0
-        and (allow_partial_output or output_extent % tile_n == 0)
+        and output_extent % tile_n == 0
     )
 
 

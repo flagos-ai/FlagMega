@@ -8,9 +8,7 @@
 {% set dense_weight_offset = "tl.max_contiguous(tl.multiple_of(" ~ call.weight_offset ~ ", [1, " ~ call.weight_k_contiguity ~ "]), [1, " ~ call.weight_k_contiguity ~ "])" %}
 {% endif %}
 {% set dense_weight_pointer = call.weight ~ " + (" ~ dense_weight_offset ~ ")" %}
-{% set dense_reduction_layout = call.reduction_values_per_lane | default(none) %}
-{% set dense_anchor_reduction = dense_preserve_reduction or dense_reduction_layout %}
-{% if dense_anchor_reduction %}
+{% if dense_preserve_reduction %}
 {# Anchor loads as well as the accumulator. Coalescing otherwise widens K
    and requires a shared exchange into the numerical reduction layout. #}
 {% set dense_source_pointer = "tle.gpu.set_layout(" ~ dense_source_pointer ~ ", tle.gpu.SlicedEncoding(0, dense_layout))" %}
@@ -87,22 +85,13 @@ def {{ call.symbol }}({{ call.signature }}):
     dense_accumulator = tl.zeros(
         ({{ call.tile_n }}, {{ call.block_k }}), tl.float32
     )
-{% if dense_anchor_reduction %}
-{% if dense_reduction_layout %}
-    dense_layout: tl.constexpr = tle.gpu.BlockEncoding(
-        [1, {{ call.reduction_values_per_lane }}],
-        [1, {{ call.reduction_lanes_per_warp }}],
-        [{{ num_warps }}, 1],
-        [1, 0],
-    )
-{% else %}
+{% if dense_preserve_reduction %}
     dense_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 4], [4, 16], [16, 1], [1, 0])
-{% endif %}
     dense_accumulator = tle.gpu.set_layout(dense_accumulator, dense_layout)
 {% endif %}
 {% endif %}
     for dense_local_k_start in tl.range(
-        0, {{ call.local_k_capacity }}, {{ call.block_k }}{% if dense_preserve_reduction %}, loop_unroll_factor=8{% endif %}{% if call.reduction_pipeline_stages | default(false) %}, num_stages={{ call.reduction_pipeline_stages }}{% endif %}
+        0, {{ call.local_k_capacity }}, {{ call.block_k }}{% if dense_preserve_reduction %}, loop_unroll_factor=8{% endif %}
     ):
         dense_local_k_offsets = dense_local_k_start + tl.arange(0, {{ call.block_k }})
         dense_global_k = {{ call.global_k }}
@@ -169,9 +158,6 @@ def {{ call.symbol }}({{ call.signature }}):
     dense_accumulator = tle.gpu.set_layout(
         dense_accumulator, tle.gpu.BlockEncoding([1, 4], [4, 16], [16, 1], [1, 0])
     )
-{% elif dense_reduction_layout %}
-    # Keep the K fold stable when the output tile has more rows.
-    dense_accumulator = tle.gpu.set_layout(dense_accumulator, dense_layout)
 {% endif %}
     dense_result = tl.sum(dense_accumulator, axis=1)
 {% endif %}

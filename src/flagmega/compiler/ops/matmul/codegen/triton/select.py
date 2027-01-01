@@ -443,7 +443,7 @@ _GEMV = "families/templates/gemv.py.jinja"
 
 def template_recipes() -> dict[str, TemplateRecipe]:
     recipes = {f"{_DENSE}/_local_accumulate.py.jinja": TemplateRecipe(_GEMV, {"gemv_helper_only": True})}
-    for variant in ("gemv", "wide_gemv", "packed_k_major_gemv", "split_k_gemv",
+    for variant in ("gemv", "packed_k_major_gemv", "split_k_gemv",
                     "split_k_n_packed_k_major_gemv", "split_k_packed_k_major_gemv"):
         neutral_label = variant in {"split_k_gemv", "split_k_packed_k_major_gemv"}
         label = "(platform-neutral)" if neutral_label else "platform=generic"
