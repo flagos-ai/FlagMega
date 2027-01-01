@@ -7,6 +7,7 @@ import triton.experimental.tle.language as tle
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.ggml_dequant import k_block_scale_min
 from flagmega.compiler.ops.moe.codegen.triton.kernels.platforms.nvidia.sm90.grouped_iq4_xs import (
     _byte_projection,
     _word_projection,
@@ -72,8 +73,7 @@ def _q5_projection(source, bank, byte_offset, valid, K: tl.constexpr, ROWS: tl.c
             lower = tl.load(scale_addr, valid[:, None], other=0)
             upper = tl.load(scale_addr + 4, valid[:, None], other=0)
             middle = tl.load(scale_addr + 8, valid[:, None], other=0)
-            scale = tl.where(group[None, :] < 4, lower & 63, (middle & 15) | ((lower >> 2) & 48))
-            minimum = tl.where(group[None, :] < 4, upper & 63, (middle >> 4) | ((upper >> 2) & 48))
+            scale, minimum = k_block_scale_min(group[None, :], lower, upper, middle)
             low_bits = packed & 15 if half == 0 else packed >> 4
             code = low_bits | (((high >> group[None, :]) & 1) << 4)
             weight = d[:, None] * scale.to(tl.float32) * code.to(tl.float32) - m[:, None] * minimum.to(tl.float32)

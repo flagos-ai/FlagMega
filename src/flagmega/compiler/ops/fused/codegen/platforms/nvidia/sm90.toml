@@ -97,12 +97,3 @@ action = "prefer"
 dtype = "float32"
 ops_range = [2, 2]
 rationale = "Round a cooperative FP32 RMSNorm result directly to the BF16 projection input"
-
-[[implementations]]
-id = "tir.rms_norm.sm90_cooperative_bf16_store"
-family = "rms_norm"
-variant = "portable"
-requires = ["cooperative_grid"]
-parameters = { block_size = 128 }
-contract = { fusion_kinds = ["cooperative_rms_norm_cast"] }
-facts = { portable_triton = true, uses_entry_grid = true }

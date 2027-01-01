@@ -153,7 +153,7 @@ class NvidiaSm90Target(ConfiguredTarget):
 
         from flagmega.compiler.ops.attention.fuse_rope import fuse_rotary_blocks
         from flagmega.compiler.ops.fused.fuse_regions import FusionPolicy
-        from flagmega.compiler.ops.fused.fuse_structured_regions import norm_rope_chains
+        from flagmega.compiler.ops.fused.norm.fuse_norm_regions import norm_rope_chains
 
         module = fuse_rotary_blocks(module, fuse_repeated_fp32=True)
         policy = FusionPolicy.from_hardware(self.hardware)

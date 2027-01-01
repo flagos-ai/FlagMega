@@ -12,7 +12,10 @@ import triton.experimental.tle.language as tle
 import triton.language as tl
 from triton.language.extra import libdevice
 
-from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.ggml_dequant import iq4_value
+from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.ggml_dequant import (
+    iq4_value,
+    k_block_scale_min,
+)
 from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.ggml_dequant_gpu import (
     q8_1_dequantize_1d_128,
 )
@@ -85,8 +88,7 @@ def _q4_q5_k_tile(source, weight, row, row_mask, K: tl.constexpr, WEIGHT_ROW_STR
             s0 = tl.load(scales, row_live, other=0)
             s1 = tl.load(scales + 4, row_live, other=0)
             s2 = tl.load(scales + 8, row_live, other=0)
-            sc = tl.where(group < 4, s0 & 63, (s2 & 15) | ((s0 >> 2) & 48))
-            mn = tl.where(group < 4, s1 & 63, (s2 >> 4) | ((s1 >> 2) & 48))
+            sc, mn = k_block_scale_min(group, s0, s1, s2)
             weight_scale = delta * sc.to(tl.float32)
             weight_min = delta_min * mn.to(tl.float32)
 

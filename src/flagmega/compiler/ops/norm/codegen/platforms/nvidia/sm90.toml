@@ -1,0 +1,12 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# nvidia/sm90 implementations for norm operators.
+
+[[implementations]]
+id = "tir.rms_norm.sm90_cooperative_bf16_store"
+family = "rms_norm"
+variant = "portable"
+requires = ["cooperative_grid"]
+parameters = { block_size = 128 }
+contract = { fusion_kinds = ["cooperative_rms_norm_cast"] }
+facts = { portable_triton = true, uses_entry_grid = true }
