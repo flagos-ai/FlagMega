@@ -25,7 +25,10 @@ def _activation_tile(pointer, columns, block, block_width: tl.constexpr, layout:
 
 
 @triton.jit
-def dense_glu_pdl(source, gate, up, result, WIDTH: tl.constexpr):
+def dense_glu_pdl(
+    source, gate, up, result, WIDTH: tl.constexpr, norm_weight=None, norm_stats=None,
+    STATS_COUNT: tl.constexpr = 0, EPSILON: tl.constexpr = 0.0, WEIGHT_BIAS: tl.constexpr = 0.0,
+):
     ROWS: tl.constexpr = 8
     TILE_K: tl.constexpr = 256
     WARPS: tl.constexpr = 8
@@ -47,6 +50,20 @@ def dense_glu_pdl(source, gate, up, result, WIDTH: tl.constexpr):
     activation_layout: tl.constexpr = tle.gpu.BlockEncoding([8], [32], [WARPS], [0])
     activation_index = tle.gpu.set_layout(tl.arange(0, WIDTH), activation_layout)
     activation = tl.load(source + activation_index, eviction_policy="evict_last")
+    if norm_weight is not None:
+        wide = activation.to(tl.float32)
+        weight = tl.load(norm_weight + activation_index, eviction_policy="evict_last").to(tl.float32)
+        if STATS_COUNT:
+            stats_layout: tl.constexpr = tle.gpu.BlockEncoding([1], [32], [WARPS], [0])
+            shard = tle.gpu.set_layout(tl.arange(0, triton.next_power_of_2(STATS_COUNT)), stats_layout)
+            squares = tl.load(norm_stats + shard, shard < STATS_COUNT, 0.0, eviction_policy="evict_last")
+            sum_squares = tl.sum(squares, 0)
+        else:
+            sum_squares = tl.sum(wide * wide, 0)
+        inverse = tl.rsqrt(sum_squares / WIDTH + EPSILON)
+        normalized = (wide * inverse).to(tl.bfloat16).to(tl.float32)
+        scale = (weight + WEIGHT_BIAS).to(tl.bfloat16).to(tl.float32)
+        activation = (normalized * scale).to(tl.bfloat16)
     scratch = tle.gpu.alloc((WIDTH,), tl.bfloat16, nv_mma_shared_layout=False)
     shared = tle.gpu.local_ptr(scratch, (0,))
     tl.store(shared + activation_index, activation)

@@ -8,7 +8,13 @@ from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm90.d
 {% for call in native %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
-    _dense_glu_pdl({{ call.source }}, {{ call.weight }}, {{ call.up_weight }}, {{ call.result }}, {{ call.k }})
+    _dense_glu_pdl(
+        {{ call.source }}, {{ call.weight }}, {{ call.up_weight }}, {{ call.result }}, {{ call.k }},
+{% if call.norm_weight is defined %}
+        {{ call.norm_weight }}, {{ call.norm_stats | default('None') }}, {{ call.norm_stats_extent | default(0) }},
+        {{ call.epsilon }}, {{ call.weight_bias }},
+{% endif %}
+    )
 {% endfor %}
 {% else %}
 {% include "kernels/matmul/dense_matmul/split_n_gemv.py.jinja" %}
