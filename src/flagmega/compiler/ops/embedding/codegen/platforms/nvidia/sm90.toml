@@ -1,0 +1,10 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[[implementations]]
+id = "tir.embedding.sm90_singleton_bf16"
+family = "embedding"
+variant = "decode"
+parameters = { elements_per_program = 512 }
+contract = { ordinary_singleton_bf16 = true }
+facts = { required_codegen_backend = "triton" }

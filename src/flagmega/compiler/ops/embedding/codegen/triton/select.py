@@ -26,7 +26,7 @@ from flagmega.compiler.core.codegen.triton.layout.physical_access import (
     emit_logical_coordinate,
 )
 from flagmega.errors import CodegenError
-from flagmega.ir import Node
+from flagmega.ir import DType, Node
 from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
 
 if TYPE_CHECKING:
@@ -202,20 +202,33 @@ class EmbeddingCandidateProvider:
         from flagmega.ir.types.distributed_inference import tensor_of
 
         implementations = context.implementations("embedding")
+        result = tensor_of(node.type)
+        output_shape = result.shape
+        fallback = tuple(impl for impl in implementations if not impl.contract.get("ordinary_singleton_bf16"))
+        if (
+            node.metadata.get("kernel_program_kind") == "ordinary" and result.dtype == DType.BFLOAT16
+            and node.attrs.get("weight_encoding") is None and result.rank == 2 and output_shape[0].fixed_value == 1
+            and output_shape[1].is_fixed and output_shape[1].fixed_value >= 512
+            and tensor_of(context.module.node_map[node.inputs[1]].type).dtype == DType.BFLOAT16
+        ):
+            implementations = tuple(
+                impl for impl in implementations if impl.contract.get("ordinary_singleton_bf16")
+            ) or fallback
+        else:
+            implementations = fallback
         hardware = getattr(context.target, "hardware", None)
         extra_params: dict[str, object] = {}
         if (
             hardware is not None
             and hardware.supports("fp4_mma")
             and node.attrs.get("weight_encoding") is None
+            and result.rank == 2 and output_shape[0].is_fixed and output_shape[0].fixed_value > 1
         ):
-            out_shape = tensor_of(node.type).shape
-            if len(out_shape) == 2 and out_shape[0].is_fixed and out_shape[0].fixed_value > 1:
-                extra_params["task_mapping"] = TaskLaunchRecipe(
-                    out_shape[0].fixed_value, 1, "ordinary",
-                ).to_data()
-                extra_params["row_tile"] = 256
-                extra_params["row_tasks"] = True
+            extra_params["task_mapping"] = TaskLaunchRecipe(
+                output_shape[0].fixed_value, 1, "ordinary",
+            ).to_data()
+            extra_params["row_tile"] = 256
+            extra_params["row_tasks"] = True
         candidates = tuple(
             context.configure_implementation(implementation, semantic_parameters=extra_params or None)
             for implementation in implementations
