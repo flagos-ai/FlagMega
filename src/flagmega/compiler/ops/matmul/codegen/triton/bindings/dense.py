@@ -195,6 +195,7 @@ def _dense_matmul_core(raw) -> dict[str, object]:
         }
     helper_by_variant = {
         "gemv": "_flagmega_dense_matmul_gemv_accumulate",
+        "wide_gemv": "_flagmega_dense_matmul_wide_gemv_accumulate",
         "tensor_descriptor_gemv": ("_flagmega_dense_matmul_tensor_descriptor_gemv_accumulate"),
         "tensor_descriptor_smem_pipeline_gemv": ("_flagmega_dense_matmul_tensor_descriptor_gemv_accumulate"),
         "tensor_descriptor_smem_pipeline_aux_gemv": ("_flagmega_dense_matmul_tensor_descriptor_gemv_accumulate"),
@@ -285,6 +286,8 @@ def _dense_matmul_core(raw) -> dict[str, object]:
         "block_k": block_k,
         "tile_n": tile_n,
         "reduction_pipeline_stages": raw["parameters"].get("reduction_pipeline_stages"),
+        "reduction_values_per_lane": raw["parameters"].get("reduction_values_per_lane"),
+        "reduction_lanes_per_warp": raw["parameters"].get("reduction_lanes_per_warp"),
         "output_type": _triton_dtype(str(result_abi["scalar_dtype"])),
         "host_tensor_descriptor_requests": descriptor_requests,
     }

@@ -82,16 +82,30 @@ def test_sm90_dense_gemv_tiles_bf16_cooperative_decode(rows, dtype, distributed,
         assert selected.parameters["reduction_pipeline_stages"] == 2
 
 
-def test_sm90_wide_cooperative_gemv_preserves_a_partial_output_tile():
+def test_sm90_wide_cooperative_gemv_preserves_a_partial_output_tile(tmp_path):
+    from flagmega.compiler.core.codegen.triton import render_triton_package
+
     target = NvidiaSm90Target()
-    module = _dense_module(width=2374, distributed=True)
+    module = _dense_module(width=2374, reduction=2048, distributed=True)
+    placement = module.node_map["output"].type.placement
+    module = replace(module, metadata={"auto_distribution": {"placement": placement.to_data()}})
     proposed = target.tir_selection_policy.propose(module, target)
     point = next(value for value in proposed.selection_points if value.id == "tir.output")
     selected = next(candidate for candidate in point.candidates if candidate.id == point.default_candidate)
 
-    assert selected.id == "tir.dense_matmul.sm90_cooperative_gemv"
-    assert selected.parameters["tile_n"] == 8
+    assert selected.id == "tir.dense_matmul.sm90_cooperative_wide_gemv"
+    assert selected.parameters["tile_n"] == 32
     assert selected.parameters["block_k"] == 128
+    assert selected.parameters["reduction_pipeline_stages"] == 2
+    assert selected.parameters["reduction_values_per_lane"] == 4
+    assert selected.parameters["reduction_lanes_per_warp"] == 32
+
+    compiled = Compiler().compile(module, stop_after="schedule-sync").module
+    render_triton_package(compiled, tmp_path)
+    generated = (tmp_path / "program_sources" / "flagmega_main.py").read_text()
+    assert 'flagmega-kernel: dense_matmul/wide_gemv' in generated
+    assert "0, 1187, 32" in generated
+    assert "_offsets < 1187" in generated
 
 
 def test_sm90_cooperative_bf16_gemv_uses_mma_for_medium_output_tiles():
