@@ -141,3 +141,16 @@ variant = "dp4a"
 use_kernel_decorator = true
 operands = ["source", "gate_weight", "up_weight", "result"]
 kwargs = { K = "k", TILE = "tile", WARPS = "warps", GATE_ALIGNMENT = "gate_alignment", UP_ALIGNMENT = "up_alignment", WIDE_SOURCE = "wide_source" }
+
+[[template_recipes]]
+path = "kernels/fused/mixed_stream_residual/tiled.py.jinja"
+kind = "native_call"
+header = "mixed_stream_residual/tiled platform=nvidia architecture=sm90"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.platforms.nvidia.sm90.mixed_stream_residual"
+symbol = "mixed_stream_residual"
+alias = "_mixed_stream_residual"
+family = "mixed_stream_residual"
+variant = "tiled"
+use_kernel_decorator = true
+operands = ["residual", "first", "second", "gate", "injection", "result", "rows"]
+kwargs = { FULL = "full", HIDDEN = "hidden", STREAMS = "streams", TILE = "tile", TILES_PER_ROW = "tiles_per_row", GATE_SIGMOID = "gate_sigmoid" }

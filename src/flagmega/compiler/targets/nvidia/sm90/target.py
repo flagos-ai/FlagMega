@@ -131,6 +131,10 @@ class NvidiaSm90Target(ConfiguredTarget):
             from flagmega.compiler.ops.fused.hyper.fuse_packed_down_gate import preserve_packed_down_gate
 
             module = preserve_packed_down_gate(module)
+        if "mixed_stream_residual" in supported:
+            from flagmega.compiler.ops.fused.hyper.fuse_mixed_stream_residual import preserve_mixed_stream_residual
+
+            module = preserve_mixed_stream_residual(module)
         if "injected_stream_rms" in supported:
             from flagmega.compiler.ops.fused.hyper.fuse_injected_rms import preserve_injected_rms
 
@@ -147,7 +151,7 @@ class NvidiaSm90Target(ConfiguredTarget):
         if any(node.metadata.get(kind) for kind in (
             "paired_dense_glu_candidate", "packed_routed_gate_up_candidate",
             "hc_stream_collapse_operand", "gated_rms_candidate", "packed_down_gate_candidate",
-            "iq4_xs_swiglu_candidate", "q8_routed_candidate",
+            "iq4_xs_swiglu_candidate", "q8_routed_candidate", "mixed_stream_candidate",
         )):
             return True
         return super().prefer_scalar_vectorization(node, module)

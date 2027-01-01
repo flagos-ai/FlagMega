@@ -65,3 +65,10 @@ standalone_tasks = true
 fusion_kinds = ["iq4_xs_swiglu"]
 parameters = { tile_n = 8, compute_num_warps = 8 }
 facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[implementations]]
+family = "mixed_stream_residual"
+variant = "tiled"
+standalone_tasks = true
+fusion_kinds = ["mixed_stream_residual"]
+facts = { required_codegen_backend = "triton", isolated_launch = true }
