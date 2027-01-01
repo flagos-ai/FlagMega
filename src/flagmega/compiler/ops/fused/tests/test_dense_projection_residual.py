@@ -15,16 +15,17 @@ from flagmega.ir.schemas.execution_mesh import ExecutionMesh, with_execution_mes
 _KIND = "dense_projection_residual"
 
 
-def _graph(*, rows=1, dtype="bfloat16", expose_projection=False, residual_first=True, readonly_weight=False):
+def _graph(*, rows=1, dtype="bfloat16", expose_projection=False, residual_first=True, readonly_weight=False,
+           input_width=128, output_width=64):
     class Graph(ir.Module):
         def forward(self):
-            source = self.input("source", ir.tensor_type(dtype, (rows, 128)))
-            weight_type = ir.tensor_type(dtype, (64, 128))
+            source = self.input("source", ir.tensor_type(dtype, (rows, input_width)))
+            weight_type = ir.tensor_type(dtype, (output_width, input_width))
             weight = (
                 ir.F.builtin.splat_const(weight_type, 0.25, name="weight")
                 if readonly_weight else self.input("weight", weight_type)
             )
-            residual = self.input("residual", ir.tensor_type(dtype, (rows, 64)))
+            residual = self.input("residual", ir.tensor_type(dtype, (rows, output_width)))
             projection = ir.F.math.matmul(source, weight, transpose_b=True, name="projection")
             operands = (residual, projection) if residual_first else (projection, residual)
             result = ir.F.math.add(*operands, name="result")
@@ -108,4 +109,19 @@ def test_sm90_projection_residual_pdl_prefetches_only_readonly_weights(readonly_
     assert ("tl.range(1, " in source) is readonly_weight
     if readonly_weight:
         assert source.index("_fm_w = tl.load") < source.index("griddepcontrol.wait;")
+        assert source.index("griddepcontrol.wait;") < source.index("_fm_x = tl.load")
+
+
+@pytest.mark.parametrize("readonly_weight", (False, True))
+def test_sm90_long_projection_releases_mid_reduction_only_with_readonly_weight(readonly_weight, tmp_path):
+    graph = _graph(readonly_weight=readonly_weight, input_width=8192, output_width=2048)
+    compiled = Compiler().compile(preserve_dense_projection_residuals(graph)).module
+    artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_source=True)
+    sources = (artifact / "program_sources").glob("*.py")
+    source = next(file.read_text() for file in sources if "_fm_projection = " in file.read_text())
+    assert "_fm_block in tl.range(0, 4)" in source
+    assert ("_fm_first_weight =" in source) is readonly_weight
+    assert ("if _fm_block == 1:" in source) is readonly_weight
+    if readonly_weight:
+        assert source.index("_fm_first_weight =") < source.index("griddepcontrol.wait;")
         assert source.index("griddepcontrol.wait;") < source.index("_fm_x = tl.load")

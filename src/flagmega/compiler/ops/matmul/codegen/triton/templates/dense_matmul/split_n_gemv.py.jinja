@@ -41,7 +41,13 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endif %}
 {% set prefetch = launch_helpers is not none and (handles_pdl | default(false)) and (call.handles_pdl | default(false)) %}
 {% set vector_preload = prefetch and (call.vector_preload | default(false)) %}
-{% if prefetch %}
+{% set mid_release = prefetch and (call.release_mid_reduction | default(false)) %}
+{% if mid_release %}
+    _fm_k = _fm_cols[None, :]
+    _fm_mask = (_fm_n < {{ call.n }}) & (_fm_k < {{ call.k }})
+    _fm_first_weight = tl.load({{ call.weight }} + ({{ call.weight_offset }}), _fm_mask, 0, eviction_policy="{{ call.eviction_policy }}")
+{{ launch_helpers.wait() }}
+{% elif prefetch %}
 {# Only the weight is proven readonly across all callers. Activation and residual require the launch wait. #}
 {% if vector_preload %}
     _fm_weight_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 8], [1, 32], [1, {{ num_warps }}], [1, 0])
@@ -65,7 +71,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endif %}
     _fm_k = _fm_cols[None, :]
 {% endif %}
-    for _fm_block in tl.range({{ 1 if prefetch else 0 }}, {{ (call.k + call.block_k - 1) // call.block_k }}):
+    for _fm_block in tl.range({{ 1 if prefetch and not mid_release else 0 }}, {{ (call.k + call.block_k - 1) // call.block_k }}):
         _fm_k = _fm_block * {{ call.block_k }} + _fm_cols
         _fm_x = tl.load({{ call.source }} + ({{ call.source_offset }}), mask={{ call.source_active }}, other=0.0{% if call.eviction_policy %}, eviction_policy="evict_last"{% endif %}).to(tl.float32)
 {% if call.norm_weight is defined %}
@@ -74,13 +80,24 @@ def {{ call.symbol }}({{ call.signature }}):
         _fm_x = ((_fm_x * _fm_inverse).to({{ call.output_type }}).to(tl.float32) * _fm_scale).to({{ call.output_type }}).to(tl.float32)
 {% endif %}
         _fm_k = _fm_k[None, :]
+{% if mid_release %}
+        if _fm_block == 0:
+            _fm_w = _fm_first_weight.to(tl.float32)
+        else:
+{{ weight_tile(call, "            ") }}
+{% else %}
 {{ weight_tile(call, "        ") }}
+{% endif %}
         _fm_acc = tl.fma(_fm_x[None, :], _fm_w, _fm_acc)
+{% if mid_release %}
+        if _fm_block == {{ call.k // (2 * call.block_k) - 1 }}:
+{{ launch_helpers.launch_dependents() | indent(8, first=True) }}
+{% endif %}
 {% if call.family == "dense_matmul_glu" %}
         _fm_up = tl.load({{ call.up_weight }} + ({{ call.up_offset }}), _fm_mask, 0).to(tl.float32)
         _fm_up_acc = tl.fma(_fm_x[None, :], _fm_up, _fm_up_acc)
 {% endif %}
-{% if prefetch and not vector_preload %}
+{% if prefetch and not (vector_preload or mid_release) %}
 {{ launch_helpers.launch_dependents() }}
 {% endif %}
     _fm_n = _fm_rows

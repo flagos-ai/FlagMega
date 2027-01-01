@@ -89,11 +89,17 @@ def dense_residual_call(raw):
             and tuple(weight_abi["logical_coordinate_expressions"]) == ("local_coord_0", "local_coord_1")
             and weight_abi.get("owner_count") == 1 and weight_abi.get("alignment_bytes", 1) >= 16
         )
-    preload = (raw["parameters"].get("pdl_weight_preload") == 1
-               and weight["actual"] in raw.get("readonly_inputs", ()))
+    prefetch = raw["parameters"].get("pdl_weight_preload") == 1 and weight["actual"] in raw.get("readonly_inputs", ())
+    # Keep the selected dense reduction tile and give the successor time to preload long rows.
+    tile["release_mid_reduction"] = (
+        prefetch and tile["tile_n"] == 4 and tile["block_k"] == 2048
+        and tile["k"] >= 4 * tile["block_k"] and tile["k"] % tile["block_k"] == 0
+        and 256 <= tile["n"] < tile["k"] and tile["n"] % tile["tile_n"] == 0
+        and raw["parameters"].get("compute_num_warps") == 8 and tile["eviction_policy"] == "evict_first"
+    )
     return {
         **tile, "residual": _pointer(residual), "residual_offset": access["offset"],
-        "handles_pdl": preload,
-        "readonly_pdl_prefetch": preload,
+        "handles_pdl": prefetch,
+        "readonly_pdl_prefetch": prefetch,
         "residual_active": access["active"], "residual_first": raw["semantic_attrs"]["residual_first"],
     }
