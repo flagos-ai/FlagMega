@@ -197,3 +197,10 @@ variant = "sm120_fused"
 module = "flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.fused_decode"
 phases = { fused_single = "gqa_decode_fused_single_row", fused_multi = "gqa_decode_fused_multi_row", advance = "gqa_advance_seq_kernel" }
 header = "gqa_decode_fused/sm120_fused platform=nvidia architecture=sm120"
+
+[[shared_templates]]
+family = "cooperative_norm_rope"
+variant = "split_half"
+platform = "nvidia"
+architecture = "sm90"
+template = "kernels/attention/cooperative_norm_rope/platforms/nvidia/sm90/split_half.py.jinja"

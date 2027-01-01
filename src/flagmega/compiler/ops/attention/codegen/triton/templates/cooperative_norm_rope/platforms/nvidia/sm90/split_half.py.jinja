@@ -1,0 +1,31 @@
+# flagmega-kernel: cooperative_norm_rope/split_half platform=nvidia architecture=sm90
+{% if render_calls is defined %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "cooperative_norm_rope" and call.variant == "split_half" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    for rope_head in tl.range(0, {{ call.heads }}):
+        rope_column = tl.arange(0, {{ call.width }})
+        rope_x = tl.load({{ call.value }} + ({{ call.reduce_offset }})).to(tl.float32)
+        rope_inverse = tl.rsqrt(tl.sum(rope_x * rope_x, 0) / {{ call.width }} + {{ call.epsilon }})
+        rope_local_dim = tl.arange(0, {{ call.tile }})
+        rope_global_dim = ({{ call.logical_dim }}).to(tl.int32)
+        rope_mask = rope_local_dim < {{ call.local_width }}
+        rope_dim = tl.where(rope_mask, rope_global_dim, 0)
+        rope_rotated_dim = rope_dim ^ {{ call.width // 2 }}
+        rope_left_x = tl.load({{ call.value }} + ({{ call.left_offset }})).to(tl.float32)
+        rope_right_x = tl.load({{ call.value }} + ({{ call.right_offset }})).to(tl.float32)
+        rope_left_scale = tl.load({{ call.weight }} + ({{ call.left_scale }})).to(tl.float32) + {{ call.weight_bias }}
+        rope_right_scale = tl.load({{ call.weight }} + ({{ call.right_scale }})).to(tl.float32) + {{ call.weight_bias }}
+        rope_left = rope_left_x * rope_inverse * rope_left_scale
+        rope_right = rope_right_x * rope_inverse * rope_right_scale
+        rope_right = tl.where(rope_dim < {{ call.width // 2 }}, -rope_right, rope_right)
+        rope_cos = tl.load({{ call.cos }} + ({{ call.cos_offset }}), rope_mask, 0.0)
+        rope_sin = tl.load({{ call.sin }} + ({{ call.sin_offset }}), rope_mask, 0.0)
+        rope_out = libdevice.mul_rn(rope_left, rope_cos) + libdevice.mul_rn(rope_right, rope_sin)
+        tl.store({{ call.result }} + ({{ call.result_offset }}), rope_out.to(tl.bfloat16), rope_mask & ({{ call.writer_active }}))
+
+
+{% endfor %}
+{% endif %}

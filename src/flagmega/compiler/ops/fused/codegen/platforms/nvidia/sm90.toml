@@ -81,3 +81,28 @@ m_range = [1, 16]
 n_range = [128, 256]
 ops_range = [2, 3]
 rationale = "Fuse FP32 head-wise RMSNorm with partial RoPE on Hopper decode"
+
+[[fusion_rules]]
+pattern = "norm_rope"
+action = "prefer"
+dtype = "float32"
+ops_range = [4, 16]
+max_region_ops = 16
+rationale = "Apply split-half rotation and FP32 RMSNorm to the same cooperative output shard"
+
+
+[[fusion_rules]]
+pattern = "norm_epilogue"
+action = "prefer"
+dtype = "float32"
+ops_range = [2, 2]
+rationale = "Round a cooperative FP32 RMSNorm result directly to the BF16 projection input"
+
+[[implementations]]
+id = "tir.rms_norm.sm90_cooperative_bf16_store"
+family = "rms_norm"
+variant = "portable"
+requires = ["cooperative_grid"]
+parameters = { block_size = 128 }
+contract = { fusion_kinds = ["cooperative_rms_norm_cast"] }
+facts = { portable_triton = true, uses_entry_grid = true }

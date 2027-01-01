@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
+from flagmega.compiler.core.codegen.triton.families.selection.core import TritonCandidateProposal
 from flagmega.compiler.ops.fused.codegen.triton.select import register_fused_region_provider
 from flagmega.compiler.ops.norm.codegen.triton.select import _rms_norm_row_partition
 from flagmega.ir import Node
@@ -33,6 +34,17 @@ def propose_rms_norm_fused_region(node: Node, context, _hint: Mapping[str, objec
         for impl in context.implementations("rms_norm", schedule="local", fuse_consumer=False)
     )
     return _default_proposal(context, node, "rms_norm", candidates) if candidates else None
+
+
+@register_fused_region_provider("cooperative_rms_norm_cast")
+def propose_cooperative_rms_norm_cast(node, context, _hint):
+    if not context.cooperative_grid:
+        return None
+    for impl in context.implementations("rms_norm", node=node):
+        if "cooperative_rms_norm_cast" in impl.contract.get("fusion_kinds", ()):
+            candidate = context.configure_implementation(impl, facts={"local_shard_reduction": True})
+            return TritonCandidateProposal((candidate,), candidate.id)
+    return None
 
 
 __all__ = ["propose_rms_norm_fused_region"]

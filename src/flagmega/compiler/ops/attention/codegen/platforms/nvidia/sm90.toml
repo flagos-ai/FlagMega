@@ -47,3 +47,11 @@ standalone_tasks = true
 fusion_kinds = ["singleton_qkv_cache"]
 parameters = { tile_pairs = 4, block_k = 256, num_warps = 4, enable_fp_fusion = false }
 facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+id = "tir.cooperative_norm_rope.sm90_split_half"
+family = "cooperative_norm_rope"
+variant = "split_half"
+requires = ["cooperative_grid", "grid_sync"]
+contract = { fusion_kinds = ["cooperative_split_half_norm_rope"] }
+facts = { required_codegen_backend = "triton" }
