@@ -211,9 +211,9 @@ def test_verify_staging_alternates_host_slots_with_one_device_address(monkeypatc
 @pytest.mark.gpu
 @pytest.mark.nvidia
 def test_verify_staging_uploads_packed_tables_together(monkeypatch):
-    from flagmega.runtime.memory.host_tables import q8_dequant
     from flagmega.runtime.host_staged.decode_entry import HostStagedDecodeEntry
     from flagmega.runtime.host_staged.verify_transaction import VerifyTransaction
+    from flagmega.runtime.memory.host_tables import q8_dequant
 
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required")
@@ -258,11 +258,16 @@ def test_verify_staging_uploads_packed_tables_together(monkeypatch):
     assert len(set(addresses)) == 1
     assert launches == [(8 * 102, 8 * 96)] * 3
 
-@pytest.mark.parametrize("accepted", range(8))
-def test_acceptance_commits_inputs_in_order(accepted):
+@pytest.mark.parametrize(("accepted", "requires_callback"), [*((n, True) for n in range(8)), (2, False)])
+def test_acceptance_commits_inputs_in_order(accepted, requires_callback):
+    class SynchronousTarget(FakeTarget):
+        def verify_into(self, logits, tokens, taps, draft, state):
+            return super().verify_into(logits, tokens, taps, draft, state, on_taps=lambda *_: None)
+
     calls = []
-    target = FakeTarget(accepted, calls)
-    drafter = FakeDrafter(calls, target.ev_taps_ready)
+    target_type = FakeTarget if requires_callback else SynchronousTarget
+    target = target_type(accepted, calls)
+    drafter = FakeDrafter(calls, target.ev_taps_ready if requires_callback else None)
     session = DFlash2SpeculativeSession(target, drafter)
     session.target_commit_stream = object()
     state = SimpleNamespace(length=1)

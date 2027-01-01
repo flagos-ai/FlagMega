@@ -4,6 +4,7 @@
 
 from collections import OrderedDict
 from threading import RLock
+from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import pytest
@@ -100,6 +101,40 @@ def test_bank_launch_joins_shared_and_gather_streams(tokens):
         call.cold.launch(*args, stream=0),
         call.shared_done.record(shared), call.compute.wait_event(trace.shared_done),
         call.inject.launch(*args, stream=0),
+    ]
+
+
+@pytest.mark.gpu
+def test_bank_single_stream_capture_submits_every_phase_in_order(monkeypatch):
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    monkeypatch.setenv("FLAGMEGA_BANK_GRAPH_STREAMS", "single")
+    runtime = bank_runtime()
+    runtime.manifest = {"target": "nvidia-sm120"}
+    runtime.codegen = {"kernel_program_schema": "flagmega.kernel-programs/v4-functions"}
+    runtime._trust_verified = True
+    ExpertBankRuntimeExtension(runtime, SimpleNamespace(nvfp4=None))
+    runtime._bank_stream = torch.cuda.Stream(device=runtime._device)
+    runtime._bank_gather_schedule = ((0, False, False), (1, True, False), (2, False, False), (0, False, True))
+    runtime._bank_shared_schedule = ((True, False), (False, False), (False, False), (False, True))
+    trace = Mock()
+    runtime._bank_gather_stream, runtime._bank_shared_stream = trace.gather, trace.shared
+    runtime._bank_gather_events = trace.gather_fork, trace.gather_done
+    runtime._bank_shared_events = trace.shared_fork, trace.shared_done
+    runtime._bank_gather_input_publishers = frozenset((0,))
+    runtime._bank_gather_input_ready = trace.input_ready
+    runtime._prepared = (trace.route, trace.stage, trace.shared_expert, trace.combine)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=runtime._bank_stream):
+        runtime._launch_prepared(("workspace",), stream=runtime._bank_stream.cuda_stream)
+        # Give CUDA a real node to capture alongside the submission trace.
+        torch.zeros(1, device=runtime._device)
+    options = {"stream": runtime._bank_stream.cuda_stream}
+    assert trace.mock_calls == [
+        call.route.launch("workspace", **options),
+        call.stage.launch("workspace", **options),
+        call.shared_expert.launch("workspace", **options),
+        call.combine.launch("workspace", **options),
     ]
 
 

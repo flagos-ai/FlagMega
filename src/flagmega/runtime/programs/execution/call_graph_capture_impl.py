@@ -168,6 +168,8 @@ class CallGraphCapture:
                     graph = graph_cls()
                     pool = self._graph_pool
                     capture_options = {} if pool is None else {"pool": pool}
+                    if self._device.startswith("cuda"):
+                        capture_options["capture_error_mode"] = "thread_local"
                     with (
                         self._workspace_capture_guard(),
                         self._step_graph_capture_context(),

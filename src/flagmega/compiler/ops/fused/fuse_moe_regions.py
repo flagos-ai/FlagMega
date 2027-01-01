@@ -15,8 +15,9 @@ from flagmega.compiler.ops.fused.fuse_gated_blocks import (
     _unpack_silu_mul,
 )
 from flagmega.compiler.ops.fused.fuse_structured_regions import _build_region_node, _is_single_owner_float
-from flagmega.ir.core.model import Node, QuantizedTensorType, TensorType, logical_type
+from flagmega.ir.core.model import DType, Node, QuantizedTensorType, TensorType, logical_type
 from flagmega.ir.fusion.op_fusion import has_ops
+from flagmega.ir.ops.tensors.slice import Slice
 
 
 def _is_nvfp4_bank_wait(node: Node | None, component: int) -> bool:
@@ -39,8 +40,7 @@ def _peel_shared_gate_chain(
     cur: Node, gate_in: Node, gate_slot: str, pre_ops: Mapping[str, object],
     out_t, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str],
 ):
-    bcast_body: list[Node] = []
-    bcast_dead: list[str] = []
+    bcast_body, bcast_dead = [], []
     g_cur = gate_in
     if (
         g_cur.op == "tensors.broadcast_to" and not has_ops(g_cur.attrs)
@@ -80,8 +80,7 @@ def _unpack_shared_gated_branch(
     node: Node, out_t, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str],
 ):
     """Match optional cast(mul(shared_out, broadcast_to(sigmoid(shared_gate))))."""
-    dead: list[str] = []
-    body_tail: list[Node] = []
+    dead, body_tail = [], []
     cur = node
     if cur.op == "tensors.cast" and not has_ops(cur.attrs):
         if uses[cur.id] != 1 or cur.id in protected:
@@ -214,11 +213,24 @@ def _match_routed_core(
     return outer_inputs, body_nodes, dead, hint, layer_id_node
 
 
+def _shared_gate_projection(gate, x, node_map, uses, protected):
+    if (gate.id in protected or uses[gate.id] != 1 or gate.op != "math.matmul" or has_ops(gate.attrs)
+            or gate.attrs.get("transpose_a") or not gate.attrs.get("transpose_b") or gate.inputs[0] != x.id):
+        return None
+    tokens = logical_type(x.type).shape[0].maximum
+    if tokens is None or tokens > 16:
+        return None
+    weight = node_map[gate.inputs[1]]
+    if any(logical_type(value.type).dtype != DType.BFLOAT16 for value in (gate, x, weight)):
+        return None
+    return weight
+
+
 @register_fusion_matcher(name="FuseRoutedSharedMoeMlp", pattern="routed_moe_mlp", root_op="math.add", order=14)
 def _match_routed_shared_moe_mlp(
     node: Node, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str],
 ):
-    if node.op != "math.add" or has_ops(node.attrs) or not _is_single_owner_float(node.type) or len(node.inputs) != 2:
+    if has_ops(node.attrs) or not _is_single_owner_float(node.type) or len(node.inputs) != 2:
         return None
     out_t = logical_type(node.type)
     if out_t.rank != 2 or not out_t.shape[1].is_fixed:
@@ -248,13 +260,16 @@ def _match_routed_shared_moe_mlp(
         base_inputs, base_body, base_dead, hint, layer_id_node = core
         shared_out, shared_gate, shared_body, shared_dead = shared
         extra_layer = (layer_id_node,) if layer_id_node is not None else ()
-        outer_inputs = (*base_inputs, shared_out, shared_gate, *extra_layer)
+        gate_weight = _shared_gate_projection(shared_gate, base_inputs[0], node_map, uses, protected)
+        outer_inputs = (*base_inputs, shared_out, gate_weight or shared_gate, *extra_layer)
         if len({n.id for n in outer_inputs}) != len(outer_inputs):
             continue
         r_tail = (replace(r_cast, metadata={}),) if r_cast is not None else ()
-        body = (*base_body, *r_tail, *shared_body, replace(node, metadata={}))
+        gate_body = (replace(shared_gate, metadata={}),) if gate_weight is not None else ()
+        body = (*base_body, *r_tail, *gate_body, *shared_body, replace(node, metadata={}))
         dead = (
-            *base_dead, r_node.id, *((r_cast.id,) if r_cast is not None else ()), *shared_dead,
+            *base_dead, r_node.id, *((r_cast.id,) if r_cast is not None else ()),
+            *((shared_gate.id,) if gate_weight is not None else ()), *shared_dead,
         )
         chain = tuple(node_map[nid] for nid in dead if nid in node_map) + (node,)
         fused = _build_region_node(
@@ -263,10 +278,40 @@ def _match_routed_shared_moe_mlp(
             body,
             (node.id,),
             pattern="routed_moe_mlp",
-            schedule_hint={**hint, "has_shared_gate": True},
+            schedule_hint={**hint, "has_shared_gate": True, "project_shared_gate": gate_weight is not None},
             metadata=node.metadata,
         )
         return fused, dead, chain, "routed_moe_mlp", "routed_nvfp4_mlp"
+    return None
+
+
+@register_fusion_matcher(name="FuseRoutedSharedMoeResidual", pattern="routed_moe_mlp", root_op="math.add", order=13)
+def _match_routed_shared_moe_residual(
+    node: Node, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str],
+):
+    if has_ops(node.attrs) or len(node.inputs) != 2 or not _is_single_owner_float(node.type):
+        return None
+    for moe_id, residual_id in (node.inputs, node.inputs[::-1]):
+        moe, residual = node_map[moe_id], node_map[residual_id]
+        if moe.type != node.type or residual.type != node.type or uses[moe_id] != 1 or moe_id in protected:
+            continue
+        inner = _match_routed_shared_moe_mlp(moe, node_map, uses, protected)
+        if inner is None:
+            continue
+        fused, dead, chain, pattern, kind = inner
+        if residual_id in fused.inputs:
+            continue
+        args = tuple(node_map[nid] for nid in fused.inputs)
+        layer_slot = len(args) - int(bool(fused.attrs["schedule_hint"].get("has_layer_id_input")))
+        body = fused.attrs["region"].nodes[len(args):]
+        result = _build_region_node(
+            node.id, (*args[:layer_slot], residual, *args[layer_slot:]),
+            (*body, replace(node, metadata={})), (node.id,),
+            pattern=pattern,
+            schedule_hint={**fused.attrs["schedule_hint"], "has_residual": True},
+            metadata=node.metadata,
+        )
+        return result, (*dead, moe_id), (*chain, node), pattern, kind
     return None
 
 
@@ -390,9 +435,8 @@ def _match_q6_k_split(node: Node, node_map: Mapping[str, Node], uses: Counter[st
     ):
         return None
     k_val, n_val = x_t.shape[1].fixed_value, mm_t.shape[1].fixed_value
-    if k_val % 512 != 0 or n_val % 128 != 0:
+    if k_val % 512 != 0 or n_val % 32 != 0:
         return None
-    from flagmega.ir.ops.tensors.slice import Slice
 
     slices: list[tuple[Node, range]] = []
     for cand in node_map.values():
@@ -409,7 +453,7 @@ def _match_q6_k_split(node: Node, node_map: Mapping[str, Node], uses: Counter[st
     ordered = sorted(slices, key=lambda pair: pair[1].start)
     cursor = 0
     for _, r in ordered:
-        if r.start != cursor or r.stop <= cursor or (r.stop - r.start) % 128 != 0:
+        if r.start != cursor or r.stop <= cursor or (r.stop - r.start) % 32 != 0:
             return None
         cursor = r.stop
     if cursor != n_val:

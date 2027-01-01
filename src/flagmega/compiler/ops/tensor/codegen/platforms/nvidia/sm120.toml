@@ -47,3 +47,13 @@ standalone_tasks = true
 fusion_kinds = ["quantize_nvfp4"]
 kernel_scheme = "nvfp4_dynamic"
 facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "quantize_nvfp4"
+variant = "sm120_rms_norm_nvfp4"
+requires_feature = "fp4_mma"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["rms_norm_nvfp4", "rms_norm_gate_nvfp4"]
+kernel_scheme = "rms_norm_nvfp4"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }

@@ -63,6 +63,7 @@ class TensorByteRange:
     offset: int
     nbytes: int
     quant_type: str | None = None
+    invert_scale2: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "path", Path(self.path).resolve())

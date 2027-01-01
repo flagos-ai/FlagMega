@@ -41,9 +41,14 @@ class HostStagedLifecycle:
                 from flagmega.runtime.host_staged.verify_state import VerifyTraceArena
 
                 trace_tokens = dict(self._parameter_types[1].fields)["gdn_conv_qkv"].shape[1].fixed_value
-                trace = VerifyTraceArena(device=self._device, ple_output=True, tokens=trace_tokens,
-                                         ple_ring=trace_tokens > 8)
-        histories = tuple(logical_type(value) for value in self._parameter_types[5:4 + 2 * len(self._tables):2])
+                trace = VerifyTraceArena(
+                    device=self._device, ple_output=True, tokens=trace_tokens, ple_ring=trace_tokens > 8,
+                    has_index=self._has_index, has_ple=bool(self._tables),
+                )
+        param_base = 1 + self._state_count
+        histories = tuple(
+            logical_type(value) for value in self._parameter_types[param_base + 1:param_base + 2 * len(self._tables):2]
+        )
         if self._staging_cuda:
             row_specs = []
             extent = 0
@@ -87,45 +92,19 @@ class HostStagedLifecycle:
             history_tensors = shared_state.history
             next_history_tensors = shared_state.next_history
         else:
-            if self._staging_cuda:
-                from flagmega.runtime.memory.vmm import VmmBuffer, vmm_supported
-
-                dev_obj = torch.device(self._device)
-                dev_index = 0 if dev_obj.index is None else int(dev_obj.index)
-                if vmm_supported(dev_index):
-                    paged_dtype = getattr(torch, self._paged_config.cache_dtype.value)
-                    index_dtype = getattr(torch, self._index_config.cache_dtype.value)
-                    paged_block_bytes = prod(self._paged_config.storage_shape[1:]) * paged_dtype.itemsize
-                    index_block_bytes = prod(self._index_config.storage_shape[1:]) * index_dtype.itemsize
-                    paged_max_bytes = self._paged_config.num_blocks * paged_block_bytes
-                    index_max_bytes = self._index_config.num_blocks * index_block_bytes
-                    initial_paged_bytes = min(24, self._paged_config.num_blocks) * paged_block_bytes
-                    initial_index_bytes = min(24, self._index_config.num_blocks) * index_block_bytes
-                    vmm_paged = VmmBuffer(dev_index, paged_max_bytes)
-                    try:
-                        vmm_index = VmmBuffer(dev_index, index_max_bytes)
-                        vmm_paged.grow_to(initial_paged_bytes)
-                        vmm_index.grow_to(initial_index_bytes)
-                    except BaseException:
-                        vmm_paged.close()
-                        if vmm_index is not None:
-                            vmm_index.close()
-                        raise
-                    vmm_initial_bytes = (initial_paged_bytes, initial_index_bytes)
-                    paged_state = create_paged_attention_state(
-                        self._paged_config, device=self._device,
-                        pool=vmm_paged.tensor.view(paged_dtype).view(self._paged_config.storage_shape),
-                    )
-                    index_state = create_paged_attention_state(
-                        self._index_config, device=self._device,
-                        pool=vmm_index.tensor.view(index_dtype).view(self._index_config.storage_shape),
-                    )
-                else:
-                    paged_state = create_paged_attention_state(self._paged_config, device=self._device)
-                    index_state = create_paged_attention_state(self._index_config, device=self._device)
-            else:
-                paged_state = create_paged_attention_state(self._paged_config, device=self._device)
-                index_state = create_paged_attention_state(self._index_config, device=self._device)
+            vmm_device = self._vmm_device(torch)
+            paged_state, vmm_paged, paged_bytes = self._allocate_cache(torch, self._paged_config, vmm_device)
+            if paged_state is not None and trace is not None:
+                backing = torch.zeros(8, dtype=torch.int32, device=self._device)
+                paged_state.seq_lens = backing[:1]
+                paged_state._tree_meta_backing = backing
+            try:
+                index_state, vmm_index, index_bytes = self._allocate_cache(torch, self._index_config, vmm_device)
+            except BaseException:
+                if vmm_paged is not None:
+                    vmm_paged.close()
+                raise
+            vmm_initial_bytes = (paged_bytes, index_bytes)
             history_tensors = tuple(_allocate_tensor(torch, value, self._device, zero=True) for value in histories)
             next_history_tensors = tuple(_allocate_tensor(torch, value, self._device) for value in histories)
         input_ids_type = logical_type(self._parameter_types[0])
@@ -134,7 +113,7 @@ class HostStagedLifecycle:
             gdn, paged_state, index_state,
             history_tensors,
             next_history_tensors,
-            [self._config["eos_token_id"]] * (self._config["ngram_size"] - 1),
+            [self._config["eos_token_id"]] * max(0, self._config.get("ngram_size", 0) - 1),
             rows=rows, pinned_rows=pinned_rows,
             pinned_bytes=writable_bytes(pinned_rows),
             graph_input_ids=_allocate_tensor(torch, input_ids_type, self._device) if single_token_entry else None,
@@ -183,19 +162,56 @@ class HostStagedLifecycle:
             self._states[id(state)] = state
         return state
 
+    def _vmm_device(self, torch):
+        if not self._staging_cuda:
+            return None
+        from flagmega.runtime.memory.vmm import vmm_supported
+
+        device = torch.device(self._device).index or 0
+        return device if vmm_supported(device) else None
+
+    def _allocate_cache(self, torch, config, vmm_device):
+        if config is None:
+            return None, None, 0
+        if vmm_device is None:
+            return create_paged_attention_state(config, device=self._device), None, 0
+        from flagmega.runtime.memory.vmm import VmmBuffer
+
+        dtype = getattr(torch, config.cache_dtype.value)
+        block_bytes = prod(config.storage_shape[1:]) * dtype.itemsize
+        initial_bytes = min(24, config.num_blocks) * block_bytes
+        vmm = VmmBuffer(vmm_device, config.num_blocks * block_bytes)
+        try:
+            vmm.grow_to(initial_bytes)
+            pool = vmm.tensor.view(dtype).view(config.storage_shape)
+            cache = create_paged_attention_state(config, device=self._device, pool=pool)
+        except BaseException:
+            vmm.close()
+            raise
+        return cache, vmm, initial_bytes
+
+    def _vmm_caches(self, state):
+        for config, cache, vmm, initial in (
+            (self._paged_config, state.paged, state.vmm_paged, state.vmm_initial_bytes[0]),
+            (self._index_config, state.index, state.vmm_index, state.vmm_initial_bytes[1]),
+        ):
+            if vmm is not None:
+                yield config, vmm, initial, prod(config.storage_shape[1:]) * cache.kv_caches.element_size()
+
     def _compute_kv_mapped_tokens(self, state) -> int:
-        if state.vmm_paged is None or state.vmm_index is None:
+        if state.vmm_paged is None:
             return self._capacity
-        paged_block_bytes = prod(self._paged_config.storage_shape[1:]) * state.paged.kv_caches.element_size()
-        index_block_bytes = prod(self._index_config.storage_shape[1:]) * state.index.kv_caches.element_size()
-        paged_tokens = (state.vmm_paged.mapped_bytes // paged_block_bytes) * self._paged_config.block_size
-        index_tokens = (state.vmm_index.mapped_bytes // index_block_bytes) * self._index_config.block_size
-        return min(self._capacity, paged_tokens, index_tokens)
+        mapped = (
+            vmm.mapped_bytes // block_bytes * config.block_size
+            for config, vmm, _, block_bytes in self._vmm_caches(state)
+        )
+        return min(self._capacity, *mapped)
 
     def _dflash_taps(self):
         """1 when the verify step also returns the DFlash2 taps (its last output), else 0."""
         slots, tables = self._slots, len(self._tables)
-        return len(self._output_types) - 5 - tables - slots - (tables if slots else 0) - (self._tokens > 1)
+        out_base = 2 + self._state_count
+        return len(self._output_types) - out_base - tables - slots - (tables if slots else 0) - (self._tokens > 1)
 
     def _call_shape(self, table):
         shape = tuple(table["host_shape"])
@@ -206,25 +222,15 @@ class HostStagedLifecycle:
         self._require_loaded()
         if needed_tokens > self._capacity:
             raise RuntimeContractError("Host-staged context exceeds artifact cache capacity.")
-        if state.vmm_paged is None or state.vmm_index is None:
+        if state.vmm_paged is None or needed_tokens <= state.kv_mapped_tokens:
             return
-        if needed_tokens <= state.kv_mapped_tokens:
-            return
-        paged_blocks = min(
-            self._paged_config.num_blocks,
-            (needed_tokens + self._paged_config.block_size - 1) // self._paged_config.block_size,
-        )
-        index_blocks = min(
-            self._index_config.num_blocks,
-            (needed_tokens + self._index_config.block_size - 1) // self._index_config.block_size,
-        )
-        paged_block_bytes = prod(self._paged_config.storage_shape[1:]) * state.paged.kv_caches.element_size()
-        index_block_bytes = prod(self._index_config.storage_shape[1:]) * state.index.kv_caches.element_size()
-        need_paged = paged_blocks * paged_block_bytes
-        need_index = index_blocks * index_block_bytes
-        p_pages = state.vmm_paged.pages_needed_for(need_paged)
-        i_pages = state.vmm_index.pages_needed_for(need_index)
-        if p_pages + i_pages > 0:
+        growth = []
+        for config, vmm, _, block_bytes in self._vmm_caches(state):
+            blocks = min(config.num_blocks, (needed_tokens + config.block_size - 1) // config.block_size)
+            needed_bytes = blocks * block_bytes
+            if pages := vmm.pages_needed_for(needed_bytes):
+                growth.append((vmm, needed_bytes, pages))
+        if growth:
             torch = _torch()
             tail_borrow = getattr(self, "_tail_borrow", None)
             use_borrow = False
@@ -232,7 +238,7 @@ class HostStagedLifecycle:
                 if tail_borrow.kv_pages_lent > 0:
                     use_borrow = True
                 elif (ns := device_namespace(torch, self._device)) is not None:
-                    need_vram = (p_pages + i_pages) * state.vmm_paged.granularity + 256 * 1024 * 1024
+                    need_vram = sum(pages * vmm.granularity for vmm, _, pages in growth) + 256 * 1024 * 1024
                     free_bytes, _ = ns.mem_get_info(self._device)
                     if free_bytes < need_vram:
                         ns.empty_cache()
@@ -241,10 +247,8 @@ class HostStagedLifecycle:
                 else:
                     use_borrow = True
             borrow_fn = tail_borrow.borrow_kv_pages if use_borrow else None
-            if p_pages > 0:
-                state.vmm_paged.grow_to(need_paged, borrow_pages=borrow_fn)
-            if i_pages > 0:
-                state.vmm_index.grow_to(need_index, borrow_pages=borrow_fn)
+            for vmm, needed_bytes, _ in growth:
+                vmm.grow_to(needed_bytes, borrow_pages=borrow_fn)
             self._synchronize_device(torch)
         state.kv_mapped_tokens = self._compute_kv_mapped_tokens(state)
 
@@ -263,33 +267,40 @@ class HostStagedLifecycle:
         if any(host.nbytes > 64 << 20 for host, _, _ in (getattr(state, "prefill_staging", None) or ())):
             state.prefill_staging = None
             state.packed_q8_staging = None
-        if state.vmm_paged is not None and state.vmm_index is not None:
+        caches = tuple(self._vmm_caches(state)) if state.vmm_paged is not None else ()
+        if any(vmm.has_borrowed_pages for _, vmm, _, _ in caches):
             tail_borrow = getattr(self, "_tail_borrow", None)
-            if state.vmm_paged.has_borrowed_pages or state.vmm_index.has_borrowed_pages:
-                ret_fn = tail_borrow.return_kv_page if tail_borrow is not None and tail_borrow.has_vmm else None
-                state.vmm_paged.shrink_to(state.vmm_initial_bytes[0], return_page=ret_fn)
-                state.vmm_index.shrink_to(state.vmm_initial_bytes[1], return_page=ret_fn)
-                if tail_borrow is not None:
-                    tail_borrow.finish_kv_return()
-                state.kv_mapped_tokens = self._compute_kv_mapped_tokens(state)
-            state.vmm_paged.zero_mapped()
-            state.vmm_index.zero_mapped()
-        else:
-            for cache in (state.paged, state.index):
+            ret_fn = tail_borrow.return_kv_page if tail_borrow is not None and tail_borrow.has_vmm else None
+            for _, vmm, initial, _ in caches:
+                vmm.shrink_to(initial, return_page=ret_fn)
+            if tail_borrow is not None:
+                tail_borrow.finish_kv_return()
+            state.kv_mapped_tokens = self._compute_kv_mapped_tokens(state)
+        for _, vmm, _, _ in caches:
+            vmm.zero_mapped()
+        for cache, vmm in ((state.paged, state.vmm_paged), (state.index, state.vmm_index)):
+            if cache is not None and vmm is None:
                 cache.kv_caches.zero_()
         state.gdn.convolution.zero_()
         state.gdn.recurrent.zero_()
         if getattr(state, "gdn_updates", None) is not None:
             state.gdn_updates.keep(0)
         for cache in (state.paged, state.index):
-            cache.seq_lens.zero_()
+            if cache is None:
+                continue
+            backing = getattr(cache, "_tree_meta_backing", cache.seq_lens)
+            backing.zero_()
             cache.slot_mapping.zero_()
             if (starts := getattr(cache, "query_start_loc", None)) is not None:
                 starts[:1].zero_()
                 starts[1:].fill_(1)
+        trace = getattr(state, "verify_trace", None)
+        if trace is not None:
+            trace.tree_meta.zero_()
+            trace._active_tree = None
         for history in state.history:
             history.zero_()
-        state.context[:] = [self._config["eos_token_id"]] * (self._config["ngram_size"] - 1)
+        state.context[:] = [self._config["eos_token_id"]] * max(0, self._config.get("ngram_size", 0) - 1)
         state.length = 0
         state.staged_token = None
         state.staged_token_value = None

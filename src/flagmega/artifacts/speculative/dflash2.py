@@ -16,6 +16,7 @@ from flagmega.errors import ArtifactError
 _COMPILED_DIR = "assets/speculative"
 _TARGET_HEAD_REL = f"{_COMPILED_DIR}/target_head.safetensors"
 _VOCAB_REL = f"{_COMPILED_DIR}/draft_vocab.txt"
+_DSPARK_HEAD_REL = f"{_COMPILED_DIR}/dspark_head.safetensors"
 _SELECTOR_CODEBOOKS_REL = f"{_COMPILED_DIR}/selector_codebooks.safetensors"
 
 
@@ -40,10 +41,8 @@ def speculative_files(manifest: Mapping[str, Any]) -> tuple[str, ...]:
         f"{prefix}/draft/artifact.json",
         str(descriptor.get("target_head", "")),
     ]
-    if "vocab" in descriptor:
-        required.append(str(descriptor["vocab"]))
-    if "selector_codebooks" in descriptor:
-        required.append(str(descriptor["selector_codebooks"]))
+    optional = ("vocab", "selector_codebooks", "dspark_head")
+    required.extend(str(descriptor[name]) for name in optional if name in descriptor)
     verified_files = manifest.get("files", {})
     if not all(rel and rel in verified_files for rel in required):
         raise ArtifactError("Serve artifact speculative decoding requires all assets in its verified files table.")
@@ -57,9 +56,7 @@ def speculative_files(manifest: Mapping[str, Any]) -> tuple[str, ...]:
         raise ArtifactError("The DFlash2 verification bucket must declare its tap layers and target head.")
     bundled = sorted(
         rel for rel in verified_files
-        if rel == descriptor.get("target_head")
-        or rel == descriptor.get("vocab")
-        or rel == descriptor.get("selector_codebooks")
+        if rel in required
         or rel.startswith(f"{prefix}/commit/")
         or rel.startswith(f"{prefix}/draft/")
     )
@@ -125,12 +122,13 @@ def add_dflash2_assets(
         files[_VOCAB_REL] = {"nbytes": vocab_dest.stat().st_size, "sha256": hash_file(vocab_dest)}
         descriptor["vocab"] = _VOCAB_REL
 
-    codebook_src = compiled_drafter_dir / "selector_codebooks.safetensors"
-    if codebook_src.is_file():
-        codebook_dest = root / _SELECTOR_CODEBOOKS_REL
-        shutil.copyfile(codebook_src, codebook_dest)
-        files[_SELECTOR_CODEBOOKS_REL] = {"nbytes": codebook_dest.stat().st_size, "sha256": hash_file(codebook_dest)}
-        descriptor["selector_codebooks"] = _SELECTOR_CODEBOOKS_REL
+    for name, relative in (("selector_codebooks", _SELECTOR_CODEBOOKS_REL), ("dspark_head", _DSPARK_HEAD_REL)):
+        source = compiled_drafter_dir / Path(relative).name
+        if source.is_file():
+            dest = root / relative
+            shutil.copyfile(source, dest)
+            files[relative] = {"nbytes": dest.stat().st_size, "sha256": hash_file(dest)}
+            descriptor[name] = relative
 
     manifest["speculative_decoding"] = descriptor
     speculative_files(manifest)

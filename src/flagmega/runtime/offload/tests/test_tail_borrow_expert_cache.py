@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 from flagmega.runtime.offload.expert_cache import (
     CACHE_HEADER, MAX_SLOTS, REFERENCES, SLOT_COUNT,
     TailBorrowController,
@@ -18,6 +19,26 @@ from flagmega.runtime.offload.expert_cache import (
     repack_resident_for_kv_borrowing,
 )
 from flagmega.runtime.offload.expert_bank import _maybe_repack_for_kv_borrowing
+from flagmega.runtime.offload.runtime_extension import ExpertBankRuntimeExtension
+
+
+def test_bank_reserves_long_context_kv_without_an_index(monkeypatch):
+    config = PagedAttentionStateConfig(10, 2, 256, block_size=256, num_blocks=1025,
+                                       cache_dtype="uint8", kv_quant="int8_g64")
+    runtime = SimpleNamespace(
+        _paged_config=config, _index_config=None, _expert_bank=object(), _trust_verified=True,
+        codegen={}, ir_module=SimpleNamespace(metadata={}), manifest={"expert_bank": {}},
+        runtime_binding={"pools": []}, artifact=None,
+    )
+    options = {}
+
+    def load_bank(*args, **kwargs):
+        options.update(kwargs)
+        return {}, None
+
+    monkeypatch.setattr("flagmega.runtime.offload.expert_bank.load_expert_bank", load_bank)
+    ExpertBankRuntimeExtension.load_pools(None, runtime, "cpu", None)
+    assert options["kv_reserve_bytes"] == 1025 * 10 * 2 * 264 * 2 * 256 + (4 << 20)
 
 
 def _synthetic_tables(num_layers=4, num_experts=16, resident_per_layer=12, slot_bytes=4096):
@@ -249,6 +270,71 @@ def test_tail_borrow_controller_vmm_kv_pages_restore_tail_ownership(clock_cache,
         assert cache[1, REFERENCES].item() & 1 == 0
 
 
+def test_full_resident_layer_restores_clock_slot_after_kv_borrow():
+    layout, tables, resident_bytes, cold_bytes = _synthetic_tables(num_layers=1, num_experts=4, resident_per_layer=4)
+    slot = layout.slot_bytes
+    plan = repack_resident_for_kv_borrowing(
+        layout, tables, trim_slots=0, reclaim_slots=1, cold_bytes=cold_bytes, dynamic_slots=2,
+    )
+    descriptors = plan["tables"]["layer_desc"]
+    data, copies = cache_tables(
+        layout, plan["tables"]["expert_offsets"], 0, cold_bytes,
+        extended_descriptors=descriptors, dynamic_slots=2, shadow_base=plan["next_shadow_offset"],
+    )
+    table = torch.frombuffer(bytearray(data), dtype=torch.int64)
+    offsets = table[:8].view(1, 4, 2)
+    clock = table[9:]
+    original_offsets = offsets.clone()
+    assert (offsets[..., 0] >= 0).all()
+    assert clock[SLOT_COUNT].item() == 2
+    owners = clock[CACHE_HEADER:CACHE_HEADER + 2]
+    sources, = cold_slot_sources(layout, data, descriptors)
+    assert len(copies) == 2
+    assert dict(copies) == {offsets[0, expert, 0].item(): sources[expert] for expert in owners.tolist()}
+
+    resident = torch.arange(layout.num_experts, dtype=torch.uint8).repeat_interleave(slot)
+    expected = resident.clone()
+    shadow = torch.empty(resident_bytes, dtype=torch.uint8)
+    for src, dst in (*plan["reclaim_shadows"], *copies):
+        shadow[dst:dst + slot].copy_(resident[src:src + slot])
+    host = memoryview(shadow.numpy())
+    mapping = SimpleNamespace(view=lambda offset, size: host[offset:offset + size])
+    tail_start, _, tail, tail_offset, _ = plan["reclaim_plan"][0]
+    lent = set()
+
+    def lend_pages(indices):
+        lent.update(indices)
+        return [(0, 1000)]
+
+    arena = SimpleNamespace(
+        peek_high_pages=lambda count: [0],
+        page_byte_range=lambda index: (tail_start, tail_start + slot),
+        lend_pages=lend_pages,
+        reclaim_page=lambda index, handle: lent.remove(index),
+        lowest_lent_byte_offset=lambda: tail_start if lent else resident_bytes,
+    )
+    controller = TailBorrowController(resident, offsets, mapping, slot, plan["reclaim_plan"], vmm_arena=arena)
+    controller.bind_clock_cache(layout, descriptors, (sources,), None)
+    page, = controller.borrow_kv_pages(1)
+    assert offsets[0, tail, 0].item() == -1
+
+    # Install the borrowed expert in a CLOCK slot as the decode kernel would.
+    victim = owners[0].item()
+    core_offset = offsets[0, victim, 0].item()
+    resident[core_offset:core_offset + slot].copy_(shadow[sources[tail]:sources[tail] + slot])
+    resident[tail_offset:tail_offset + slot].zero_()
+    offsets[0, victim, 0] = -1
+    offsets[0, tail, 0] = core_offset
+    owners[0] = tail
+
+    controller.return_kv_page(*page)
+    controller.restore_all()
+    assert controller.active_borrowed_slots == 0
+    assert owners[0].item() == victim
+    torch.testing.assert_close(offsets, original_offsets)
+    torch.testing.assert_close(resident, expected)
+
+
 def test_tail_borrow_controller_chunked_warmest_first_workspace_restore():
     slot_bytes = 256
     num_slots = 40
@@ -361,12 +447,13 @@ def test_workspace_copy_batches_prioritize_profile_rank(tmp_path, monkeypatch):
     monkeypatch.setattr(torch.cuda, "device", lambda _: nullcontext())
     monkeypatch.setattr(torch.cuda, "stream", lambda _: nullcontext())
     controller._restore_stream = object()
-    controller._restore_event = SimpleNamespace(record=lambda _: None, synchronize=lambda: None)
+    controller._restore_event = SimpleNamespace(record=lambda _: None, query=lambda: True)
     copied = []
     monkeypatch.setattr(controller, "_copy_range_async", lambda start, end: copied.extend(range(start, end)))
-    controller._copy_workspace_batches(5)
+    controller._copy_workspace_batches(5, route_counts=None, priority=None)
     assert copied == [4, 1, 0, 3, 2]
 
     copied.clear()
-    controller._copy_workspace_batches(5, torch.tensor([[0, 15, 0, 15, 0, 50]]))
+    controller._copy_workspace_batches(5, torch.tensor([[0, 15, 0, 15, 0, 50]]), priority=None)
     assert copied == [1, 3, 4, 0, 2]
+    assert controller._restore_error is None

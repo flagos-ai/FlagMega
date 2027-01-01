@@ -118,6 +118,8 @@ class StructuredNativePhases:
                 phase_launch.pop("launch_recipe", None)
             if call["family"] == "gdn_fused_q8" and cap is None:
                 phase_launch.pop("maxnreg", None)
+            if "phase_launch_recipe" in extra:
+                phase_launch["launch_recipe"] = extra["phase_launch_recipe"]
             self.invoke(name, phase_program, phase_launch, environment, path=path)
 
 

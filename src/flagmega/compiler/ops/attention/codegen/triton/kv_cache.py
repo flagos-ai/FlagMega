@@ -4,8 +4,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from flagmega.compiler.core.codegen.triton.families.bindings.common import (
     _active_prefix_size,
     _buffer,
@@ -26,9 +24,6 @@ from flagmega.compiler.core.codegen.triton.synthesizer import TemplateRecipe
 from flagmega.errors import CodegenError
 from flagmega.ir import type_from_data
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
-
-if TYPE_CHECKING:
-    pass
 
 
 @register_builtin_family_encoder('update_paged_attention_kv_cache', category='attention')
@@ -80,22 +75,18 @@ def _cache_update_call(raw) -> dict[str, object]:
             slots_offset = f"cache_token * {strides[seq_axis]} + cache_offsets"
         token_row = {"width": width, "slots_offset": slots_offset, "tile": _next_power_of_two(width)}
     cache_dtype = state[0]["abi"]["scalar_dtype"]
-    kv_quant = "int8_g64" if cache_dtype == "uint8" else None
     state_type = next(value["type"] for value in raw["inputs"] if value["formal"] == "state")
-    pooled_ratio = paged_attention_state_config_from_type(type_from_data(state_type)).pooled_ratio
-    storage_rows = cache_shape[3]
-    if kv_quant == "int8_g64":
-        block_size = storage_rows * 32 // 33
-    elif pooled_ratio is not None:
-        block_size = (storage_rows - pooled_ratio) * pooled_ratio
-    else:
-        block_size = storage_rows
+    config = paged_attention_state_config_from_type(type_from_data(state_type))
+    kv_quant = config.kv_quant
+    pooled_ratio = config.pooled_ratio
+    storage_rows = config.storage_block_rows
+    block_size = config.block_size
     cache_strides = tuple(int(v) for v in state[0]["abi"]["scalar_storage_strides"])
     round_cache = (bool(raw.get("kv_cache_round_f32_slots")) and slots_abi["scalar_dtype"] == "float32"
                    and cache_dtype in ("bfloat16", "float16"))
     transactional = bool(raw["parameters"].get("transactional_verify"))
     parallel_rows = transactional and raw["parameters"].get("verify_parallel_rows", False)
-    fused_metadata = parallel_rows and kv_quant == "int8_g64"
+    fused_metadata = parallel_rows and kv_quant is not None
     trace = {}
     if transactional and pooled_ratio:
         trace = {name: _pointer(_buffer(raw, "inputs", "state", part)) for part, name in
@@ -107,6 +98,7 @@ def _cache_update_call(raw) -> dict[str, object]:
         if raw.get("dynamic_active_prefix") and seq_axis == 0
         else (active_tokens if active_tokens != str(shape[seq_axis]) else shape[seq_axis])
     )
+    row_bytes = block_size * shape[head_axis] * cache_head_dim
     return {
         **trace,
         "transactional_verify": transactional,
@@ -116,9 +108,6 @@ def _cache_update_call(raw) -> dict[str, object]:
             "verify_parallel_rows": parallel_rows,
             "verify_fused_metadata": fused_metadata,
             "tokens": emit_active_extent(slots_abi, seq_axis),
-            "slot_strides": tuple(int(v) for v in slots_abi["scalar_storage_strides"]),
-            "slot_dim_stride": int(slots_abi["scalar_storage_strides"][-1]) // lane_count,
-            "paired": pair,
         } if raw["variant"].endswith("_prefill") else {}),
         "kv_cache": _pointer(state[0]),
         "query_start_loc": _pointer(state[1]),
@@ -127,13 +116,19 @@ def _cache_update_call(raw) -> dict[str, object]:
         "block_table": _pointer(state[4]),
         "layer_id": _scalar_expression(layer_id),
         "advance_sequence": _scalar_expression(advance),
+        "paired": pair,
+        "slot_seq_axis": seq_axis,
+        "slot_head_axis": head_axis,
         "shared_kv": shared_kv,
         "kv_quant": kv_quant,
         "pooled_ratio": pooled_ratio,
         "storage_rows": storage_rows,
         "storage_planes": cache_shape[2],
+        "slot_strides": tuple(int(v) for v in slots_abi["scalar_storage_strides"]),
+        "slot_dim_stride": int(slots_abi["scalar_storage_strides"][dim_axis]) // lane_count,
         "cache_strides": cache_strides,
-        "scales_row_offset": block_size * shape[head_axis] * cache_head_dim if kv_quant == "int8_g64" else 0,
+        "scales_row_offset": row_bytes // 2 if kv_quant == "nvfp4_g16" else row_bytes if kv_quant else 0,
+        "global_scale_offset": row_bytes * 144 // 256 if kv_quant == "nvfp4_g16" else 0,
         "cache_index": 0
         if (shared_kv or pooled_ratio is not None)
         else f"(({dimension}) // {cache_head_dim})"

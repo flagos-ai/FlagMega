@@ -40,3 +40,11 @@ ops_range = [6, 32]
 max_region_ops = 32
 max_live_intermediates = 12
 rationale = "Fused decode GQA regions absorb Q/K/V reshapes, QK-norm casts, RoPE, KV updates, paged attention, and output gating into one launch"
+
+[[fusion_rules]]
+pattern = "matmul_epilogue"
+weight_encoding = "q6_k"
+action = "prefer"
+m_range = [1, 16]
+ops_range = [2, 6]
+rationale = "Fold a single-use Q6_K projection into its residual add"

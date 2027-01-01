@@ -204,3 +204,31 @@ variant = "split_half"
 platform = "nvidia"
 architecture = "sm90"
 template = "kernels/attention/cooperative_norm_rope/platforms/nvidia/sm90/split_half.py.jinja"
+
+[[shared_templates]]
+family = "ragged_paged_attention"
+variant = "sm120_gqa_decode_packed"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/ragged_paged_attention/platforms/nvidia/sm120/int8.py.jinja"
+
+[[shared_templates]]
+family = "ragged_paged_attention"
+variant = "sm120_flash_int8_g64"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/ragged_paged_attention/platforms/nvidia/sm120/int8.py.jinja"
+
+[[shared_templates]]
+family = "ragged_paged_attention"
+variant = "sm120_gqa_decode_fp8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/ragged_paged_attention/platforms/nvidia/sm120/gqa_decode_fp8.py.jinja"
+
+[[shared_templates]]
+family = "ragged_paged_attention"
+variant = "sm120_flash_paged_fp8"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/attention/ragged_paged_attention/platforms/nvidia/sm120/flash_paged_fp8.py.jinja"

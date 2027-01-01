@@ -15,6 +15,7 @@ from flagmega.ir import DType, TensorType, logical_type, tensor_type
 from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
 from flagmega.ir.schemas.host_staging import HOST_STAGING_DIMENSIONS as _DIMENSIONS
 from flagmega.ir.schemas.host_staging import HOST_STAGING_INDEX_FIELDS as _INDEX_FIELDS
+from flagmega.ir.schemas.host_staging import host_staging_state_count
 from flagmega.ir.schemas.host_staging import host_staging_table_indices as _table_indices
 from flagmega.ir.schemas.states.speculative_verify import verify_uses_external_head
 from flagmega.ir.types.dim_expr import dim_min
@@ -42,14 +43,21 @@ def _integers(values, count, *, minimum=None):
 def _validate_descriptor(descriptor):
     if not isinstance(descriptor, Mapping) or descriptor.get("schema") != HOST_STAGING_SCHEMA:
         raise ArtifactError("Invalid host staging schema.")
-    vocab, eos, ngram, heads, per_ngram = (descriptor.get(name) for name in _DIMENSIONS)
-    if (
-        not _integers((vocab, eos, ngram, heads, per_ngram), 5, minimum=0)
-        or not 0 <= eos < vocab
-        or ngram < 2
-        or not per_ngram
-        or heads != (ngram - 1) * per_ngram
-    ):
+    tables = descriptor.get("tables")
+    embedding = descriptor.get("token_embedding")
+    if tables or embedding is None or not isinstance(tables, (tuple, list)):
+        tables = _object_list(tables, "tables")
+    vocab, eos, ngram, heads, per_ngram = (
+        descriptor.get(name, 0 if not tables and name not in _DIMENSIONS[:2] else None)
+        for name in _DIMENSIONS
+    )
+    state_count = descriptor.get("state_count", 3)
+    if type(state_count) is not int or state_count not in (2, 3):
+        raise ArtifactError("Invalid host staging state count.")
+    if not _integers((vocab, eos, ngram, heads, per_ngram), 5, minimum=0) or not 0 <= eos < vocab:
+        raise ArtifactError("Invalid host staging vocabulary or n-gram dimensions.")
+    embedding_only = not tables and (ngram, heads, per_ngram) == (0, 0, 0)
+    if not embedding_only and (ngram < 2 or not per_ngram or heads != (ngram - 1) * per_ngram):
         raise ArtifactError("Invalid host staging vocabulary or n-gram dimensions.")
     sources = _object_list(descriptor.get("sources"), "sources")
     if not _integers([source.get("nbytes") for source in sources], len(sources), minimum=1):
@@ -57,14 +65,11 @@ def _validate_descriptor(descriptor):
     if descriptor.get("storage") is not None:
         raise ArtifactError("Unknown host staging storage kind.")
     used_sources = set()
-    tables = descriptor.get("tables")
-    embedding = descriptor.get("token_embedding")
-    if tables or embedding is None or not isinstance(tables, (tuple, list)):
-        tables = _object_list(tables, "tables")
     if embedding is not None:
-        used_sources.add(_validate_token_embedding(embedding, sources, vocab, len(tables)))
+        used_sources.add(_validate_token_embedding(embedding, sources, vocab, 1 + state_count + 2 * len(tables)))
     for index, table in enumerate(tables):
-        if any(type(table.get(key)) is not int or table[key] != value for key, value in _table_indices(index).items()):
+        indices = _table_indices(index, state_count)
+        if any(type(table.get(key)) is not int or table[key] != value for key, value in indices.items()):
             raise ArtifactError("Invalid host staging entry indices.")
         row_bytes, dtype, shape = (table.get(key) for key in ("row_bytes", "host_dtype", "host_shape"))
         source_dtype = table.get("source_dtype", dtype)
@@ -120,7 +125,7 @@ def _validate_descriptor(descriptor):
         raise ArtifactError("Host staging contains an unused source.")
 
 
-def _validate_token_embedding(embedding, sources, vocab, table_count):
+def _validate_token_embedding(embedding, sources, vocab, embedding_index):
     if not isinstance(embedding, Mapping):
         raise ArtifactError("Host token embedding must be an object.")
     source, offset, nbytes, parameter = (
@@ -149,7 +154,7 @@ def _validate_token_embedding(embedding, sources, vocab, table_count):
         ))
         or nbytes != vocab * row_bytes
         or offset + nbytes > sources[source]["nbytes"]
-        or parameter != 4 + 2 * table_count
+        or parameter != embedding_index
         or (padding is not None and (type(padding) is not int or not 0 <= padding < vocab))
     ):
         raise ArtifactError("Invalid host token embedding range or entry index.")
@@ -191,18 +196,19 @@ def _validate_table_shards(table, sources, used_sources, row_bytes, fp8, q8_0, s
         raise ArtifactError("Host staging lookup exceeds its sharded table.")
 
 
-def _verify_host_staging_entry_shape(module, entry, parameters, tables, embedding, descriptor, tokens):
+def _verify_host_staging_entry_shape(module, entry, parameters, tables, embedding, descriptor, tokens, state_count):
     slots = int(module.metadata.get("rollback_slots", tokens - 1))
     external_head = verify_uses_external_head(module.metadata)
     head_outputs = 0 if external_head else 2
-    base_outputs = head_outputs + 3 + len(tables)
+    param_base = 1 + state_count
+    base_outputs = head_outputs + state_count + len(tables)
     has_taps = "dflash_tap_layers" in module.metadata
     taps_only = module.metadata.get("prefill_taps_only") is True
     auxiliary_count = (1 if taps_only else 2) if has_taps else 0
     if tokens > 1:
-        extra = len(entry.outputs) - 5 - len(tables) - slots - (len(tables) if slots else 0) - 1
+        extra = len(entry.outputs) - (2 + state_count + len(tables)) - slots - (len(tables) if slots else 0) - 1
         if (
-            len(parameters) != 4 + 2 * len(tables) + (embedding is not None) + slots + (slots > 0)
+            len(parameters) != param_base + 2 * len(tables) + (embedding is not None) + slots + (slots > 0)
             + 2 * bool(module.metadata.get("prefill_kept_rows"))
             or extra not in (0, 1)
         ):
@@ -210,14 +216,14 @@ def _verify_host_staging_entry_shape(module, entry, parameters, tables, embeddin
         expected_shape = (tokens if slots else 1, descriptor["vocab_size"])
     else:
         if (
-            len(parameters) != 4 + 2 * len(tables) + (embedding is not None)
+            len(parameters) != param_base + 2 * len(tables) + (embedding is not None)
             or len(entry.outputs) != base_outputs + auxiliary_count
         ):
             raise ArtifactError("Host staging table count does not match the entry ABI.")
         if external_head:
-            if not has_taps or taps_only or tuple(module.node_map[node].type for node in entry.outputs[:3]) != tuple(
-                module.node_map[node].type for node in parameters[1:4]
-            ):
+            states_in = tuple(module.node_map[node].type for node in parameters[1:param_base])
+            states_out = tuple(module.node_map[node].type for node in entry.outputs[:state_count])
+            if not has_taps or taps_only or states_out != states_in:
                 raise ArtifactError("External verification head requires state and tap outputs.")
             return head_outputs, has_taps, taps_only, auxiliary_count
         expected_shape = (1, descriptor["vocab_size"])
@@ -251,9 +257,12 @@ def verify_host_staging_abi(module, descriptor):
         or any(table.get("encoding") != "q8_0" for table in tables)
     ):
         raise ArtifactError("Q8_0 host table staging requires Q8_0 storage descriptors.")
+    state_count = host_staging_state_count(module.metadata)
+    if descriptor.get("state_count", 3) != state_count:
+        raise ArtifactError("Host staging state count does not match the entry ABI.")
     tokens = int(module.metadata.get("tokens_per_call", 1))
     head_outputs, has_taps, taps_only, auxiliary_count = _verify_host_staging_entry_shape(
-        module, entry, parameters, tables, embedding, descriptor, tokens,
+        module, entry, parameters, tables, embedding, descriptor, tokens, state_count,
     )
     ids_node = module.node_map.get(parameters[0])
     ids = logical_type(ids_node.type) if ids_node is not None else None
@@ -276,7 +285,10 @@ def verify_host_staging_abi(module, descriptor):
         return tensor_type(dtype, (tokens * shape[0], *shape[1:]))
 
     if embedding is not None:
-        parameter = parameters[embedding["rows_parameter_index"]]
+        embedding_index = 1 + state_count + 2 * len(tables)
+        if embedding["rows_parameter_index"] != embedding_index:
+            raise ArtifactError("Host token embedding index does not match the entry ABI.")
+        parameter = parameters[embedding_index]
         row = logical_type(module.node_map[parameter].type)
         if (
             parameter != "token_embedding_row"

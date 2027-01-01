@@ -11,7 +11,7 @@ MAX_STAGE_SLOTS = 32
 
 QUANTIZE_STRIPES = 8
 
-LOOKAHEAD_TOKEN_THRESHOLD = 8192
+LOOKAHEAD_TOKEN_THRESHOLD = 4096
 
 PREFILL_ADMIT_MAX_TOKENS = 512
 
@@ -38,6 +38,9 @@ def lookahead_threshold():
         if value > 0:
             return value
     return LOOKAHEAD_TOKEN_THRESHOLD
+
+def prefill_final_clock_admit(prompt_tokens):
+    return prompt_tokens >= 4096 and os.environ.get("FLAGMEGA_PREFILL_FINAL_CLOCK_ADMIT", "0") == "1"
 
 def _admit_token_limit():
     limit = PREFILL_ADMIT_MAX_TOKENS

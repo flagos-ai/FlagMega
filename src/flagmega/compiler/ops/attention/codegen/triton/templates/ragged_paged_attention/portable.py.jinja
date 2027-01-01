@@ -1,6 +1,9 @@
 # flagmega-kernel: ragged_paged_attention/portable platform=generic
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% from "kernels/attention/ragged_paged_attention/_index_bound.py.jinja" import index_bound %}
+{% if render_calls | default([]) | selectattr("kv_quant", "defined") | selectattr("kv_quant", "equalto", "nvfp4_g16") | list %}
+from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_nvfp4 import load_nvfp4_kv as _load_nvfp4_kv
+{% endif %}
 {% macro coordinates(call) %}
 {% if call.indices %}
         lane = begin + row
@@ -8,29 +11,44 @@
         valid = (lane < {{ call.index_width }}) & (position >= 0) & (position < prefix)
 {% else %}
         position = begin + row
-        valid = position < prefix
+        valid = (position < prefix){{ " & (row < " ~ call.softmax_block ~ ")" if call.online else "" }}
 {% endif %}
         page = tl.load({{ call.pages }} + lo * {{ call.page_width }} + position // {{ call.block }}, valid, other=0)
         plane = (page.to(tl.int64) * {{ call.layers }} + {{ call.layer }}) * 2 * {{ call.storage_rows * call.heads * call.width }}
         row_index = (position % {{ call.block }}) * {{ call.heads }} + kv_head
-        address = (plane + row_index * {{ call.width }})[:, None] + dim[None, :]
         mask = valid[:, None] & (dim[None, :] < {{ call.width }})
+{% if (call.kv_quant | default(none)) == "nvfp4_g16" %}
+        key = _load_nvfp4_kv({{ call.cache }} + plane[:, None], row_index, dim, mask, {{ call.block * call.heads }})
+{% else %}
+        address = (plane + row_index * {{ call.width }})[:, None] + dim[None, :]
         key = tl.load({{ call.cache }} + address, mask, other=0)
 {% if call.quantized_cache %}
+{% if (call.kv_quant | default(none)) == "fp8_e4m3" %}
+        scale_index = row_index[:, None]
+{% else %}
         scale_index = row_index[:, None] * {{ call.width // 64 }} + dim[None, :] // 64
+{% endif %}
         scale_base = ({{ call.cache }} + plane + {{ call.block * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
-        key = key.to(tl.int8, bitcast=True).to(tl.float32) * tl.load(scale_base[:, None] + scale_index, mask, other=0)
+        key = key.to({{ "tl.float8e4nv" if (call.kv_quant | default(none)) == "fp8_e4m3" else "tl.int8" }}, bitcast=True).to(tl.float32) * tl.load(scale_base[:, None] + scale_index, mask, other=0)
 {% else %}
         key = key.to(tl.float32)
 {% endif %}
+{% endif %}
 {% endmacro %}
 {% macro load_value(call) %}
+{% if (call.kv_quant | default(none)) == "nvfp4_g16" %}
+        value = _load_nvfp4_kv(
+            {{ call.cache }} + plane[:, None] + {{ call.storage_rows * call.heads * call.width }},
+            row_index, dim, mask, {{ call.block * call.heads }},
+        )
+{% else %}
         value = tl.load({{ call.cache }} + address + {{ call.storage_rows * call.heads * call.width }}, mask, other=0)
 {% if call.quantized_cache %}
         value_scale_base = ({{ call.cache }} + plane + {{ (call.storage_rows + call.block) * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
-        value = value.to(tl.int8, bitcast=True).to(tl.float32) * tl.load(value_scale_base[:, None] + scale_index, mask, other=0)
+        value = value.to({{ "tl.float8e4nv" if (call.kv_quant | default(none)) == "fp8_e4m3" else "tl.int8" }}, bitcast=True).to(tl.float32) * tl.load(value_scale_base[:, None] + scale_index, mask, other=0)
 {% else %}
         value = value.to(tl.float32)
+{% endif %}
 {% endif %}
 {% endmacro %}
 {% macro short_prefix_scores(call, suffix, begin) %}
@@ -138,15 +156,9 @@
     accumulator = tl.full(({{ call.tile_d }},), 0, tl.float32)
     for tile in tl.range(0, tl.cdiv(prefix, {{ call.softmax_block }})):
         block = {{ "tl.cdiv(prefix, " ~ call.softmax_block ~ ") - 1 - tile" if call.reverse else "tile" }}
-        position = block * {{ call.softmax_block }} + row
-        valid = (row < {{ call.softmax_block }}) & (position < prefix)
-        page = tl.load({{ call.pages }} + lo * {{ call.page_width }} + position // {{ call.block }}, valid, other=0)
-        base = ((page.to(tl.int64) * {{ call.layers }} + {{ call.layer }}) * 2 * {{ call.block }}
-                + position % {{ call.block }}) * {{ call.heads * call.width }} + kv_head * {{ call.width }}
-        address = base[:, None] + dim[None, :]
-        mask = valid[:, None] & (dim[None, :] < {{ call.width }})
-        key = tl.load({{ call.cache }} + address, mask, other=0).to(tl.float32)
-        value = tl.load({{ call.cache }} + address + {{ call.block * call.heads * call.width }}, mask, other=0).to(tl.float32)
+        begin = block * {{ call.softmax_block }}
+{{ coordinates(call) }}
+{{ load_value(call) }}
         score = tl.sum(key * query[None, :], 1) * {{ call.scale }}
         score = tl.where(valid, score, -float("inf"))
         updated = tl.maximum(maximum, tl.max(score, 0))

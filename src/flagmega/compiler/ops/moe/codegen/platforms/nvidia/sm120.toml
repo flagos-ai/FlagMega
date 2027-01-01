@@ -31,24 +31,27 @@ weight_encoding = "nvfp4"
 activation_encoding = "nvfp4"
 m_range = [1, 16]
 tile_m = 16
-tile_n = 32
-tile_k = 256
-num_warps = 4
-num_stages = 3
-rationale = "SM120 compact batch-invariant W4A4 FP4 routed MoE MLP (BN=32 S=3 gate_up 2.4x faster at T=1, 0 spill)"
-
-[[schedule_rules]]
-op_kind = "grouped_matmul"
-variant = "sm120_prefill_w4a4"
-weight_encoding = "nvfp4"
-activation_encoding = "nvfp4"
-m_range = [17, 1048576]
-tile_m = 64
 tile_n = 64
 tile_k = 256
 num_warps = 4
 num_stages = 2
-rationale = "SM120 flat-worklist W4A4 FP4 routed MoE MLP for prefill (64x64x256 halves weight reloads vs BM=32, 0 spill)"
+maxnreg = 128
+rationale = "Pipeline compact gate and up operands while quantizing SwiGLU in each output tile"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "sm120_compact_m8"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+fusion_role = "routed_nvfp4_down"
+m_range = [1, 16]
+tile_m = 16
+tile_n = 128
+tile_k = 256
+num_warps = 4
+num_stages = 2
+maxnreg = 128
+rationale = "Keep BN=128 compact FP4 down (9% faster at W=8 on RTX 5060 Ti than BN=64)"
 
 [[schedule_rules]]
 op_kind = "grouped_matmul"
@@ -102,3 +105,55 @@ num_warps = 4
 num_stages = 2
 extra_params = { n_tiles_per_cta = 2 }
 rationale = "SM120 expert-batched NVFP4 BF16-MMA for wide-N prefill routed MoE (32x64x64, 2 N-tiles/CTA, 1.54x faster on down)"
+
+[[implementations]]
+family = "norm_router"
+variant = "sm120_warp_fma"
+requires = ["ptx"]
+standalone_tasks = true
+fusion_kinds = ["norm_router"]
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_warp_fma"
+fusion_role = "norm_router"
+dtype = "bfloat16"
+m_range = [1, 16]
+n_range = [32, 1024]
+k_range = [512, 4096]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 4
+num_stages = 1
+rationale = "Fuse decode router projection with the RMSNorm that produces its activation row"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "sm120_prefill_w4a4"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [17, 1048576]
+tile_m = 64
+tile_n = 64
+tile_k = 128
+num_warps = 4
+num_stages = 2
+maxnreg = 208
+extra_params = { quant_rows_per_cta = 16 }
+rationale = "Double-buffer packed gate and up operands in their MMA-facing shared layouts"
+
+[[schedule_rules]]
+op_kind = "grouped_matmul"
+variant = "sm120_prefill_w4a4"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+fusion_role = "routed_nvfp4_down"
+m_range = [17, 1048576]
+tile_m = 64
+tile_n = 128
+tile_k = 128
+num_warps = 4
+num_stages = 2
+rationale = "Column-tile-first resident down projection with double-buffered packed operands"

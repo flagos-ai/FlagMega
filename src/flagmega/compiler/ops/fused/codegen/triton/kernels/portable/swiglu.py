@@ -20,6 +20,7 @@ def swiglu_kernel(
     GATE_OFFSET: tl.constexpr,
     UP_OFFSET: tl.constexpr,
     OUT_DTYPE: tl.constexpr,
+    scales=None,
 ):
     pid = tl.program_id(0)
     row = pid // TILES_PER_ROW
@@ -30,6 +31,9 @@ def swiglu_kernel(
         src = source_ptr + row.to(tl.int64) * FULL_W
         gate = tl.load(src + GATE_OFFSET + col, mask=mask, other=0.0)
         up = tl.load(src + UP_OFFSET + col, mask=mask, other=0.0)
+        if scales is not None:
+            gate = (gate * tl.load(scales + GATE_OFFSET + col, mask=mask, other=0.0)).to(OUT_DTYPE)
+            up = (up * tl.load(scales + UP_OFFSET + col, mask=mask, other=0.0)).to(OUT_DTYPE)
         gf = gate.to(tl.float32)
         act = (gf * tl.sigmoid(gf)).to(OUT_DTYPE)
         out = (act * up).to(OUT_DTYPE)

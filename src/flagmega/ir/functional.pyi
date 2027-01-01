@@ -473,6 +473,7 @@ class _nn:
         inverse_frequencies: Any = ...,
         broadcast_heads: Any = ...,
         compact: Any = ...,
+        packed: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

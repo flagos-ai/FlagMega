@@ -30,15 +30,16 @@ def _rotary_embedding_call(raw) -> dict[str, object]:
     state = tuple(
         _buffer(raw, "inputs", "state", index) for index in range(5)
     )
-    cosine = _buffer(raw, "outputs", "result_0")
-    sine = _buffer(raw, "outputs", "result_1")
+    attrs = raw.get("semantic_attrs", {})
+    packed = bool(attrs.get("packed"))
+    cosine = _buffer(raw, "outputs", "result" if packed else "result_0")
+    sine = cosine if packed else _buffer(raw, "outputs", "result_1")
     cosine_abi = cosine["abi"]
     domain = _scalar_local_domain(cosine_abi, "rotary_offsets")
     lanes = int(cosine_abi.get("scalar_lane_count", 1))
     dimension = domain["logical_coordinates"][-1]
     if lanes != 1:
         dimension = f"(({dimension}) * {lanes} + ({domain['lane_coordinate']}))"
-    attrs = raw.get("semantic_attrs", {})
     cache_shape = _static_shape(state[0]["abi"], "logical_shape")
     frequencies = tuple(float(value) for value in attrs.get("inverse_frequencies", ()))
     # Paged positions are bounded by the typed cache capacity. NVIDIA's
@@ -57,13 +58,16 @@ def _rotary_embedding_call(raw) -> dict[str, object]:
         cache_lanes = int(abi.get("scalar_lane_count", 1))
         cache_dimension = dimension if cache_lanes == 1 else f"(({dimension}) // {cache_lanes})"
         cache_lane = None if cache_lanes == 1 else f"(({dimension}) % {cache_lanes})"
-        position = f"(rotary_base_position + ({domain['logical_coordinates'][0]}))"
+        position = "rotary_token_position"
         cache_offsets = tuple(_owner_local_operand_offset(abi, (position, str(index), cache_dimension), cache_lane)
                               for index in range(2))
     prefill_tile = raw["variant"] in ("sm120_prefill", "bi_v150_prefill")
     return {
         "uses_decode_template": raw["variant"] == "decode" or prefill_tile,
         "prefill_tile": prefill_tile,
+        "tree_verify_enabled": bool(raw["parameters"].get("tree_verify_enabled")),
+        "packed": packed,
+        "trig_coordinate": domain["logical_coordinates"][1] if packed else None,
         "sequence_lengths": _pointer(state[2]),
         "bounded_accurate": bounded_accurate,
         "cache_table": None if cache_table is None else _pointer(cache_table),

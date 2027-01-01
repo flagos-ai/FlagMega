@@ -6,21 +6,33 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from flagmega.ir import DType, Node, VectorType, tensor_type
+import pytest
+
+from flagmega.ir import DType, DimVar, Node, VectorType, tensor_type
 from flagmega.ir.schemas.paged_attention_layout import direct_paged_attention_supported
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
 
+@pytest.mark.parametrize("bounds", [(1, 16), (17, 2048), (2049, 16384)])
+def test_direct_paged_attention_admits_dense_dynamic_int8_cache(bounds) -> None:
+    check_paged_attention(DimVar("tokens", *bounds), cache_dtype=DType.UINT8, kv_quant="int8_g64")
+
+
 def test_direct_paged_attention_admits_fixed_multi_token_verify() -> None:
+    check_paged_attention(6, cache_dtype=DType.BFLOAT16)
+
+
+def check_paged_attention(tokens, *, cache_dtype, kv_quant=None):
     cache = PagedAttentionStateConfig(
         num_layers=16,
         num_kv_heads=4,
         head_dim=256,
         block_size=256,
         num_blocks=16,
-        cache_dtype=DType.BFLOAT16,
+        cache_dtype=cache_dtype,
+        kv_quant=kv_quant,
     )
-    q_type = tensor_type(VectorType(DType.BFLOAT16, (8,)), (6, 24, 32))
+    q_type = tensor_type(VectorType(DType.BFLOAT16, (8,)), (tokens, 24, 32))
     state_type = cache.ref_type
     layer_type = tensor_type(DType.INT32, ())
 

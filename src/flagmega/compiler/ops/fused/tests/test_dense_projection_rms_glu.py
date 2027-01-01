@@ -10,7 +10,7 @@ from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.compiler.ops.fused import form_structured_fused_regions
 from flagmega.compiler.ops.fused.dense.fuse_dense_residual import preserve_dense_projection_residuals
-from flagmega.compiler.ops.fused.fuse_paired_dense_glu import preserve_paired_dense_glu_epilogues
+from flagmega.compiler.ops.fused.dense.fuse_paired_dense_glu import preserve_paired_dense_glu_epilogues
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, with_execution_mesh
 
 

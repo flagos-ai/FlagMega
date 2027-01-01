@@ -55,6 +55,8 @@ standalone_tasks = true
 weight_encoding = "nvfp4"
 activation_encoding = "nvfp4"
 kernel_scheme = "nvfp4_mma_w4a4"
+fusion_kinds = ["nvfp4_projection_epilogue"]
+facts = { use_default_ptxas_occupancy = true }
 
 [[implementations]]
 family = "quantized_matmul"
@@ -187,6 +189,7 @@ requires = ["ptx"]
 standalone_tasks = true
 weight_encoding = "q8_0"
 kernel_scheme = "q8_dp4a3_head"
+fusion_kinds = ["q8_last_row"]
 contract = { k_alignment = 1024, scale_block = [1, 32], bit_planes = "dp4a_3_3_2", tile_k_ladder = [64, 16] }
 
 [[implementations]]
@@ -368,6 +371,30 @@ tile_k = 64
 num_warps = 4
 num_stages = 3
 rationale = "SM120 FP16 Tensor Core MMA for fixed-M unaligned-K FP16 projections"
+
+[[implementations]]
+family = "q6_k_residual"
+variant = "sm120_q6_k_dp4a"
+requires_feature = "dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "q6_k"
+fusion_role = "q6_k_residual"
+fusion_kinds = ["q6_k_residual"]
+kernel_scheme = "q6_k_dp4a_m8"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "q6_k_residual"
+variant = "sm120_q6_k_int8_mma"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+weight_encoding = "q6_k"
+fusion_role = "q6_k_residual"
+fusion_kinds = ["q6_k_residual"]
+kernel_scheme = "q6_k_int8_mma"
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
 
 [[implementations]]
 family = "q6_k_swiglu"
@@ -587,6 +614,150 @@ variant = "sm120_nvfp4_mma_w4a4"
 dtype = "bfloat16"
 weight_encoding = "nvfp4"
 activation_encoding = "nvfp4"
+m_range = [15, 15]
+n_range = [12288, 12288]
+k_range = [2048, 2048]
+tile_m = 16
+tile_n = 128
+tile_k = 128
+num_warps = 8
+num_stages = 2
+layout_hint = "swizzled_mma"
+extra_params = { group_m = 1, quant_per_tensor_scale = false, quant_groups_per_tile = 64, quant_num_warps = 4 }
+rationale = "Wider column tiles recover bandwidth for 15-row W4A4 projections with 12288 columns"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [15, 15]
+n_range = [2048, 2048]
+k_range = [6144, 6144]
+tile_m = 16
+tile_n = 32
+tile_k = 512
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+extra_params = { group_m = 1, quant_per_tensor_scale = false, quant_groups_per_tile = 64, quant_num_warps = 4 }
+rationale = "Narrower column tiles and a longer K step for the 15-row residual projection"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [15, 15]
+n_range = [2048, 3072]
+k_range = [2048, 2048]
+tile_m = 16
+tile_n = 64
+tile_k = 256
+num_warps = 2
+num_stages = 3
+layout_hint = "swizzled_mma"
+extra_params = { group_m = 1, quant_per_tensor_scale = false, quant_groups_per_tile = 64, quant_num_warps = 4 }
+rationale = "Two warps with a three-stage pipeline for 15-row QKV and residual projections"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [15, 15]
+n_range = [512, 512]
+k_range = [2048, 2048]
+tile_m = 16
+tile_n = 32
+tile_k = 1024
+num_warps = 4
+num_stages = 1
+layout_hint = "swizzled_mma"
+extra_params = { group_m = 1, quant_per_tensor_scale = false, quant_groups_per_tile = 64, quant_num_warps = 4 }
+rationale = "Use two K tiles for 15-row 512-column W4A4 projections"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [1, 16]
+n_range = [256, 16384]
+k_range = [6145, 16384]
+tile_m = 16
+tile_n = 64
+tile_k = 1024
+num_warps = 4
+num_stages = 1
+layout_hint = "swizzled_mma"
+extra_params = { group_m = 1, quant_per_tensor_scale = false, quant_groups_per_tile = 64, quant_num_warps = 4 }
+rationale = "Use scaled Tensor Core MMA for long-K small-row NVFP4 projections"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [1, 16]
+n_range = [1024, 1024]
+k_range = [2048, 2048]
+tile_m = 16
+tile_n = 32
+tile_k = 1024
+num_warps = 4
+num_stages = 1
+layout_hint = "swizzled_mma"
+extra_params = { group_m = 1, quant_per_tensor_scale = false, quant_groups_per_tile = 64, quant_num_warps = 4 }
+rationale = "A longer K step reduces loop overhead for small-row 1024-column projections"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [1, 16]
+n_range = [256, 2048]
+k_range = [256, 6144]
+tile_m = 16
+tile_n = 32
+tile_k = 256
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+extra_params = { group_m = 1, quant_per_tensor_scale = false, quant_groups_per_tile = 64, quant_num_warps = 4 }
+rationale = "Narrow column tiles increase CTA coverage for small-row NVFP4 projections"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [1, 16]
+n_range = [256, 16384]
+k_range = [256, 6144]
+tile_m = 16
+tile_n = 64
+tile_k = 256
+num_warps = 4
+num_stages = 2
+layout_hint = "swizzled_mma"
+extra_params = { group_m = 1, quant_per_tensor_scale = false, quant_groups_per_tile = 64, quant_num_warps = 4 }
+rationale = "Vector-loaded scales for small-row NVFP4 projections"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
 m_range = [16, 128]
 k_range = [1, 6144]
 tile_m = 64
@@ -622,15 +793,85 @@ dtype = "bfloat16"
 weight_encoding = "nvfp4"
 activation_encoding = "nvfp4"
 m_range = [256, 1048576]
-n_range = [4097, 1048576]
+n_range = [9216, 9216]
 tile_m = 128
-tile_n = 256
+tile_n = 128
 tile_k = 128
 num_warps = 8
 num_stages = 3
 layout_hint = "swizzled_mma"
 extra_params = { group_m = 8, quant_groups_per_tile = 64, quant_num_warps = 4 }
-rationale = "SM120 2-step W4A4 block-16 NVFP4 wide-N Tensor Core GEMM (M>=256, N>4096, 128x256x128, 8 warps, 3 stages, GROUP_M=8, 0 spill)"
+rationale = "Eight-warp 128x128x128 W4A4 prefill with a three-stage K pipeline"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [256, 1048576]
+n_range = [12352, 12352]
+tile_m = 128
+tile_n = 128
+tile_k = 128
+num_warps = 8
+num_stages = 3
+layout_hint = "swizzled_mma"
+extra_params = { group_m = 8, quant_groups_per_tile = 64, quant_num_warps = 4 }
+rationale = "Eight-warp 128x128x128 W4A4 prefill with a three-stage K pipeline"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [256, 1048576]
+n_range = [2048, 2048]
+k_range = [4096, 4096]
+tile_m = 128
+tile_n = 128
+tile_k = 128
+num_warps = 4
+num_stages = 3
+layout_hint = "swizzled_mma"
+extra_params = { group_m = 8, quant_groups_per_tile = 64, quant_num_warps = 4 }
+rationale = "Four-warp 128x128x128 W4A4 prefill with a three-stage K pipeline"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [256, 1048576]
+n_range = [4096, 4096]
+k_range = [2048, 2048]
+tile_m = 128
+tile_n = 128
+tile_k = 128
+num_warps = 4
+num_stages = 3
+layout_hint = "swizzled_mma"
+extra_params = { group_m = 8, quant_groups_per_tile = 64, quant_num_warps = 4 }
+rationale = "Four-warp 128x128x128 W4A4 prefill with a three-stage K pipeline"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_nvfp4_mma_w4a4"
+dtype = "bfloat16"
+weight_encoding = "nvfp4"
+activation_encoding = "nvfp4"
+m_range = [256, 1048576]
+n_range = [4097, 1048576]
+tile_m = 64
+tile_n = 128
+tile_k = 128
+num_warps = 4
+num_stages = 1
+layout_hint = "swizzled_mma"
+extra_params = { group_m = 8, quant_groups_per_tile = 64, quant_num_warps = 4 }
+rationale = "SM120 wide-N W4A4 prefill uses a one-stage 64x128x128 tile to bound registers in masked projections"
 
 [[schedule_rules]]
 op_kind = "matmul"
@@ -640,14 +881,14 @@ weight_encoding = "nvfp4"
 activation_encoding = "nvfp4"
 m_range = [256, 1048576]
 n_range = [1, 4096]
-tile_m = 128
+tile_m = 64
 tile_n = 128
 tile_k = 128
 num_warps = 4
-num_stages = 3
+num_stages = 1
 layout_hint = "swizzled_mma"
 extra_params = { group_m = 8, quant_groups_per_tile = 64, quant_num_warps = 4 }
-rationale = "SM120 2-step W4A4 block-16 NVFP4 Tensor Core GEMM (M>=256, N<=4096, 128x128x128, 4 warps, 3 stages, GROUP_M=8, 0 spill)"
+rationale = "SM120 W4A4 prefill uses a one-stage 64x128x128 tile to leave registers for dynamic bucket bindings"
 
 [[schedule_rules]]
 op_kind = "matmul"
@@ -850,9 +1091,24 @@ rationale = "SM120 batch-invariant Q6_K DP4A projection over 1..16 tokens (N<102
 [[schedule_rules]]
 op_kind = "matmul"
 variant = "sm120_q6_k_int8_mma"
+weight_encoding = "q6_k"
+m_range = [17, 1048576]
+n_range = [1, 32]
+k_range = [256, 1048576]
+tile_m = 64
+tile_n = 32
+tile_k = 256
+num_warps = 4
+num_stages = 1
+rationale = "Bound accumulator registers for narrow Q6_K prefill projections"
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_int8_mma"
 dtype = "bfloat16"
 weight_encoding = "q6_k"
 m_range = [17, 1048576]
+n_range = [33, 1048576]
 k_range = [256, 1048576]
 tile_m = 128
 tile_n = 128
@@ -866,6 +1122,7 @@ op_kind = "matmul"
 variant = "sm120_q6_k_int8_mma"
 weight_encoding = "q6_k"
 m_range = [17, 1048576]
+n_range = [33, 1048576]
 k_range = [256, 1048576]
 tile_m = 64
 tile_n = 128
@@ -1084,3 +1341,99 @@ num_warps = 2
 rationale = "SM120 INT8 reuse-rows GEMV tuned for vocabulary projection (N=248320, K=2048)"
 
 # --- Declarative catalog & implementations ---
+
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_dp4a"
+weight_encoding = "q6_k"
+fusion_role = "q6_k_residual"
+m_range = [1, 16]
+tile_m = 8
+tile_n = 8
+tile_k = 512
+num_warps = 4
+num_stages = 1
+rationale = "Fuse a residual add into the small-row Q6_K DP4A projection store"
+
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_dp4a"
+weight_encoding = "q6_k"
+fusion_role = "q6_k_residual"
+m_range = [1, 1]
+n_range = [1, 1048576]
+k_range = [512, 1048576]
+tile_m = 1
+tile_n = 4
+tile_k = 512
+num_warps = 4
+num_stages = 1
+maxnreg = 64
+rationale = "Single query row uses one DP4A accumulator per output and scalar activation loads"
+
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_dp4a"
+weight_encoding = "q6_k"
+fusion_role = "q6_k_split"
+m_range = [1, 1]
+n_range = [1, 1048576]
+k_range = [512, 1048576]
+tile_m = 1
+tile_n = 4
+tile_k = 512
+num_warps = 4
+num_stages = 1
+maxnreg = 64
+rationale = "Single query row uses one DP4A accumulator per output and scalar activation loads"
+
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_dp4a"
+weight_encoding = "q6_k"
+fusion_role = "q6_k_swiglu"
+m_range = [1, 1]
+n_range = [1, 1048576]
+k_range = [512, 1048576]
+tile_m = 1
+tile_n = 4
+tile_k = 512
+num_warps = 4
+num_stages = 1
+maxnreg = 64
+rationale = "Single query row uses one DP4A accumulator per output and scalar activation loads"
+
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_dp4a"
+weight_encoding = "q6_k"
+m_range = [1, 1]
+n_range = [1, 1048576]
+k_range = [512, 1048576]
+tile_m = 1
+tile_n = 4
+tile_k = 512
+num_warps = 4
+num_stages = 1
+maxnreg = 64
+rationale = "Single query row uses one DP4A accumulator per output and scalar activation loads"
+
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm120_q6_k_int8_mma"
+weight_encoding = "q6_k"
+fusion_role = "q6_k_residual"
+m_range = [17, 1048576]
+tile_m = 64
+tile_n = 128
+tile_k = 256
+num_warps = 4
+num_stages = 1
+extra_params = { group_m = 8 }
+rationale = "Apply the residual after rounding the prefill INT8 Tensor Core projection"

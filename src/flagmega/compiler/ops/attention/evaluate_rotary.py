@@ -73,8 +73,11 @@ def evaluate_rotary_embedding(cls, node, arguments, context):
     frequency = frequency.unsqueeze(1)
     scale = float(node.attrs["attention_scaling"])
     dtype = getattr(context.torch, node.attrs.get("output_dtype", "float32"))
-    return ((frequency.cos() * scale).to(dtype).reshape(shape),
-            (frequency.sin() * scale).to(dtype).reshape(shape))
+    cosine = (frequency.cos() * scale).to(dtype).reshape(shape)
+    sine = (frequency.sin() * scale).to(dtype).reshape(shape)
+    if node.attrs.get("packed"):
+        return context.torch.cat((cosine, sine), dim=1)
+    return cosine, sine
 
 
 @register_evaluator("nn.update_paged_attention_kv_cache")

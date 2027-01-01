@@ -22,7 +22,7 @@ class HostStagedPrefix:
 class HostStagedDecodeState:
     gdn: GatedDeltaNetState
     paged: object
-    index: object
+    index: object | None
     history: tuple
     next_history: tuple
     context: list[int]

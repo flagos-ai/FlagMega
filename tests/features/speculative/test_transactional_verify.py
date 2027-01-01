@@ -87,7 +87,10 @@ def test_trace_layout():
     assert arena.gdn_pending_keep.shape == (30, 32)
     assert torch.count_nonzero(arena.gdn_pending_keep) == 0
     assert arena.gdn_pending_keep.data_ptr() == arena.gdn_trace_decay.data_ptr() + arena.gdn_trace_decay.nbytes
-    assert arena.buffer.nbytes == 16_100_904
+    assert arena.tree_meta.shape == (8,)
+    assert arena.tree_meta.dtype == torch.int32
+    assert torch.count_nonzero(arena.tree_meta) == 0
+    assert arena.buffer.nbytes == 16_101_160
     base = arena.buffer.data_ptr()
     spans = sorted(
         (view.data_ptr() - base, view.nbytes)
@@ -102,7 +105,8 @@ def test_trace_layout():
     assert end == arena.buffer.nbytes
     assert arena.gdn_pending_keep.stride(0) == arena.gdn_trace_decay.stride(0)
     next_start = min(offset for offset, _ in spans if offset > arena.gdn_pending_keep.data_ptr() - base)
-    assert next_start >= arena.gdn_pending_keep.data_ptr() - base + arena.gdn_trace_decay.nbytes
+    assert arena.tree_meta.data_ptr() == arena.gdn_pending_keep.data_ptr() + arena.gdn_trace_decay.nbytes
+    assert next_start >= arena.tree_meta.data_ptr() - base + arena.tree_meta.nbytes
     with pytest.raises(ValueError, match="arena storage"):
         VerifyTraceArena(storage=arena.buffer[:-1])
 
@@ -322,10 +326,12 @@ def test_commit_grid_and_keep_abi(monkeypatch):
     verify.verify_commit_fused_960cta(*operands, n_keep=4)
     keep_ptr = torch.empty((), device="meta", dtype=torch.int32)
     verify.verify_commit_fused_960cta(*operands, n_keep_ptr=keep_ptr)
-    assert launches[0] == ((960,), (4, False), {"num_warps": 8})
+    options = {"LAZY_GDN": False, "HAS_INDEX": True, "HAS_PLE": True, "num_warps": 8}
+    assert launches[0] == ((960,), (4, False), options)
     assert launches[1][0] == (960,)
     assert launches[1][1][0] is keep_ptr
     assert launches[1][1][1] is True
+    assert launches[1][2] == options
     for keep in (0, 9, 4.0):
         with pytest.raises(ValueError, match="n_keep"):
             verify.verify_commit_fused_960cta(*operands, n_keep=keep)

@@ -288,7 +288,7 @@ _OPTIONS = {
     "swizzle_block_scale": ({"rows", "groups"}, {"block_rows": 128}, dict),
     "dequantize_nvfp4": ({"dtype"}, {"swizzled": False}, dict),
 }
-_DIRECT_WEIGHTS = frozenset({"int8", "nvfp4", "q6_k", "q4_0x8"})
+_DIRECT_WEIGHTS = frozenset({"int8", "nvfp4", "q4_0x8"})
 _BROADCAST_TRANSFORMS = frozenset({
     "int8_projection", "swap_nibbles", "unswizzle_block_scale", "swizzle_block_scale", "dequantize_nvfp4",
 })
@@ -329,12 +329,13 @@ def verify_weight_storage(node, module):
         if not get_definition(source.op).constant_source or source.inputs or not source.effect.is_pure:
             raise IRVerificationError(f"Storage transform {transform!r} requires a constant weight source.",
                                       node_id=node.id)
-    elif transform == "fp8_pow2":
-        _verify_closed_inputs(node, module)
+    elif transform in ("q6_k", "fp8_pow2"):
+        label = "PackQ6KWeight" if transform == "q6_k" else "RequantizeBlockScaledFP8"
+        _verify_closed_inputs(node, module, label)
 
-def _verify_closed_inputs(node, module):
+def _verify_closed_inputs(node, module, label):
     if any(isinstance(module.node_map[key].type, DistributedType) for key in node.inputs):
-        raise IRVerificationError("RequantizeBlockScaledFP8 must run offline before distribution.", node_id=node.id)
+        raise IRVerificationError(f"{label} must run offline before distribution.", node_id=node.id)
     # Follow only these inputs' ancestors, even in a large checkpoint.
     pending, seen = list(node.inputs), set()
     while pending:
@@ -347,7 +348,7 @@ def _verify_closed_inputs(node, module):
         closed_leaf = definition.constant_source and not source.inputs
         closed_expression = definition.const_evaluable and definition.deterministic and bool(source.inputs)
         if not source.effect.is_pure or not (closed_leaf or closed_expression):
-            raise IRVerificationError("RequantizeBlockScaledFP8 requires closed constant inputs; "
+            raise IRVerificationError(f"{label} requires closed constant inputs; "
                                       "runtime quantization is not supported.", node_id=node.id)
         pending.extend(source.inputs)
 

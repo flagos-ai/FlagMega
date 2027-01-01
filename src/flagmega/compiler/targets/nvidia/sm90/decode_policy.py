@@ -65,7 +65,7 @@ class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
         catalog = self.target.implementation_catalog()
         kinds = () if catalog is None else catalog.supported_fusion_kinds(self.target.hardware)
         if "paired_dense_glu" in kinds:
-            from flagmega.compiler.ops.fused.fuse_paired_dense_glu import preserve_paired_dense_glu_epilogues
+            from flagmega.compiler.ops.fused.dense.fuse_paired_dense_glu import preserve_paired_dense_glu_epilogues
 
             module = preserve_paired_dense_glu_epilogues(module, rms_glu="rms_paired_dense_glu" in kinds)
         if "dense_projection_residual" in kinds:

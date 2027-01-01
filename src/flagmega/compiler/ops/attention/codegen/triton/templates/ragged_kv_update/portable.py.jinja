@@ -1,10 +1,28 @@
 # flagmega-kernel: ragged_kv_update/portable platform=generic
 {% import "entrypoints/_common.py.jinja" as entry with context %}
+{% if render_calls | default([]) | selectattr("kv_quant", "defined") | selectattr("kv_quant", "equalto", "fp8_e4m3") | list %}
+from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_fp8 import pack_fp8_kv
+{% endif %}
 {% macro update(call) %}
     slot = tl.load({{ call.slots }} + token)
     if (slot >= 0) & (slot < {{ call.blocks * call.block }}):
         page = slot // {{ call.block }}
         offset = slot % {{ call.block }}
+{% if (call.kv_quant | default(none)) == "fp8_e4m3" %}
+        plane_size: tl.constexpr = {{ call.storage_rows * call.heads * call.width }}
+        scale_offset: tl.constexpr = {{ call.block * call.heads * call.width }}
+        base = (page * {{ call.layers }} + {{ call.layer }}) * 2 * plane_size
+        dim = tl.arange(0, {{ call.width }})
+        for head in tl.static_range({{ call.heads }}):
+            kv_row = offset * {{ call.heads }} + head
+{% for kind in ("key", "value") if call[kind] %}
+            data = tl.load({{ call.chunk }} + ({{ call[kind ~ "_offset"] }})).to(tl.float32)
+            codes, scale = pack_fp8_kv(data)
+            plane = {{ call.cache }} + base{{ " + plane_size" if kind == "value" else "" }}
+            tl.store(plane + kv_row * {{ call.width }} + dim, codes)
+            tl.store((plane + scale_offset).to(tl.pointer_type(tl.float16)) + kv_row, scale)
+{% endfor %}
+{% else %}
         base = ((page * {{ call.layers }} + {{ call.layer }}) * 2 * {{ call.block }} + offset) * {{ call.heads * call.width }}
         for start in tl.range(0, {{ call.heads * call.width }}, {{ call.tile }}):
             column = start + tl.arange(0, {{ call.tile }})
@@ -18,6 +36,7 @@
 {% if call.value %}
             value = tl.load({{ call.chunk }} + ({{ call.value_offset }}), valid, other=0)
             tl.store({{ call.cache }} + base + {{ call.block * call.heads * call.width }} + column, value, valid)
+{% endif %}
 {% endif %}
 {% endmacro %}
 {% for call in render_calls | default([]) %}

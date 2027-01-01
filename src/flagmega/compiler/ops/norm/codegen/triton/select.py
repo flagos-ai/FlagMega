@@ -127,6 +127,7 @@ class RmsNormCandidateProvider:
                 schedule="local",
                 fuse_consumer=False,
             )
+            if "rms_norm_concat" not in implementation.contract.get("fusion_kinds", ())
         )
         return _default_proposal(context, node, "rms_norm", candidates)
 
@@ -155,13 +156,20 @@ def _rms_vector_schedule(contract, parameters):
 
 @register_builtin_family_encoder('rms_norm', category='norm')
 def _rms_norm_call(raw) -> dict[str, object]:
+    if raw["variant"] == "portable_tap_pack":
+        from flagmega.compiler.ops.norm.codegen.triton.fused_regions import encode_rms_norm_tap_pack
+
+        return encode_rms_norm_tap_pack(raw, _encode_rms_norm)
+    return _encode_rms_norm(raw, _buffer(raw, "outputs", "result"))
+
+
+def _encode_rms_norm(raw, result) -> dict[str, object]:
     if raw["inputs"] and raw["inputs"][0]["formal"] == "value":
         value = _buffer(raw, "inputs", "value")
         weight = _buffer(raw, "inputs", "weight")
     else:
         value = raw["inputs"][0]["buffers"][0]
         weight = raw["inputs"][1]["buffers"][0]
-    result = _buffer(raw, "outputs", "result")
     value_abi = value["abi"]
     weight_abi = weight["abi"]
     result_abi = result["abi"]
@@ -304,6 +312,9 @@ def _rms_norm_call(raw) -> dict[str, object]:
         "weight_bias": repr(float(raw.get("semantic_attrs", {}).get("weight_bias", 0.0))),
         "apply_silu": bool(raw.get("semantic_attrs", {}).get("apply_silu", False)),
         "fp32_scale_mul": bool(raw.get("semantic_attrs", {}).get("fp32_scale_mul", False)),
+        "norm_store_type": _triton_dtype(
+            str(raw.get("semantic_attrs", {}).get("norm_store_dtype", result_abi["scalar_dtype"])),
+        ),
         "single_pass": reduction_capacity <= tile,
         "tile": tile,
         "output_type": _triton_dtype(str(result_abi["scalar_dtype"])),

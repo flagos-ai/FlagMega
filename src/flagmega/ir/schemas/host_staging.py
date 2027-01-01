@@ -15,8 +15,17 @@ HOST_STAGING_DIMENSIONS = ("vocab_size", "eos_token_id", "ngram_size", "ngram_he
 HOST_STAGING_INDEX_FIELDS = ("rows_parameter_index", "history_parameter_index", "next_history_output_index")
 
 
-def host_staging_table_indices(index: int) -> dict[str, int]:
-    return dict(zip(HOST_STAGING_INDEX_FIELDS, (4 + 2 * index, 5 + 2 * index, 5 + index), strict=True))
+def host_staging_state_count(metadata: Mapping) -> int:
+    return 2 if metadata.get("has_qsa_index") is False else 3
+
+
+def host_staging_table_indices(index: int, state_count: int = 3) -> dict[str, int]:
+    param_base = 1 + state_count
+    return dict(zip(
+        HOST_STAGING_INDEX_FIELDS,
+        (param_base + 2 * index, param_base + 2 * index + 1, 2 + state_count + index),
+        strict=True,
+    ))
 
 
 def packed_ngram_row_bytes(info, row_width: int) -> int:

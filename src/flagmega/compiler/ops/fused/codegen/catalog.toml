@@ -9,6 +9,12 @@ contract = { fusion_kinds = ["swiglu"] }
 facts = { required_codegen_backend = "triton" }
 
 [[implementations]]
+family = "scaled_swiglu"
+variant = "portable"
+contract = { fusion_kinds = ["scaled_swiglu"] }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
 family = "norm_rope"
 variant = "portable"
 contract = { fusion_kinds = ["norm_rope"] }
@@ -51,6 +57,19 @@ variant = "portable"
 use_kernel_decorator = true
 operands = ["source", "result", "rows"]
 kwargs = { HALF = "half", FULL_W = "full_w", TILE_N = "tile_n", TILES_PER_ROW = "tiles_per_row", GATE_OFFSET = "gate_offset", UP_OFFSET = "up_offset", OUT_DTYPE = "out_dtype" }
+
+[[template_recipes]]
+path = "kernels/fused/scaled_swiglu/portable.py.jinja"
+kind = "native_call"
+header = "scaled_swiglu/portable platform=generic"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.portable.swiglu"
+symbol = "swiglu_kernel"
+alias = "_swiglu_kernel"
+family = "scaled_swiglu"
+variant = "portable"
+use_kernel_decorator = true
+operands = ["source", "result", "rows"]
+kwargs = { HALF = "half", FULL_W = "full_w", TILE_N = "tile_n", TILES_PER_ROW = "tiles_per_row", GATE_OFFSET = "gate_offset", UP_OFFSET = "up_offset", OUT_DTYPE = "out_dtype", scales = "scales" }
 
 [[template_recipes]]
 path = "kernels/fused/gated_residual_add/portable.py.jinja"

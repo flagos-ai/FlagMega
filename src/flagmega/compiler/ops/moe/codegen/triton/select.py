@@ -97,9 +97,9 @@ class MoeCandidateProvider:
                         implementations=impls or None, semantic_parameters=params,
                     )
                 if params["stage_all_tokens"]:
-                    params["compute_num_warps"] = 8
+                    params["compute_num_warps"] = 4
                     return propose_ragged(
-                        node, context, family, 4,
+                        node, context, family, 8,
                         implementations=impls or None, semantic_parameters=params,
                     )
                 stage_chunks = int(impls[0].parameters.get("stage_chunks", 1)) if impls else 1

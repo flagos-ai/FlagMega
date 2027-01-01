@@ -650,6 +650,7 @@ class _nn:
         inverse_frequencies: Any = ...,
         broadcast_heads: Any = ...,
         compact: Any = ...,
+        packed: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,

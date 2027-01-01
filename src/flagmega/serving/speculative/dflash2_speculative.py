@@ -3,7 +3,8 @@
 """Host-visible greedy generation with adaptive speculative verification."""
 
 import os
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
+from inspect import Parameter, signature
 from time import perf_counter_ns
 
 import torch
@@ -29,12 +30,39 @@ def longest_greedy_prefix(draft, verified):
     return len(draft)
 
 
+def _pack_slots(slots):
+    return sum(slot << (4 * i) for i, slot in enumerate(slots))
+
+
+def _walk_verified_tree(draft, parents, verified):
+    children = {}
+    for slot, (parent, token) in enumerate(zip(parents, draft, strict=True), 1):
+        children[parent, token] = slot
+    slots = [0]
+    tokens = []
+    while True:
+        current = slots[-1]
+        token = int(verified[current])
+        tokens.append(token)
+        child = children.get((current, token))
+        if child is None:
+            return tokens, slots
+        slots.append(child)
+
+
 def _emit_verified_tokens(tokens, on_token):
     if on_token is not None:
         for end, token in enumerate(tokens, start=1):
             if on_token(token):
                 return tokens[:end], True
     return tokens, False
+
+
+def _requires_taps_callback(verify_into):
+    with suppress(TypeError, ValueError):
+        callback = signature(verify_into).parameters.get("on_taps")
+        return callback is not None and callback.default is Parameter.empty
+    return False
 
 
 class DFlash2SpeculativeSession:
@@ -44,24 +72,26 @@ class DFlash2SpeculativeSession:
 
     @classmethod
     def load(cls, target_runtime, checkpoint, *, draft_vocab_path=None, target_head_path=None, max_context=4096):
-        """Load the drafter using the target model's BF16 head and staged embeddings."""
+        """Load the drafter with staged embeddings and the target's available head representation."""
         if not target_runtime.has_dflash2_verify:
             raise RuntimeContractError("The target artifact has no speculative verification bucket.")
         metadata = target_runtime.ir_module.metadata
-        if target_head_path is None:
-            storage = SafetensorsStorage(metadata["checkpoint_path"])
-            head = storage.load_tensor(metadata["dflash_head_key"])
-        else:
+        def load_dense_head():
+            if target_head_path is None:
+                storage = SafetensorsStorage(metadata["checkpoint_path"])
+                return storage.load_tensor(metadata["dflash_head_key"])
             from safetensors import safe_open
 
             with safe_open(str(target_head_path), framework="pt", device="cpu") as storage:
-                head = storage.get_tensor(metadata["dflash_head_key"])
+                return storage.get_tensor(metadata["dflash_head_key"])
         if not is_compiled_dflash2_artifact(checkpoint):
             raise RuntimeContractError(
                 f"Expected compiled DFlash2 drafter artifacts ('commit/' and 'draft/') under {checkpoint}."
             )
+        packed_head = getattr(target_runtime, "verify_head_weights", None) if target_head_path is None else None
         drafter = CompiledDFlash2DrafterRuntime.load(
-            checkpoint, None, head, draft_vocab_path=draft_vocab_path, device=target_runtime.device,
+            checkpoint, None, load_dense_head, draft_vocab_path=draft_vocab_path, device=target_runtime.device,
+            verify_head_weights=packed_head,
             host_embedding=target_runtime.gather_token_embeddings,
         )
         expected_taps = tuple(metadata.get("dflash_tap_layers", ()))
@@ -82,13 +112,15 @@ class DFlash2SpeculativeSession:
         if type(max_context) is not int or max_context < 1:
             raise ValueError("max_context must be a positive integer.")
         self.target = target_runtime
+        self._requires_taps_callback = _requires_taps_callback(getattr(target_runtime, "verify_into", None))
         self.drafter = drafter_runtime
         self.max_context = max_context
         self.logits, self.first_token = target_runtime.create_outputs()
         device = self.first_token.device
         self._hal = device_hal_for_device(torch, device)
         max_width = int(getattr(drafter_runtime, "block_size", LEGACY_VERIFY_TOKENS))
-        self._max_width = max_width
+        if getattr(drafter_runtime, "sample_from_anchor", False):
+            max_width += 1
         self._window = int(getattr(drafter_runtime, "window", 2048))
         tap_width = int(
             getattr(drafter_runtime, "tap_width", 0)
@@ -99,6 +131,17 @@ class DFlash2SpeculativeSession:
         )
         self.adaptive_window = adaptive_window_enabled(target_runtime)
         self.policy = DraftPolicy(max_width=max_width) if self.adaptive_window else None
+        if self.policy is not None:
+            max_width = self.policy.limit_width(max_width, context_len=0)
+        self._max_width = max_width
+        configure_head = getattr(drafter_runtime, "set_max_verify_width", None)
+        if configure_head is not None:
+            configure_head(max_width)
+        self.tree_verify = (
+            self.adaptive_window and os.environ.get("FLAGMEGA_DSPARK_TREE_VERIFY") == "1"
+            and getattr(target_runtime, "supports_tree_verify", False)
+            and getattr(drafter_runtime, "enable_tree", lambda: False)()
+        )
         self.verified = torch.empty(max_width, dtype=torch.int32, device=device)
         self.taps = torch.empty((max_width, tap_width), dtype=torch.bfloat16, device=device)
         # The prefill graph key includes the tap output address.
@@ -127,14 +170,16 @@ class DFlash2SpeculativeSession:
         lookahead = self._max_width - 1 if output_length > 1 and not self.adaptive_window else 0
         return final_length <= self.max_context and final_length + lookahead <= self.target.context_capacity
 
-    def warmup(self, state):
+    def warmup(self, state, prompt=(0, 0)):
         """Prepare verification widths without carrying the warmup state into a request."""
         width = self._max_width
+        if self.policy is not None:
+            width = self.policy.limit_width(width, context_len=len(prompt))
         steps = _WARMUP_LAUNCHES_PER_WIDTH * sum(range(1, width + 1))
-        if not self.supports_length(2, steps + 1):
+        if not self.supports_length(len(prompt), steps + 1):
             return
         try:
-            self.generate((0, 0), state, gen_len=steps + 1, warmup_windows=True)
+            self.generate(prompt, state, gen_len=steps + 1, warmup_windows=True)
         finally:
             self.reset(state)
 
@@ -142,6 +187,8 @@ class DFlash2SpeculativeSession:
         prompt = torch.as_tensor(prompt_tokens, device="cpu")
         if prompt.ndim != 1 or not prompt.numel() or state.length + prompt.numel() > self.max_context:
             raise ValueError("Expected a nonempty one-dimensional prompt within max_context.")
+        if self.policy is not None:
+            self.policy.on_new_request()
         count = min(prompt.numel(), self._window)
         if state.length and prompt.numel() > self._window:
             # Only the new window's tail is available, so it starts after the old draft cache.
@@ -176,8 +223,11 @@ class DFlash2SpeculativeSession:
 
         def commit():
             nonlocal pending
-            tokens, pending = pending, None
-            self.target.commit_verify(len(tokens), tokens, state, stream=self.target_commit_stream)
+            (tokens, path), pending = pending, None
+            self.target.commit_verify(
+                len(tokens), tokens, state, stream=self.target_commit_stream,
+                **({"accept_path_packed": path} if path else {}),
+            )
 
         try:
             def queued():
@@ -191,6 +241,64 @@ class DFlash2SpeculativeSession:
             if pending is not None:
                 commit()
 
+    def _select_verify_window(self, draft, confidences, limit, warmup_windows, rounds, position=0):
+        if warmup_windows and rounds < _WARMUP_LAUNCHES_PER_WIDTH * limit:
+            width = 1 + rounds // _WARMUP_LAUNCHES_PER_WIDTH
+            return draft[:width - 1], None, None, True
+        if self.tree_verify and draft:
+            chosen, parents, depths = self.policy.choose_tree(
+                draft, confidences, *self.drafter.tree_candidates(), limit,
+            )
+            if parents == list(range(len(chosen))):
+                return chosen, None, None, False
+            align = 64 if getattr(self.target, "supports_fp32_tree_attention", False) else 32
+            if position % align + len(chosen) + 1 <= align:
+                return chosen, parents, depths, False
+        return draft[:self.policy.choose(confidences, limit) - 1], None, None, False
+
+    def _accepted_draft(self, draft, tree_parents, verified, remaining):
+        if tree_parents is None:
+            accepted = longest_greedy_prefix(draft, verified)
+            tokens = [*draft[:accepted], int(verified[accepted])][:remaining]
+            return tokens, range(len(tokens)), accepted
+        tokens, slots = _walk_verified_tree(draft, tree_parents, verified)
+        return tokens[:remaining], slots, len(slots) - 1
+
+    def _verify_target(self, width, draft, state, options):
+        output, taps = self._verify_outputs[width]
+        host = self._verified_host.get(width)
+        taps_ready = None
+        if host is not None:
+            taps_ready = self._verified_ready
+            options["host_result"] = (host[0], self._verified_ready)
+        if self._requires_taps_callback:
+            # Legacy targets publish the event through a required callback.
+            # Commit the taps only after the accepted prefix has been chosen.
+            def mark_taps_ready(event, _taps):
+                nonlocal taps_ready
+                taps_ready = event
+
+            options["on_taps"] = mark_taps_ready
+        verified, _ = self.target.verify_into(self.logits, output, taps, draft, state, **options)
+        if host is not None:
+            self._verified_ready.synchronize()
+            return host[1], taps, taps_ready
+        return verified.tolist(), taps, taps_ready
+
+    def _commit_draft_taps(self, taps, accepted_slots, position, ready, continuing=False):
+        path = _pack_slots(accepted_slots) if any(i != slot for i, slot in enumerate(accepted_slots)) else 0
+        queue = getattr(self.drafter, "queue_verify_taps", None)
+        if continuing and queue is not None and queue(taps, accepted_slots, position):
+            return path
+        accepted_taps = taps[list(accepted_slots)] if path else taps[:len(accepted_slots)]
+        commit_after = getattr(self.drafter, "commit_after", None)
+        if commit_after is None:
+            self.drafter.commit_taps(accepted_taps, position)
+        else:
+            # Verification is complete. A tree gather must also precede the copy.
+            commit_after(ready if not path else None, accepted_taps, position)
+        return path
+
     @torch.inference_mode()
     def prefill(self, prompt_tokens, state) -> int:
         first, _ = self._prefill(prompt_tokens, state)
@@ -202,8 +310,6 @@ class DFlash2SpeculativeSession:
         """Generate verified tokens. An on_token callback may return true to stop."""
         submission = getattr(self.target, "_host_submission", None)
         with nullcontext() if submission is None else submission():
-            if self.policy is not None:
-                self.policy.on_new_request()
             return self._generate(
                 prompt_tokens, state, gen_len, check_logits, after_prefill, warmup_windows, on_token,
             )
@@ -227,6 +333,7 @@ class DFlash2SpeculativeSession:
         decode_start = perf_counter_ns() if after_prefill is not None else first
         policy = self.policy
         rounds = accepted_tokens = drafted_tokens = 0
+        tree_rounds = noncontiguous_commits = 0
         windows = [0] * self._max_width
         last = decode_start
         position = state.length
@@ -235,45 +342,45 @@ class DFlash2SpeculativeSession:
                         and getattr(self.target, "_lazy_gdn_commit", True)
                         and os.environ.get("FLAGMEGA_DFLASH2_DEFER_COMMIT", "1") == "1")
         pending = None
+        warmup_costs = []
         observation = None
         while not stopped and len(tokens) < gen_len:
             remaining = gen_len - len(tokens)
             width = self._max_width
             warming = False
+            tree_options = {}
+            tree_parents = None
             if policy is None:
                 draft = self._draft_with_pending_commit(self.drafter.draft, anchor, position, pending, state, None)
             else:
                 draft, confidences = self._draft_with_pending_commit(
                     self.drafter.draft_with_confidence, anchor, position, pending, state, observation,
                 )
-                limit = min(width, remaining)
-                if warmup_windows and rounds < _WARMUP_LAUNCHES_PER_WIDTH * width:
-                    warmup_width = 1 + rounds // _WARMUP_LAUNCHES_PER_WIDTH
-                    width = min(limit, warmup_width)
-                    warming = width == warmup_width
-                else:
-                    width = policy.choose(confidences, limit)
-                draft = draft[:width - 1]
-            output, taps = self._verify_outputs[width]
-            host = self._verified_host.get(width)
-            verified, _ = self.target.verify_into(
-                self.logits, output, taps, [anchor, *draft], state,
-                on_taps=lambda event, taps, pos=position: self.drafter.commit_after(event, taps, pos),
-                **({"host_result": (host[0], self._verified_ready)} if host is not None else {}),
-            )
-            if host is not None:
-                self._verified_ready.synchronize()
-                verified = host[1]
-            else:
-                verified = verified.tolist()
+                limit = policy.limit_width(min(width, remaining), context_len=position)
+                draft, tree_parents, depths, warming = self._select_verify_window(
+                    draft, confidences, limit, warmup_windows, rounds, position,
+                )
+                width = len(draft) + 1
+                if tree_parents is not None:
+                    tree_options = {
+                        "tree_parents_packed": _pack_slots([0, *tree_parents]),
+                        "tree_depths_packed": _pack_slots([0, *depths]),
+                    }
+            verified, taps, taps_ready = self._verify_target(width, [anchor, *draft], state, tree_options)
+            new_tokens, accepted_slots, accepted = self._accepted_draft(draft, tree_parents, verified, remaining)
             visible_at = perf_counter_ns()
-            accepted = longest_greedy_prefix(draft, verified)
-            new_tokens = [*draft[:accepted], int(verified[accepted])][:remaining]
             new_tokens, stopped = _emit_verified_tokens(new_tokens, on_token)
             continuing = not stopped and len(new_tokens) < remaining
-            pending = new_tokens if defer_commit and continuing else None
+            keep = len(new_tokens)
+            path = self._commit_draft_taps(taps, accepted_slots[:keep], position, taps_ready, continuing)
+            tree_rounds += tree_parents is not None
+            noncontiguous_commits += bool(path)
+            pending = (new_tokens, path) if defer_commit and continuing else None
             if pending is None:
-                self.target.commit_verify(len(new_tokens), new_tokens, state, stream=self.target_commit_stream)
+                self.target.commit_verify(
+                    keep, new_tokens, state, stream=self.target_commit_stream,
+                    **({"accept_path_packed": path} if path else {}),
+                )
             tokens.extend(new_tokens)
             position += len(new_tokens)
             anchor = new_tokens[-1]
@@ -289,11 +396,15 @@ class DFlash2SpeculativeSession:
                 observation = None
                 elapsed_ms = (visible_at - last) / 1_000_000
                 if warming:
-                    # Prepare and capture the graph before measuring its replay.
-                    if (rounds + 1) % _WARMUP_LAUNCHES_PER_WIDTH == 0:
-                        policy.seed_cost(width, elapsed_ms)
+                    # The first launch prepares the width. Seed from the faster replay.
+                    warmup_index = rounds % _WARMUP_LAUNCHES_PER_WIDTH
+                    warmup_costs.append(elapsed_ms)
+                    if warmup_index == _WARMUP_LAUNCHES_PER_WIDTH - 1:
+                        policy.seed_cost(width, min(warmup_costs[-2:]))
+                        warmup_costs.clear()
                 else:
-                    sample = confidences[:width - 1], accepted, elapsed_ms
+                    sample = ((confidences[:width - 1], accepted, elapsed_ms) if tree_parents is None
+                              else ((), accepted, elapsed_ms, width))
                     if pending is None:
                         policy.observe(*sample)
                     else:
@@ -310,6 +421,8 @@ class DFlash2SpeculativeSession:
             "accepted_tokens": accepted_tokens,
             "drafted_tokens": drafted_tokens,
             "rounds": rounds,
+            "tree_rounds": tree_rounds,
+            "noncontiguous_commits": noncontiguous_commits,
             "avg_T": 1.0 + drafted_tokens / rounds if rounds else 0.0,
             "verify_window_counts": windows,
             "tokens_per_round": (len(tokens) - 1) / rounds if rounds else 0.0,

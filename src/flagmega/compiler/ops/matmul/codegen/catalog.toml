@@ -517,6 +517,20 @@ variant = "portable"
 template = "kernels/matmul/block_scaled_fp4_matmul/portable.py.jinja"
 
 [[shared_templates]]
+family = "q6_k_residual"
+variant = "sm120_q6_k_dp4a"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
+family = "q6_k_residual"
+variant = "sm120_q6_k_int8_mma"
+platform = "nvidia"
+architecture = "sm120"
+template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_gemv.py.jinja"
+
+[[shared_templates]]
 family = "q6_k_swiglu"
 variant = "sm120_q6_k_dp4a"
 platform = "nvidia"

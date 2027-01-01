@@ -86,14 +86,25 @@ def weight_load(raw, formal, width, k, *, expert=None, affine_minimum=False):
     return f"({decoded}) * {params['global_scale']!r}", helper
 
 
-@register_fused_region_provider("quantize_nvfp4")
+@register_fused_region_provider("quantize_nvfp4", "rms_norm_nvfp4", "rms_norm_gate_nvfp4")
 def propose_quantize_nvfp4_region(node: Node, context, hint: Mapping[str, object]):
     from flagmega.compiler.core.codegen.triton.families.selection.core import _proposal, propose_ragged
 
+    kind = hint.get("fusion_kind", "quantize_nvfp4")
     impls = context.implementations("quantize_nvfp4", node=node)
-    if not impls or not isinstance(node.type, QuantizedTensorType):
+    impl = next((item for item in impls if kind in item.contract.get("fusion_kinds", ())), None)
+    q_type = node.type.fields[0] if isinstance(node.type, TupleType) else node.type
+    if impl is None or not isinstance(q_type, QuantizedTensorType):
         return None
-    tokens_dim, k_dim = node.type.shape
+    tokens_dim, k_dim = q_type.shape
+    if kind in ("rms_norm_nvfp4", "rms_norm_gate_nvfp4"):
+        return propose_ragged(
+            node, context, "quantize_nvfp4", tokens_dim, implementations=(impl,), semantic_parameters={
+                "compute_num_warps": 4, "kernel_scheme": "rms_norm_nvfp4",
+                "has_gate": kind == "rms_norm_gate_nvfp4", "epsilon": float(hint["epsilon"]),
+                "weight_bias": float(hint["weight_bias"]), "fp32_scale_mul": bool(hint["fp32_scale_mul"]),
+            },
+        )
     k = k_dim.fixed_value
     per_tensor = bool(hint.get("per_tensor_scale", False))
     groups_per_cta = int(hint.get("groups_per_cta", 64))
@@ -107,10 +118,10 @@ def propose_quantize_nvfp4_region(node: Node, context, hint: Mapping[str, object
         "amax_partials": amax_p,
     }
     if per_tensor:
-        return _proposal((context.configure_implementation(impls[0], semantic_parameters=params),))
+        return _proposal((context.configure_implementation(impl, semantic_parameters=params),))
     work = ceil_div(tokens_dim * (k // 16), groups_per_cta)
     return propose_ragged(
-        node, context, "quantize_nvfp4", work, implementations=(impls[0],), semantic_parameters=params,
+        node, context, "quantize_nvfp4", work, implementations=(impl,), semantic_parameters=params,
     )
 
 
@@ -158,9 +169,24 @@ def quantize_nvfp4_call(raw):
     out_bufs = [b for item in raw["outputs"] for b in item["buffers"]]
     codes, scales = out_bufs[0], out_bufs[1]
     params = raw["parameters"]
+    rows, src_k = _static_shape(source["abi"], "local_capacity_shape")
+    tokens_expr = emit_active_extent(source["abi"], 0)
+    if params.get("kernel_scheme") == "rms_norm_nvfp4":
+        norm_call = {
+            "source_ptr": _pointer(source), "source_row_stride": source["abi"]["scalar_storage_strides"][0],
+            "weight_ptr": _pointer(raw["inputs"][1]["buffers"][0]),
+            "codes_ptr": _pointer(codes), "scales_ptr": _pointer(scales), "tokens": tokens_expr, "k": src_k,
+            "epsilon": repr(params["epsilon"]), "weight_bias": repr(params["weight_bias"]),
+            "fp32_scale_mul": params["fp32_scale_mul"],
+        }
+        if params["has_gate"]:
+            norm_call.update(
+                gate_weight_ptr=_pointer(raw["inputs"][2]["buffers"][0]), gate_out_ptr=_pointer(out_bufs[2]),
+                gate_out_stride=out_bufs[2]["abi"]["scalar_storage_strides"][0],
+            )
+        return norm_call
     per_tensor_scale = bool(params.get("per_tensor_scale", False))
     ag_ptr = _pointer(out_bufs[2]) if per_tensor_scale else "None"
-    rows, src_k = _static_shape(source["abi"], "local_capacity_shape")
     sem = raw.get("semantic_attrs", {})
     swiglu = bool(sem.get("swiglu", False))
     k = src_k // 2 if swiglu else src_k
@@ -169,7 +195,6 @@ def quantize_nvfp4_call(raw):
     warps = int(params.get("compute_num_warps", 4))
     amax_p = int(params.get("amax_partials", 128))
     groups_k = k // 16
-    tokens_expr = emit_active_extent(source["abi"], 0)
     even_groups = not source["abi"].get("active_shape_data") and (rows * groups_k) % groups_per_cta == 0
     call: dict[str, object] = {
         "k": k, "swiglu": swiglu, "per_tensor_scale": per_tensor_scale, "ag_ptr": ag_ptr,
@@ -179,6 +204,7 @@ def quantize_nvfp4_call(raw):
         "total_elems": f"(({tokens_expr}) * {k})",
         "total_groups": f"(({tokens_expr}) * {groups_k})",
         "source_ptr": _pointer(source),
+        "swiglu_scales": _pointer(raw["inputs"][1]["buffers"][0]) if sem.get("scaled_swiglu") else None,
         "codes_ptr": _pointer(codes), "scales_ptr": _pointer(scales),
         "amax_partials_ptr": _pointer(_buffer(raw, "workspaces", "amax_partials")) if per_tensor_scale else "None",
     }

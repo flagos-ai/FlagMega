@@ -11,7 +11,7 @@ from flagmega.ir import DType
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
-@register_workspace_calculator("quantized_matmul", "q6_k_swiglu", "q6_k_split")
+@register_workspace_calculator("quantized_matmul", "q6_k_swiglu", "q6_k_split", "q6_k_residual")
 def _reserve_quantized_matmul_workspaces(*, family, variant, module, node, workspace, **_):
     if variant in (
         "sm90_q6_k_projection", "c220_q4_vocab", "c220_q4_prepared_projection", "c220_q4_narrow",

@@ -13,6 +13,7 @@ from flagmega.compiler.ops.fused.fuse_structured_regions import (
     _MAX_SINGLE_PASS_NORM_DIM,
     _build_region_node,
     _is_single_owner_float,
+    _widened_norm_source,
 )
 from flagmega.ir import DType, IRModule, Node, logical_type
 from flagmega.ir.core.model import DistributedType
@@ -66,9 +67,14 @@ def _match_norm_rope(node: Node, node_map: Mapping[str, Node], uses: Counter[str
     if rotary_dim <= 0 or rotary_dim > head_dim or (interleaved and rotary_dim != head_dim):
         return None
     val, w = node_map[norm.inputs[0]], node_map[norm.inputs[1]]
+    chain = []
+    widened_source = _widened_norm_source(val, node_map, uses, protected)
+    if widened_source is not None:
+        chain.append(val)
+        val = widened_source
     if len({val.id, w.id, table.id}) != 3:
         return None
-    chain = [norm]
+    chain.append(norm)
     if pre_cast is not None:
         chain.append(pre_cast)
     chain.append(rope)
