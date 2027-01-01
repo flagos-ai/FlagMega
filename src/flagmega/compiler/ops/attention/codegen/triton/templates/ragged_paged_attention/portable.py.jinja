@@ -52,14 +52,17 @@
     score{{ suffix }} = tl.where(live{{ suffix }}, score{{ suffix }}, -float("inf"))
 {% endmacro %}
 {% macro attend_short(call) %}
+{% set rows_per_warp = 4 if call.width == 64 and not call.cooperative_single_token else 2 %}
+{% set columns_per_warp = 32 // rows_per_warp %}
     if prefix <= {{ 2 * call.short_prefix_tile }}:
 {% if call.block >= 2 * call.short_prefix_tile %}
         short_page = tl.load({{ call.pages }} + lo * {{ call.page_width }}, prefix > 0, other=0)
         short_plane = (short_page.to(tl.int64) * {{ call.layers }} + {{ call.layer }}) * 2 * {{ call.storage_rows * call.heads * call.width }}
 {% endif %}
-        _fold_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 8], [2, 16], [{{ num_warps }}, 1], [1, 0])
-        _tiles_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 1], [16, 2], [1, {{ num_warps }}], [1, 0])
-        _values_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 1, 8], [1, 2, 16], [1, {{ num_warps }}, 1], [2, 1, 0])
+        # Keep the portable 32-position reduction tree for each head width.
+        _fold_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 8], [{{ rows_per_warp }}, {{ columns_per_warp }}], [{{ num_warps }}, 1], [1, 0])
+        _tiles_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 1], [{{ columns_per_warp }}, {{ rows_per_warp }}], [1, {{ num_warps }}], [1, 0])
+        _values_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 1, 8], [1, {{ rows_per_warp }}, {{ columns_per_warp }}], [1, {{ num_warps }}, 1], [2, 1, 0])
         _q_fold = tle.gpu.set_layout(query, tle.gpu.SlicedEncoding(0, _fold_layout))
 {{ short_prefix_scores(call, "lo", 0) | indent(4, true) }}
 {{ short_prefix_scores(call, "hi", call.short_prefix_tile) | indent(4, true) }}

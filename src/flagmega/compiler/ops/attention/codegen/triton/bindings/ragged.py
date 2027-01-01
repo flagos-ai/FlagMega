@@ -113,6 +113,7 @@ def ragged_paged_attention_call(raw):
     output = _output(raw)
     attrs = raw["semantic_attrs"]
     heads = _shape(query)[attrs["layout"].index("head")]
+    tokens = _axis(query, attrs["layout"].index("seq"))
     has_indices = any(field["formal"] == "indices" and field["buffers"] for field in raw["inputs"])
     indices = _input(raw, "indices") if has_indices else None
     indexed_layout = raw.get("variant") in ("indexed", "indexed_mma")
@@ -175,15 +176,17 @@ def ragged_paged_attention_call(raw):
     flash_head_expr = "q_heads[:, None]" if gqa_q_tok else "head"
     key_dtype = _dtype(_input(raw, "state"))
     prefix_tile = params.get("normalized_prefix_tile", 0)
+    cooperative = params.get("cooperative_single_token", False)
+    ordinary_short_prefix = tokens in (1, "1") and result["width"] == 64
     short_prefix_tile = (
         prefix_tile if prefix_tile == 128 and block_size == 32
-        and params.get("cooperative_single_token", False) and not online and indices is None
+        and (cooperative or ordinary_short_prefix) and not online and indices is None
         and _dtype(query) == key_dtype == "tl.bfloat16" and result["width"] in (64, 128)
         else 0
     )
     return {
         **result,
-        "cooperative_single_token": params.get("cooperative_single_token", False),
+        "cooperative_single_token": cooperative,
         "quantized_cache": _input(raw, "state")["abi"]["scalar_dtype"] == "uint8",
         "query": _pointer(query), "output": _pointer(output), "query_heads": heads,
         "gqa_group": gqa_group, "gqa_q_tok": gqa_q_tok,
@@ -194,7 +197,7 @@ def ragged_paged_attention_call(raw):
         "online": online, "softmax_block": block_size, "reverse": attrs.get("softmax_traversal") == "reverse",
         "is_ragged_state": is_ragged_paged_type(type_from_data(
             next(item["type"] for item in raw["inputs"] if item["formal"] == "state"))),
-        "tokens": _axis(query, attrs["layout"].index("seq")),
+        "tokens": tokens,
         "scale": repr(attrs["scale"]), "query_dtype": _dtype(query),
         "indices": _pointer(indices) if indices else None,
         "index_width": _axis(indices, 1) if indices else None,
