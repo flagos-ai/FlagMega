@@ -37,7 +37,8 @@ def _dense_task_legal(node, module, implementations):
 
 def _dense_task_geometry_legal(lhs, rhs, result, transpose_b, tokens, implementations):
     dtypes = _ORDINARY_DECODE_DTYPES | {DType.FLOAT32}
-    if (not all(isinstance(value, TensorType) and value.dtype in dtypes for value in (lhs, rhs, result))
+    if (not all(isinstance(value, TensorType) and value.dtype in dtypes
+                and all(dim.is_fixed for dim in value.shape) for value in (lhs, rhs, result))
             or lhs.dtype != rhs.dtype or result.dtype not in (lhs.dtype, DType.FLOAT32)):
         return False
     source = _matrix_extents(lhs, known_rows=tokens)
@@ -55,8 +56,14 @@ def _dense_task_geometry_legal(lhs, rhs, result, transpose_b, tokens, implementa
         and impl.contract.get("transpose_b", transpose_b) == transpose_b
         and impl.contract.get("required_input_dtype", lhs.dtype.value) == lhs.dtype.value
         and impl.contract.get("required_output_dtype", result.dtype.value) == result.dtype.value
+        and (impl.contract.get("min_k") is None or k >= int(impl.contract["min_k"]))
+        and (impl.contract.get("max_k") is None or k <= int(impl.contract["max_k"]))
         and (not impl.contract.get("requires_full_reduction_tiles") or k % impl.parameters["block_k"] == 0)
         and n >= impl.parameters["tile_n"]
+        and (
+            impl.contract.get("maximum_local_output_extent") is None
+            or n <= int(impl.contract["maximum_local_output_extent"])
+        )
         for impl in implementations
     )
 

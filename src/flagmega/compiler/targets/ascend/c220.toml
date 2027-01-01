@@ -48,3 +48,11 @@ name = "ascend-c220/v1"
 inherit_portable = true
 filter_by_capability = true
 exclude_facts = ["host_tensor_descriptor", "requires_tle_gpu"]
+# Keep every tile <= 4096 elements (<= 138 KiB UB under 2x buffering) and
+# transpose_b=true only (coalesced 512-1024 B contiguous MTE2 DMA bursts).
+# Candidate list order defines default priority (tn8_bk512 first) while
+# use_cost_model = false.
+grids = [
+  { kind = "split_n_gemv", dtypes = ["bfloat16", "float16"], transpose_b_values = [true], tiles = [8, 4], block_ks = [512, 256], warps = [4], evicts = [false], max_grid_x = 65535 },
+  { kind = "split_n_gemv", dtypes = ["bfloat16", "float16"], transpose_b_values = [true], tiles = [16], block_ks = [256], warps = [4], evicts = [false], max_grid_x = 65535 },
+]

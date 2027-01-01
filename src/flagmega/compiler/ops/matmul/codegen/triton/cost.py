@@ -37,6 +37,9 @@ register_host_descriptor_arguments("dense_matmul_glu", ("gate_weight", "up_weigh
 
 @register_catalog_grid_expander("split_n_gemv")
 def _expand_split_n_gemv_grid(grid, _env):
+    max_grid_x = grid.get("max_grid_x")
+    if max_grid_x is not None and (isinstance(max_grid_x, bool) or not isinstance(max_grid_x, int) or max_grid_x <= 0):
+        raise ValueError(f"split_n_gemv max_grid_x must be a positive integer, got {max_grid_x!r}.")
     out: list[TritonImplementation] = []
     for dtype in grid["dtypes"]:
         for transpose_b in grid["transpose_b_values"]:
@@ -61,6 +64,11 @@ def _expand_split_n_gemv_grid(grid, _env):
             ):
                 ev_suffix = "_ev" if evict else ""
                 impl_id = f"tir.dense_matmul.split_n_gemv{suffix}_tn{tile_n}_bk{block_k}_w{warps}{ev_suffix}"
+                tile_contract = {
+                    **contract,
+                    **({"requires_full_reduction_tiles": True} if block_k > 512 else {}),
+                    **({"maximum_local_output_extent": max_grid_x * tile_n} if max_grid_x is not None else {}),
+                }
                 out.append(
                     TritonImplementation(
                         impl_id,
@@ -73,7 +81,7 @@ def _expand_split_n_gemv_grid(grid, _env):
                             **({"exact_num_warps": warps} if warps < 4 else {}),
                             **({"eviction_policy": "evict_first"} if evict else {}),
                         },
-                        {**contract, "requires_full_reduction_tiles": True} if block_k > 512 else contract,
+                        tile_contract,
                         facts={"portable_triton": True, "required_codegen_backend": "triton"},
                     )
                 )

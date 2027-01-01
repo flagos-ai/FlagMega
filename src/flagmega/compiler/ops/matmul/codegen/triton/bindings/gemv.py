@@ -305,13 +305,63 @@ def _split_n_gemv_call(raw):
             "gate_clamp_max": attrs.get("gate_clamp_max"),
             "up_clamp": attrs.get("up_clamp"),
         }
+    padded_n = ((n + tile_n - 1) // tile_n) * tile_n
+    padded_k = ((k + block_k - 1) // block_k) * block_k
+    limit32 = 1 << 31
+    id_coords = ((), ("local_coord_0", "local_coord_1"))
+    rhs_strides = tuple(int(s) for s in rhs_abi.get("scalar_storage_strides", ()))
+    lhs_strides = tuple(int(s) for s in lhs_abi.get("scalar_storage_strides", ()))
+    res_strides = tuple(int(s) for s in result_abi.get("scalar_storage_strides", ()))
+    lhs_wide = len(lhs_strides) == 2 and (padded_k - 1) * abs(lhs_strides[1]) >= limit32
+    res_wide = len(res_strides) == 2 and (padded_n - 1) * abs(res_strides[1]) >= limit32
+    rhs_coord_space = rhs_abi.get("coordinate_space")
+    rhs_non_identity = (
+        rhs_coord_space == "parent_shard_local"
+        or tuple(rhs_abi.get("storage_coordinate_expressions", ())) not in id_coords
+        or tuple(rhs_abi.get("logical_coordinate_expressions", ())) not in id_coords
+    )
+    io_identity = all(
+        abi.get("coordinate_space") != "parent_shard_local"
+        and tuple(abi.get("logical_coordinate_expressions", ())) in id_coords
+        and tuple(abi.get("storage_coordinate_expressions", ())) in id_coords
+        for abi in (lhs_abi, result_abi)
+    )
+    if len(rhs_strides) == 2:
+        stride_n, stride_k = rhs_strides if transpose_b else (rhs_strides[1], rhs_strides[0])
+        max_weight_offset = (padded_n - 1) * abs(stride_n) + (padded_k - 1) * abs(stride_k)
+        within_tile_offset = (tile_n - 1) * abs(stride_n) + (padded_k - 1) * abs(stride_k)
+    else:
+        stride_n = None
+        max_weight_offset = padded_n * padded_k
+        within_tile_offset = max_weight_offset
+    weight_base_n_stride = None
+    weight_tile_offset_2d = None
+    if (
+        max_weight_offset >= limit32 and not lhs_wide and not res_wide
+        and not rhs_non_identity and io_identity
+        and rhs_coord_space in ("local", "canonical_global")
+        and transpose_b and stride_n is not None and within_tile_offset < limit32
+    ):
+        weight_base_n_stride = stride_n
+        _, weight_tile_offset_2d = _dense_weight_access(
+            rhs, packed_layout=None, transpose_b=True,
+            local_n="_fm_tile_n[:, None]", local_k="_fm_k[None, :]",
+            global_n="_fm_tile_n[:, None]", global_k=k_axis["global_scalar"],
+        )
+        wide_weight_index = False
+    else:
+        wide_weight_index = max_weight_offset >= limit32 or lhs_wide or res_wide or rhs_non_identity or not io_identity
     return {
         **epilogue,
         "weight_offset_2d": weight_offset_2d,
+        "weight_base_n_stride": weight_base_n_stride,
+        "weight_tile_offset_2d": weight_tile_offset_2d,
         "source": _pointer(lhs), "weight": weight, "result": _pointer(result),
         "source_offset": source["offset"], "weight_offset": weight_offset, "result_offset": output["offset"],
         "source_active": source["active"], "result_active": output["active"],
         "low_precision": lhs_abi["scalar_dtype"] != "float32",
+        "rhs_low_precision": rhs_abi["scalar_dtype"] != "float32",
+        "wide_weight_index": wide_weight_index,
         "writer_active": _canonical_writer_active(result_abi),
         "n": n, "k": k, "tile_n": tile_n, "block_k": block_k,
         "eviction_policy": params.get("eviction_policy"),

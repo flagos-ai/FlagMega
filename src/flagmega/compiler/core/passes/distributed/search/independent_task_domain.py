@@ -29,7 +29,7 @@ from flagmega.compiler.core.passes.distributed.search.task_domains.types import 
     _matrix_extents,
     _ordinary,
 )
-from flagmega.ir import DType, IRModule, QuantizedTensorType, TensorType, logical_type
+from flagmega.ir import DistributedType, DType, IRModule, QuantizedTensorType, TensorType, logical_type
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
 from flagmega.ir.schemas.execution_mesh import node_execution_mesh
 from flagmega.ir.schemas.paged_attention_layout import (
@@ -115,13 +115,25 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         for operand in node.inputs:
             consumers[operand].append(node)
 
+    capability = getattr(target, "capability", None)
+    placements = getattr(getattr(target, "options", None), "placements", ())
+    single_owner_no_coop = (
+        bool(getattr(target, "ordinary_decode", False))
+        and capability is not None
+        and not getattr(capability, "supports_cooperative_grid", True)
+        and bool(placements)
+        and all(placement.size == 1 for placement in placements)
+    )
+
     def dense_gemv(node):
         if node.op != "math.matmul" or not _dense_task_legal(node, module, task_gemv_impls):
             return False
         lhs = logical_type(module.node_map[node.inputs[0]].type)
+        unsharded_result = not isinstance(node.type, DistributedType) or node.type.placement.size == 1
         return (
             lhs.dtype == DType.FLOAT32
             or dense_decode
+            or (single_owner_no_coop and unsharded_result)
             or _is_isolated_between_non_persistent(node, fixed_non_persistent_ids, consumers, exposed)
         )
 
