@@ -46,6 +46,8 @@ def bind_grouped_packed(parameters, source, weights, indices, result, routes, wi
             "accumulate_lanes": fold_min <= k <= parameters["lane_fold_k_max"] and k % 256 == 0,
             "aligned_header": weights["abi"].get("alignment_bytes", 1) % 2 == 0,
         }
+    if parameters.get("aligned_iq4_words"):
+        refinements["aligned_words"] = weights["abi"].get("alignment_bytes", 1) % 4 == 0
     return {
         **refinements,
         "source_ptr": _pointer(source), "weights_ptr": _pointer(weights),

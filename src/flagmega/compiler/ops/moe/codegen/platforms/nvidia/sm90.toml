@@ -5,6 +5,6 @@
 family = "grouped_matmul"
 variant = "sm90_iq4_xs_gemv"
 requires = ["ptx"]
-parameters = { tile_n = 8, compute_num_warps = 4 }
+parameters = { tile_n = 8, compute_num_warps = 4, aligned_iq4_words = true }
 contract = { kernel_scheme = "iq4_xs_fp32", weight_encoding = "iq4_xs", k_alignment = 256 }
 facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }

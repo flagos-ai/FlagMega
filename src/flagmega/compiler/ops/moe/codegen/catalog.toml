@@ -80,7 +80,7 @@ symbol = "grouped_iq4_xs_gemv"
 family = "grouped_matmul"
 variant = "sm90_iq4_xs_gemv"
 operands = ["source_ptr", "weights_ptr", "indices_ptr", "output_ptr"]
-kwargs = { EXPERTS = "experts", WIDTH = "width", K = "k", TILE_N = "tile", SOURCE_ROUTE_STRIDE = "source_route_stride", SOURCE_FEATURE_STRIDE = "source_feature_stride", INDICES_STRIDE = "indices_stride", OUTPUT_ROUTE_STRIDE = "output_route_stride", OUTPUT_FEATURE_STRIDE = "output_feature_stride" }
+kwargs = { EXPERTS = "experts", WIDTH = "width", K = "k", TILE_N = "tile", SOURCE_ROUTE_STRIDE = "source_route_stride", SOURCE_FEATURE_STRIDE = "source_feature_stride", INDICES_STRIDE = "indices_stride", OUTPUT_ROUTE_STRIDE = "output_route_stride", OUTPUT_FEATURE_STRIDE = "output_feature_stride", ALIGNED_WORDS = "aligned_words?False" }
 
 [[template_recipes]]
 path = "kernels/moe/grouped_matmul/platforms/ascend/c220/c220_q4_0_gemv.py.jinja"
