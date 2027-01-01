@@ -306,72 +306,73 @@ def planar_q4_0_gemv(source, weight, destination, row_start, row_step,
 def vocab_gemv(source, weight, destination, row_start, row_step,
                K: tl.constexpr, N: tl.constexpr, TILE_N: tl.constexpr,
                BLK: tl.constexpr, Q4: tl.constexpr):
-    if Q4 and K % 256 == 0:
+    if Q4 and K % 512 == 0:
         burst_row_bytes: tl.constexpr = K // 32 * 18
-        BLOCKS: tl.constexpr = (
-            32 if (K % 1024 == 0 and (TILE_N <= 8 or K <= 4096))
-            else (16 if K % 512 == 0 else 8)
-        )
+        SUB_N: tl.constexpr = min(TILE_N, 8)
+        BLOCKS: tl.constexpr = 16 if K % 1024 == 0 else 8
         x0, x1, x2, x3 = load_q4_burst_activation(source, K)
         for start in tl.range(row_start * TILE_N, N, row_step * TILE_N):
-            rows = start + tl.arange(0, TILE_N)
-            row_mask = rows < N
-            row_offsets = rows.to(tl.int64) * burst_row_bytes if N * burst_row_bytes > 2**31 else rows * burst_row_bytes
-            logits = burst_q4_0_dot(x0, x1, x2, x3, weight, row_offsets, row_mask, K, BLOCKS)
-            tl.store(destination + rows, logits, mask=row_mask if N % TILE_N else None)
-        return
-    block_bytes: tl.constexpr = 18 if Q4 else 34
-    width: tl.constexpr = 16 if Q4 else 32
-    blocks: tl.constexpr = K // 32
-    padded_blocks: tl.constexpr = triton.next_power_of_2(blocks)
-    block_tile: tl.constexpr = min(BLK, padded_blocks)
-    row_bytes: tl.constexpr = blocks * block_bytes
-    lanes = tl.arange(0, width)
-    source_k = tl.arange(0, padded_blocks)[:, None] * 32 + lanes[None, :]
-    # Hoist the activation loads above the persistent output loop.
-    if blocks == padded_blocks:
-        value = tl.load(source + source_k).to(tl.float32)
-        if Q4:
-            value_hi = tl.load(source + source_k + 16).to(tl.float32)
+            for sub in tl.range(0, TILE_N, SUB_N):
+                rows = start + sub + tl.arange(0, SUB_N)
+                row_mask = rows < N
+                row_offsets = (
+                    rows.to(tl.int64) * burst_row_bytes if N * burst_row_bytes > 2**31 else rows * burst_row_bytes
+                )
+                logits = burst_q4_0_dot(x0, x1, x2, x3, weight, row_offsets, row_mask, K, BLOCKS)
+                tl.store(destination + rows, logits, mask=row_mask if N % SUB_N else None)
     else:
-        source_mask = source_k < K
-        value = tl.load(source + source_k, mask=source_mask, other=0).to(tl.float32)
-        if Q4:
-            value_hi = tl.load(source + source_k + 16, mask=source_mask, other=0).to(tl.float32)
-    for start in tl.range(row_start * TILE_N, N, row_step * TILE_N):
-        rows = start + tl.arange(0, TILE_N)
-        if N * row_bytes > 2**31:
-            rows = rows.to(tl.int64)
-        acc = tl.zeros((TILE_N, block_tile), tl.float32)
-        for block_start in tl.static_range(0, blocks, block_tile):
-            group = block_start + tl.arange(0, block_tile)
-            offsets = rows[:, None] * row_bytes + group[None, :] * block_bytes
-            active = (rows[:, None] < N) & (group[None, :] < blocks)
-            if N % TILE_N == 0 and blocks % block_tile == 0:
-                active = None
-            scale_ptr = weight.to(tl.pointer_type(tl.float16)) + offsets // 2
-            code_ptr = weight + offsets[:, :, None] + 2 + lanes[None, None, :]
-            if active is None:
-                scale = tl.load(scale_ptr).to(tl.float32)
-                codes = tl.load(code_ptr)
-            else:
-                scale = tl.load(scale_ptr, mask=active, other=0).to(tl.float32)
-                codes = tl.load(code_ptr, mask=active[:, :, None], other=0)
-            if block_tile == padded_blocks:
-                x = value
-                if Q4:
-                    x_hi = value_hi
-            else:
-                indices = tl.arange(0, block_tile) + block_start
-                x = tl.gather(value, tl.broadcast_to(indices[:, None], (block_tile, width)), 0)
-                if Q4:
-                    x_hi = tl.gather(value_hi, tl.broadcast_to(indices[:, None], (block_tile, width)), 0)
+        block_bytes: tl.constexpr = 18 if Q4 else 34
+        width: tl.constexpr = 16 if Q4 else 32
+        blocks: tl.constexpr = K // 32
+        padded_blocks: tl.constexpr = triton.next_power_of_2(blocks)
+        block_tile: tl.constexpr = min(BLK, padded_blocks)
+        row_bytes: tl.constexpr = blocks * block_bytes
+        lanes = tl.arange(0, width)
+        source_k = tl.arange(0, padded_blocks)[:, None] * 32 + lanes[None, :]
+        # Hoist the activation loads above the persistent output loop.
+        if blocks == padded_blocks:
+            value = tl.load(source + source_k).to(tl.float32)
             if Q4:
-                packed = codes.to(tl.int16)
-                lo = ((packed & 15) - 8).to(tl.float32)
-                hi = (((packed >> 4) & 15) - 8).to(tl.float32)
-                products = lo * x[None, :, :] + hi * x_hi[None, :, :]
-            else:
-                products = codes.to(tl.int8, bitcast=True).to(tl.float32) * x[None, :, :]
-            acc += scale * tl.sum(products, axis=2)
-        tl.store(destination + rows, tl.sum(acc, axis=1), mask=rows < N if N % TILE_N else None)
+                value_hi = tl.load(source + source_k + 16).to(tl.float32)
+        else:
+            source_mask = source_k < K
+            value = tl.load(source + source_k, mask=source_mask, other=0).to(tl.float32)
+            if Q4:
+                value_hi = tl.load(source + source_k + 16, mask=source_mask, other=0).to(tl.float32)
+        for start in tl.range(row_start * TILE_N, N, row_step * TILE_N):
+            rows = start + tl.arange(0, TILE_N)
+            if N * row_bytes > 2**31:
+                rows = rows.to(tl.int64)
+            acc = tl.zeros((TILE_N, block_tile), tl.float32)
+            for block_start in tl.static_range(0, blocks, block_tile):
+                group = block_start + tl.arange(0, block_tile)
+                offsets = rows[:, None] * row_bytes + group[None, :] * block_bytes
+                active = (rows[:, None] < N) & (group[None, :] < blocks)
+                if N % TILE_N == 0 and blocks % block_tile == 0:
+                    active = None
+                scale_ptr = weight.to(tl.pointer_type(tl.float16)) + offsets // 2
+                code_ptr = weight + offsets[:, :, None] + 2 + lanes[None, None, :]
+                if active is None:
+                    scale = tl.load(scale_ptr).to(tl.float32)
+                    codes = tl.load(code_ptr)
+                else:
+                    scale = tl.load(scale_ptr, mask=active, other=0).to(tl.float32)
+                    codes = tl.load(code_ptr, mask=active[:, :, None], other=0)
+                if block_tile == padded_blocks:
+                    x = value
+                    if Q4:
+                        x_hi = value_hi
+                else:
+                    indices = tl.arange(0, block_tile) + block_start
+                    x = tl.gather(value, tl.broadcast_to(indices[:, None], (block_tile, width)), 0)
+                    if Q4:
+                        x_hi = tl.gather(value_hi, tl.broadcast_to(indices[:, None], (block_tile, width)), 0)
+                if Q4:
+                    packed = codes.to(tl.int16)
+                    lo = ((packed & 15) - 8).to(tl.float32)
+                    hi = (((packed >> 4) & 15) - 8).to(tl.float32)
+                    products = lo * x[None, :, :] + hi * x_hi[None, :, :]
+                else:
+                    products = codes.to(tl.int8, bitcast=True).to(tl.float32) * x[None, :, :]
+                acc += scale * tl.sum(products, axis=2)
+            tl.store(destination + rows, tl.sum(acc, axis=1), mask=rows < N if N % TILE_N else None)

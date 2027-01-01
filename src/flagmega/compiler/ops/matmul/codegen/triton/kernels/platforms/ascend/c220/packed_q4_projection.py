@@ -64,16 +64,10 @@ def burst_q4_0_dot(x0, x1, x2, x3, weight, row_offsets, row_mask, K: tl.constexp
         )
         scales = tl.gather(words, scale_index, 1).to(tl.float32)
         codes = tl.reshape(tl.gather(words, code_index, 1), (TILE_N, BLOCKS, 8)).to(tl.int16, bitcast=True)
-        if K == BLOCKS * 32:
-            even_x = x0
-            odd_x = x1
-            even_x_high = x2
-            odd_x_high = x3
-        else:
-            even_x = _slice_q4_activation(x0, start, BLOCKS)
-            odd_x = _slice_q4_activation(x1, start, BLOCKS)
-            even_x_high = _slice_q4_activation(x2, start, BLOCKS)
-            odd_x_high = _slice_q4_activation(x3, start, BLOCKS)
+        even_x = _slice_q4_activation(x0, start, BLOCKS)
+        odd_x = _slice_q4_activation(x1, start, BLOCKS)
+        even_x_high = _slice_q4_activation(x2, start, BLOCKS)
+        odd_x_high = _slice_q4_activation(x3, start, BLOCKS)
         products = ((codes & 15) - 8).to(tl.float32) * even_x[None, :, :]
         products += (((codes >> 8) & 15) - 8).to(tl.float32) * odd_x[None, :, :]
         products += (((codes >> 4) & 15) - 8).to(tl.float32) * even_x_high[None, :, :]
@@ -86,27 +80,26 @@ def burst_q4_0_dot(x0, x1, x2, x3, weight, row_offsets, row_mask, K: tl.constexp
 def q4_prepared_projection(prepared, weight, destination, row_start, ROW_STEP: tl.constexpr,
                            K: tl.constexpr, N: tl.constexpr, TILE_N: tl.constexpr):
     row_bytes: tl.constexpr = K // 32 * 18
-    if K % 256 == 0:
-        BLOCKS: tl.constexpr = (
-            32 if (K % 1024 == 0 and (TILE_N <= 8 or K <= 4096))
-            else (16 if K % 512 == 0 else 8)
-        )
+    if K % 512 == 0:
+        SUB_N: tl.constexpr = min(TILE_N, 8)
+        BLOCKS: tl.constexpr = 16 if K % 1024 == 0 else 8
         x0, x1, x2, x3 = load_q4_burst_activation(prepared, K)
+        for start in tl.range(row_start * TILE_N, N, ROW_STEP * TILE_N):
+            for sub in tl.range(0, TILE_N, SUB_N):
+                rows = start + sub + tl.arange(0, SUB_N)
+                row_mask = rows < N
+                row_offsets = rows.to(tl.int64) * row_bytes if N * row_bytes > 2**31 else rows * row_bytes
+                result = burst_q4_0_dot(x0, x1, x2, x3, weight, row_offsets, row_mask, K, BLOCKS)
+                tl.store(destination + rows, result, row_mask)
+    else:
+        lanes = tl.arange(0, 32)
         for start in tl.range(row_start * TILE_N, N, ROW_STEP * TILE_N):
             rows = start + tl.arange(0, TILE_N)
             row_mask = rows < N
-            row_offsets = rows.to(tl.int64) * row_bytes if N * row_bytes > 2**31 else rows * row_bytes
-            result = burst_q4_0_dot(x0, x1, x2, x3, weight, row_offsets, row_mask, K, BLOCKS)
-            tl.store(destination + rows, result, row_mask)
-        return
-    lanes = tl.arange(0, 32)
-    for start in tl.range(row_start * TILE_N, N, ROW_STEP * TILE_N):
-        rows = start + tl.arange(0, TILE_N)
-        row_mask = rows < N
-        row_offsets = rows * row_bytes
-        accumulator = tl.zeros((TILE_N, 32), tl.float32)
-        for k in tl.range(0, K, 32):
-            activation = tl.load(prepared + k + lanes)
-            decoded = decode_small_block_k_tile(weight, row_offsets, k, row_mask, K, 32, True)
-            accumulator += activation[None, :] * decoded
-        tl.store(destination + rows, tl.sum(accumulator, axis=1), row_mask)
+            row_offsets = rows * row_bytes
+            accumulator = tl.zeros((TILE_N, 32), tl.float32)
+            for k in tl.range(0, K, 32):
+                activation = tl.load(prepared + k + lanes)
+                decoded = decode_small_block_k_tile(weight, row_offsets, k, row_mask, K, 32, True)
+                accumulator += activation[None, :] * decoded
+            tl.store(destination + rows, tl.sum(accumulator, axis=1), row_mask)
