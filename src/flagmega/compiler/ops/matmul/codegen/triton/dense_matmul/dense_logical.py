@@ -108,7 +108,9 @@ def _propose_logical(
                 not implementation.contract.get("cooperative_bf16_gemv", False)
                 or (
                     cooperative_bf16 and local_output_extent is not None and reduction_extent is not None
-                    and local_output_extent >= implementation.parameters["tile_n"]
+                    and local_output_extent >= implementation.contract.get(
+                        "minimum_local_output_extent", implementation.parameters["tile_n"],
+                    )
                     and reduction_extent >= implementation.parameters["block_k"]
                 )
             )

@@ -16,7 +16,7 @@ id = "tir.dense_matmul.sm90_cooperative_gemv_unpipelined"
 family = "dense_matmul"
 variant = "gemv"
 priority = 86
-parameters = { block_k = 128, tile_n = 8, compute_num_warps = 8 }
+parameters = { block_k = 128, tile_n = 8, compute_num_warps = 8, reduction_values_per_lane = 4, reduction_lanes_per_warp = 32 }
 contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, transpose_b = true, required_numerical_contract = "vllm-493bd8323-inductor-level3" }
 facts = { required_codegen_backend = "triton" }
 
@@ -25,8 +25,17 @@ id = "tir.dense_matmul.sm90_cooperative_gemv_k512"
 family = "dense_matmul"
 variant = "gemv"
 priority = 88
-parameters = { block_k = 512, tile_n = 16, compute_num_warps = 8 }
+parameters = { block_k = 512, tile_n = 16, compute_num_warps = 8, reduction_values_per_lane = 8, reduction_lanes_per_warp = 32 }
 contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, transpose_b = true, required_numerical_contract = "vllm-493bd8323-inductor-level3" }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+id = "tir.dense_matmul.sm90_cooperative_gemv_n64"
+family = "dense_matmul"
+variant = "gemv"
+priority = 89
+parameters = { block_k = 256, tile_n = 64, compute_num_warps = 8, reduction_values_per_lane = 8, reduction_lanes_per_warp = 32 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, minimum_local_output_extent = 48, transpose_b = true, required_numerical_contract = "vllm-493bd8323-inductor-level3" }
 facts = { required_codegen_backend = "triton" }
 
 [[implementations]]
