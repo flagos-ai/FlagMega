@@ -110,11 +110,20 @@ class NvidiaSm90Target(ConfiguredTarget):
         catalog = self.implementation_catalog()
         if catalog is None:
             return module
-        if "routed_bank_gate_up" not in catalog.supported_fusion_kinds(self.hardware):
-            return module
-        from flagmega.compiler.ops.fused.routed.fuse_packed import preserve_packed_routed_gate_up
+        supported = catalog.supported_fusion_kinds(self.hardware)
+        if "routed_bank_gate_up" in supported:
+            from flagmega.compiler.ops.fused.routed.fuse_packed import preserve_packed_routed_gate_up
 
-        return preserve_packed_routed_gate_up(module)
+            module = preserve_packed_routed_gate_up(module)
+        if "hc_stream_collapse" in supported:
+            from flagmega.compiler.ops.fused.hyper.fuse_stream_collapse import mark_hc_stream_collapse_operands
+
+            module = mark_hc_stream_collapse_operands(module)
+        if "injected_stream_rms" in supported:
+            from flagmega.compiler.ops.fused.hyper.fuse_injected_rms import preserve_injected_rms
+
+            module = preserve_injected_rms(module)
+        return module
 
     def prefer_scalar_vectorization(self, node, module):
         if (
@@ -123,7 +132,10 @@ class NvidiaSm90Target(ConfiguredTarget):
             and is_exact_single_token(module)
         ):
             return True
-        if node.metadata.get("paired_dense_glu_candidate") or node.metadata.get("packed_routed_gate_up_candidate"):
+        if any(node.metadata.get(kind) for kind in (
+            "paired_dense_glu_candidate", "packed_routed_gate_up_candidate",
+            "hc_stream_collapse_operand", "gated_rms_candidate",
+        )):
             return True
         return super().prefer_scalar_vectorization(node, module)
 

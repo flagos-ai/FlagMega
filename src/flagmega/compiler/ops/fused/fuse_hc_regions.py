@@ -132,7 +132,7 @@ def _unpack_scale_reduce(node: Node, node_map: Mapping[str, Node], uses: Counter
     return None
 
 
-def _unpack_norm_mul_gate(mul: Node, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str]):
+def _unpack_norm_mul_gate(mul, node_map, uses, protected, *, require_dense_projection: bool = True):
     """Match norm * reshape(sigmoid(up_proj)) in raw or pre_ops form."""
     if mul.op != "math.mul" or mul.attrs.get("post_ops") or len(mul.inputs) != 2:
         return None
@@ -162,13 +162,12 @@ def _unpack_norm_mul_gate(mul: Node, node_map: Mapping[str, Node], uses: Counter
             if uses[sig_node.id] != 1 or sig_node.id in protected:
                 continue
             up_proj = node_map.get(sig_node.inputs[0])
-        if (
-            up_proj is None or up_proj.op != "math.matmul" or has_ops(up_proj.attrs)
-            or uses[up_proj.id] != 1 or up_proj.id in protected
-            or up_proj.attrs.get("transpose_a") or not up_proj.attrs.get("transpose_b")
-        ):
-            continue
-        return norm, up_proj, sig_node, gate_in
+        if up_proj is not None and (not require_dense_projection or (
+            up_proj.op == "math.matmul" and not has_ops(up_proj.attrs)
+            and uses[up_proj.id] == 1 and up_proj.id not in protected
+            and not up_proj.attrs.get("transpose_a") and up_proj.attrs.get("transpose_b")
+        )):
+            return norm, up_proj, sig_node, gate_in
     return None
 
 

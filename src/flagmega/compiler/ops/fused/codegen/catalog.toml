@@ -77,3 +77,29 @@ variant = "portable"
 use_kernel_decorator = true
 operands = ["res", "branch", "gate", "scale", "bias", "out_res", "out_norm", "rows"]
 kwargs = { WIDTH = "width", TILE = "tile", EPSILON = "epsilon", USE_MEAN = "use_mean", ROUND_BEFORE_SCALE = "round_before_scale", RES_DTYPE = "res_dtype", NORM_DTYPE = "norm_dtype" }
+
+[[template_recipes]]
+path = "kernels/fused/hc_stream_collapse/tiled.py.jinja"
+kind = "native_call"
+header = "hc_stream_collapse/tiled platform=nvidia architecture=sm90"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.hc_stream_collapse"
+symbol = "hc_stream_collapse"
+alias = "_hc_stream_collapse"
+family = "hc_stream_collapse"
+variant = "tiled"
+use_kernel_decorator = true
+operands = ["source", "gate", "result", "rows"]
+kwargs = { STREAMS = "streams", STREAM_TILE = "stream_tile", WIDTH = "width", TILE = "tile", TILES_PER_ROW = "tiles_per_row", STREAM_SCALE = "stream_scale" }
+
+[[template_recipes]]
+path = "kernels/fused/injected_stream_rms/tiled.py.jinja"
+kind = "native_call"
+header = "injected_stream_rms/tiled platform=nvidia architecture=sm90"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.platforms.nvidia.sm90.injected_stream_rms"
+symbol = "injected_stream_rms"
+alias = "_injected_stream_rms"
+family = "injected_stream_rms"
+variant = "tiled"
+use_kernel_decorator = true
+operands = ["residual", "branch", "gate", "weight", "updated", "normalized", "rows"]
+kwargs = { STREAMS = "streams", WIDTH = "width", TILE = "tile", EPSILON = "epsilon", WEIGHT_BIAS = "weight_bias", GATE_STRIDE = "gate_stride", GATE_OFFSET = "gate_col_offset", HAS_GATE_SCALE = "has_gate_scale", GATE_IN_SCALE = "gate_in_scale", GATE_OUT_SCALE = "gate_out_scale" }

@@ -16,3 +16,27 @@ dtype = "bfloat16"
 ops_range = [7, 7]
 max_region_ops = 7
 rationale = "Singleton QKV, RoPE and paged cache writes share one tiled SM90 launch"
+
+[[implementations]]
+family = "hc_stream_collapse"
+variant = "tiled"
+standalone_tasks = true
+parameters = { tile_n = 256 }
+contract = { fusion_kinds = ["hc_stream_collapse"] }
+facts = { required_codegen_backend = "triton" }
+
+[[fusion_rules]]
+pattern = "residual_stream_mix"
+action = "prefer"
+dtype = "float32"
+ops_range = [4, 10]
+max_region_ops = 10
+rationale = "Use tiled SM90 launches for FP32 gated residual normalization and stream collapse."
+
+
+[[implementations]]
+family = "injected_stream_rms"
+variant = "tiled"
+standalone_tasks = true
+fusion_kinds = ["injected_stream_rms"]
+facts = { required_codegen_backend = "triton" }
