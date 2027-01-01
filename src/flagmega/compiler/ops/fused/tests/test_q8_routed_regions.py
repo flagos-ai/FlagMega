@@ -10,7 +10,7 @@ from flagmega.compiler.core.importer.blocks.ffn import top_k_routes
 from flagmega.compiler.models.qwen4_moe.experts import q8_routed_moe
 from flagmega.compiler.ops.fused import form_structured_fused_regions
 from flagmega.compiler.ops.fused.routed.fuse_q8 import DOWN_KIND, GATE_KIND, preserve_q8_routed_regions
-from flagmega.ir import IRBuilder, tensor_type
+from flagmega.ir import IRBuilder, TensorLayout, tensor_type
 from flagmega.ir.formats.block_scaled import block_scaled_linear
 from flagmega.ir.formats.quantized import BLOCK_BYTES
 from flagmega.ir.functional import construction_scope
@@ -19,9 +19,9 @@ _WIDTH = 512
 _EXPERTS = 9
 
 
-def _graph(down_encoding, routes=8, *, gate_mode=None):
+def _graph(down_encoding, routes=8, *, gate_mode=None, source_layout=None):
     builder = IRBuilder(dialect="high_level", stage="imported")
-    value = builder.var("value", tensor_type("float32", (1, _WIDTH)))
+    value = builder.var("value", tensor_type("float32", (1, _WIDTH), layout=source_layout or TensorLayout()))
     logits = builder.var("logits", tensor_type("float32", (1, _EXPERTS)))
     banks = []
     for name, encoding in (("gate", "IQ4_XS"), ("up", "IQ4_XS"), ("down", down_encoding)):
@@ -99,3 +99,10 @@ def test_hopper_selects_only_matching_native_activation_contracts(encoding):
     module = compiler.compile(source, stop_after="fuse-regions").module
     scheduled = {cand.id for point in module.selection_points for cand in point.candidates}
     assert f"tir.{GATE_KIND}.sm90_packed_q8" not in scheduled
+
+
+def test_routed_gate_does_not_claim_a_strided_activation():
+    module = _graph("Q5_K", source_layout=TensorLayout(strides=(2 * _WIDTH, 2)))
+    fused = form_structured_fused_regions(preserve_q8_routed_regions(module))
+    kinds = {node.attrs["schedule_hint"]["fusion_kind"] for node in fused.nodes if node.op == "builtin.fused_region"}
+    assert GATE_KIND not in kinds

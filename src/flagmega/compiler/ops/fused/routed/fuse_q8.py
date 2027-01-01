@@ -8,10 +8,11 @@ from dataclasses import replace
 from flagmega.compiler.core.rewrite.engine.fusion_registry import register_fusion_matcher
 from flagmega.compiler.ops.fused.fuse_gated_blocks import _is_single_silu
 from flagmega.compiler.ops.fused.fuse_structured_regions import _build_region_node
-from flagmega.ir import DType, QuantizedTensorType, TensorType, logical_type
+from flagmega.ir import DType, QuantizedTensorType, TensorLayout, TensorType, logical_type
 from flagmega.ir.formats.quantized import BLOCK_BYTES
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, with_execution_mesh
 
+_DENSE_LAYOUT = TensorLayout()
 _ROUTES = 8
 _MODES = {"IQ4_XS": "ggml_q8_1_fp32", "Q5_K": "ggml_q8_1_ds4"}
 GATE_KIND = "routed_bank_gate_up_q8"
@@ -20,8 +21,9 @@ DOWN_KIND = "routed_bank_down_q8"
 
 def _fixed_tensor(node, dtype, rank):
     typ = logical_type(node.type)
-    if isinstance(typ, TensorType) and typ.dtype == dtype and typ.rank == rank and all(
-        dim.is_fixed and dim.fixed_value > 0 for dim in typ.shape
+    if (
+        isinstance(typ, TensorType) and typ.dtype == dtype and typ.rank == rank and typ.layout == _DENSE_LAYOUT
+        and all(dim.is_fixed and dim.fixed_value > 0 for dim in typ.shape)
     ):
         return tuple(dim.fixed_value for dim in typ.shape)
     return None

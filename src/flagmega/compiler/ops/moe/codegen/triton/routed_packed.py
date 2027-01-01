@@ -82,12 +82,15 @@ def _propose_routed_q8(node, context, hint):
     if not impls:
         return None
     rows, width = hint["width"], hint["k"]
+    bank = logical_type(context.module.node_map[node.inputs[1]].type)
+    experts = bank.shape[0].fixed_value
     work = rows // impls[0].parameters["tile_n"]
     if family == "routed_bank_gate_up_q8":
         work *= 8
     return propose_ragged(
         node, context, family, work, implementations=impls[:1],
-        semantic_parameters={"width": rows, "k": width, "encoding": hint["encoding"], "enable_fp_fusion": False},
+        semantic_parameters={"width": rows, "k": width, "encoding": hint["encoding"], "experts": experts,
+                             "enable_fp_fusion": False},
     )
 
 
@@ -97,7 +100,11 @@ def _dense_q8(buffer, shape):
     for size in reversed(shape):
         strides.append(stride)
         stride *= size
-    if tuple(_strides(buffer)) != tuple(reversed(strides)):
+    actual_strides = _strides(buffer)
+    if len(actual_strides) != len(shape) or any(
+        size > 1 and actual != expected
+        for size, actual, expected in zip(shape, actual_strides, reversed(strides), strict=True)
+    ):
         from flagmega.errors import CodegenError
 
         raise CodegenError("A packed routed Q8 operand requires contiguous scalar storage.")
@@ -121,9 +128,8 @@ def _q8_common(raw, weight, shape, value_shape, result_shape, ids_index):
 @register_builtin_family_encoder("routed_bank_gate_up_q8")
 def _bind_q8_gate_up(raw):
     gate, up = (operand["buffers"][0] for operand in raw["inputs"][1:3])
-    k, n = (raw["parameters"][key] for key in ("k", "width"))
-    # The expert stride is n times the full native packed row width.
-    bank = (1, n * (k // 256) * 136)
+    k, n, experts = (raw["parameters"][key] for key in ("k", "width", "experts"))
+    bank = (experts, n * (k // 256) * 136)
     return {
         **_q8_common(raw, gate, bank, (1, k), (8, n), 3),
         "up_ptr": _dense_q8(up, bank), "up_aligned": up["abi"].get("alignment_bytes", 1) % 8 == 0, "cache": ".cs",
@@ -135,9 +141,9 @@ def _bind_q8_down(raw):
     weight = raw["inputs"][1]["buffers"][0]
     scores = raw["inputs"][3]["buffers"][0]
     parameters = raw["parameters"]
-    k, n = (parameters[key] for key in ("k", "width"))
+    k, n, experts = (parameters[key] for key in ("k", "width", "experts"))
     q5 = parameters["encoding"] == "q5_k"
-    bank = (1, n * (k // 256) * (176 if q5 else 136))
+    bank = (experts, n * (k // 256) * (176 if q5 else 136))
     return {
         **_q8_common(raw, weight, bank, (8, k), (1, n), 2),
         "scores_ptr": _dense_q8(scores, (1, 8)), "q5": q5, "iq4_dp4a": not q5,
