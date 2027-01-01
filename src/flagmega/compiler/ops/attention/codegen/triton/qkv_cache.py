@@ -5,6 +5,7 @@
 from collections.abc import Mapping
 
 from flagmega.compiler.core.codegen.triton.families.bindings.common import (
+    _next_power_of_two,
     _pointer,
     _scalar_expression,
     _static_shape,
@@ -39,14 +40,26 @@ def _vector_offset(binding, coordinates, column):
 
 @register_builtin_family_encoder(_FAMILY)
 def singleton_qkv_cache_call(raw):
-    x, q, k, v, rope, state, layer = (entry["buffers"] for entry in raw["inputs"])
+    x, q, k, v, rope, state, layer, *norm_scale = (entry["buffers"] for entry in raw["inputs"])
     cache, _, _, slots, _ = state
     query = raw["outputs"][0]["buffers"][0]
     attrs = raw["semantic_attrs"]
     params = raw["parameters"]
     pages, _, _, block_size, _, _ = _static_shape(cache["abi"], "local_capacity_shape")
     cache_coordinates = ("page", "layer", "plane", "offset", "head")
+    norm_args = {}
+    if norm_scale:
+        (scale,) = norm_scale[0]
+        norm_args = {
+            "norm_scale": _pointer(scale),
+            "norm_hidden_offset": emit_local_scalar_offset(x[0]["abi"], ("0", "norm_lane")),
+            "norm_full_scale_offset": emit_local_scalar_offset(scale["abi"], ("norm_lane",)),
+            "norm_tile": _next_power_of_two(int(attrs["hidden_size"])),
+            "norm_epsilon": repr(float(attrs["norm_epsilon"])),
+            "norm_weight_bias": repr(float(attrs["norm_weight_bias"])),
+        }
     return {
+        **norm_args,
         "hidden": _pointer(x[0]),
         "hidden_offset": emit_local_scalar_offset(x[0]["abi"], ("0", "kk")),
         "q_weight": _pointer(q[0]),

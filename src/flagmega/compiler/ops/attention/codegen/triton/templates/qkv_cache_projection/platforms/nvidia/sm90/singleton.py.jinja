@@ -22,11 +22,27 @@ def {{ call.symbol }}({{ call.signature }}):
     weight_row_stride = tl.where(q_section, {{ call.q_strides[0] }}, tl.where(k_section, {{ call.k_strides[0] }}, {{ call.v_strides[0] }}))
     weight_k_stride = tl.where(q_section, {{ call.q_strides[1] }}, tl.where(k_section, {{ call.k_strides[1] }}, {{ call.v_strides[1] }}))
     weight_row = weight + row[:, None] * weight_row_stride
+{% if call.norm_scale is defined %}
+    norm_layout: tl.constexpr = tle.gpu.BlockEncoding([8], [32], [{{ num_warps }}], [0])
+    norm_lane = tle.gpu.set_layout(tl.arange(0, {{ call.norm_tile }}), norm_layout)
+    raw_hidden = tl.load({{ call.hidden }} + ({{ call.norm_hidden_offset }}), norm_lane < {{ call.hidden_size }}, other=0).to(tl.float32)
+    inverse_rms = tl.rsqrt(tl.sum(raw_hidden * raw_hidden, 0) / {{ call.hidden_size }} + {{ call.norm_epsilon }})
+    scale = (tl.load({{ call.norm_scale }} + ({{ call.norm_full_scale_offset }}), norm_lane < {{ call.hidden_size }}, other=0).to(tl.float32) + {{ call.norm_weight_bias }}).to(tl.bfloat16)
+    normalized = ((raw_hidden * inverse_rms).to(tl.bfloat16) * scale).to(tl.bfloat16)
+    scratch = tle.gpu.alloc(({{ call.norm_tile }},), tl.bfloat16, nv_mma_shared_layout=False)
+    shared = tle.gpu.local_ptr(scratch, (0,))
+    tl.store(shared + norm_lane, normalized)
+    tl.debug_barrier()
+{% endif %}
     acc0 = tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32)
     acc1 = tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32)
     for chunk in tl.range(0, {{ call.hidden_size // call.block_k }}):
         kk = chunk * K_TILE + tl.arange(0, K_TILE)
+{% if call.norm_scale is defined %}
+        x = tl.load(shared + kk).to(tl.float32)
+{% else %}
         x = tl.load({{ call.hidden }} + ({{ call.hidden_offset }}), eviction_policy="evict_last").to(tl.float32)
+{% endif %}
         w0 = tl.load(weight_row + kk[None, :] * weight_k_stride, eviction_policy="evict_first").to(tl.float32)
         w1 = tl.load(weight_row + HALF * weight_row_stride + kk[None, :] * weight_k_stride, eviction_policy="evict_first").to(tl.float32)
         acc0 = tl.fma(x[None, :], w0, acc0)

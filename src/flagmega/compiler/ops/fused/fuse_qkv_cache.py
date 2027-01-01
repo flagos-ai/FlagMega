@@ -11,6 +11,7 @@ from math import prod
 
 from flagmega.compiler.core.rewrite.engine.fusion_registry import register_fusion_matcher
 from flagmega.compiler.ops.fused.fuse_structured_regions import _build_region_node
+from flagmega.contracts.hardware_model import PolicyThresholds
 from flagmega.ir import DType, Node, RefType, TensorType, VectorType, logical_type
 from flagmega.ir.core.model import DistributedType
 from flagmega.ir.fusion.op_fusion import has_ops
@@ -88,6 +89,38 @@ def _cache_update(node: Node, kind: str, layer_id: str, nodes: Mapping[str, Node
     )
 
 
+def _input_norm(
+    hidden: Node, width: int, nodes: Mapping[str, Node], uses: Counter[str], protected: set[str],
+    captured_ids: set[str],
+) -> tuple[Node, Node, Node, tuple[Node, ...]] | None:
+    if width > PolicyThresholds().norm_single_pass_max_elements:
+        return None
+
+    chain = []
+    expected_uses = 3
+    norm = hidden
+    while norm.op == "distributed.sharded_view":
+        if uses[norm.id] != expected_uses or norm.id in protected or _shape(norm, DType.BFLOAT16) != (1, width):
+            return None
+        chain.append(norm)
+        norm = nodes[norm.inputs[0]]
+        expected_uses = 1
+
+    if (
+        norm.op != "nn.rms_norm" or uses[norm.id] != expected_uses or norm.id in protected or has_ops(norm.attrs)
+        or norm.attrs.get("compute_profile", "default") != "default"
+        or _shape(norm, DType.BFLOAT16) != (1, width)
+    ):
+        return None
+    value, scale = (nodes[name] for name in norm.inputs)
+    if (
+        value.id == scale.id or {value.id, scale.id} & captured_ids
+        or _shape(value, DType.BFLOAT16) != (1, width) or _shape(scale, DType.BFLOAT16) != (width,)
+    ):
+        return None
+    return value, scale, norm, tuple(chain)
+
+
 @register_fusion_matcher(
     name="FuseSingletonQkvCache", pattern="attention_epilogue", root_op="nn.paged_attention",
     multi_output=True, egraph=False, order=24,
@@ -146,7 +179,21 @@ def _match_singleton_qkv_cache(node: Node, node_map: Mapping[str, Node], uses: C
         or any(uses[item.id] != 1 or item.id in protected for item in dead if item.id != value_update.id)
     ):
         return None
-    inputs = (hidden, *weights, table, state, layer)
+    projection_inputs = (*weights, table, state, layer)
+    inputs = (hidden, *projection_inputs)
+    norm_attrs = {}
+    norm = _input_norm(
+        hidden, hidden_shape[1], node_map, uses, protected, {item.id for item in projection_inputs},
+    )
+    if norm is not None:
+        value, scale, rms_norm, norm_views = norm
+        inputs = (value, *projection_inputs, scale)
+        dead = (rms_norm, *norm_views, *dead)
+        dead_ids.update(item.id for item in (rms_norm, *norm_views))
+        norm_attrs = {
+            "norm_epsilon": rms_norm.attrs["epsilon"],
+            "norm_weight_bias": rms_norm.attrs["weight_bias"],
+        }
     fused_id = f"{node.id}_qkv_cache"
     if len({item.id for item in inputs}) != len(inputs) or fused_id in node_map:
         return None
@@ -170,12 +217,16 @@ def _match_singleton_qkv_cache(node: Node, node_map: Mapping[str, Node], uses: C
             "query_heads": query_heads,
             "num_kv_heads": cfg.num_kv_heads,
             "head_dim": cfg.head_dim,
+            **norm_attrs,
         },
         metadata=node.metadata,
     )
     get_query = Node(query.id, "builtin.get_item", (fused.id,), query.type, attrs={"index": 0})
     get_state = Node(value_update.id, "builtin.get_item", (fused.id,), value_update.type, attrs={"index": 1})
-    kernels = (q_proj, k_proj, v_proj, *(item for item in body if item.op == "nn.rope"), key_update, value_update)
+    kernels = (
+        q_proj, k_proj, v_proj, *(item for item in body if item.op in ("nn.rms_norm", "nn.rope")),
+        key_update, value_update,
+    )
     return (
         (fused, get_query, get_state, node), tuple(item.id for item in dead), kernels,
         "attention_epilogue", "singleton_qkv_cache",

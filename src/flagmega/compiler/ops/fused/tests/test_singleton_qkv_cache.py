@@ -10,8 +10,11 @@ from flagmega.compiler.core.importer.core.ragged import RaggedBatch
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
 
-@pytest.mark.parametrize("advance", [False, True])
-def test_sm90_singleton_qkv_cache_regions_keep_ref_identity(advance, tmp_path):
+@pytest.mark.parametrize(
+    ("advance", "input_norm"),
+    [(False, "none"), (True, "none"), (False, "owned"), (False, "output")],
+)
+def test_sm90_singleton_qkv_cache_regions_keep_ref_identity(advance, input_norm, tmp_path):
     batch = RaggedBatch(1, 1)
     width, head_dim, kv_heads = 256, 64, 2
     query_heads = width // head_dim
@@ -33,9 +36,15 @@ def test_sm90_singleton_qkv_cache_regions_keep_ref_identity(advance, tmp_path):
             no_advance = ir.F.builtin.scalar_const(ir.tensor_type(ir.DType.BOOL, ()), False)
             advance_value = ir.F.builtin.scalar_const(ir.tensor_type(ir.DType.BOOL, ()), advance)
             vector = ir.VectorType(dtype, (state_config.lanes,))
+            inputs = (x, wq, wk, wv, table, state, layer)
+            projected_input = x
+            if input_norm != "none":
+                norm_scale = self.input("norm_scale", ir.tensor_type(dtype, (width,)))
+                inputs += (norm_scale,)
+                projected_input = ir.F.nn.rms_norm(x, norm_scale, epsilon=1e-5, weight_bias=0.0)
 
             def project(weight, heads, rotate):
-                value = ir.F.math.matmul(x, weight, transpose_b=True, output_data_type=dtype)
+                value = ir.F.math.matmul(projected_input, weight, transpose_b=True, output_data_type=dtype)
                 value = ir.F.tensors.reshape(value, (batch.tokens, heads, head_dim))
                 if rotate:
                     value = ir.F.nn.rope(value, table, interleaved=False, round_products=False)
@@ -52,7 +61,10 @@ def test_sm90_singleton_qkv_cache_regions_keep_ref_identity(advance, tmp_path):
             attention = ir.F.tensors.repack(attention, dtype=dtype)
             logits = ir.F.tensors.cast(ir.F.tensors.reshape(attention, (batch.tokens, width)), ir.DType.FLOAT32)
             token = ir.F.nn.greedy_sample(logits)
-            self.function("main", (x, wq, wk, wv, table, state, layer), (logits, token, updated))
+            results = (logits, token, updated)
+            if input_norm == "output":
+                results += (projected_input,)
+            self.function("main", inputs, results)
 
     source = Decode(
         dialect="high_level", stage="imported", entry="main",
@@ -70,6 +82,8 @@ def test_sm90_singleton_qkv_cache_regions_keep_ref_identity(advance, tmp_path):
     assert len(qkv) == 1
     assert qkv[0]["launch_pdl"] and qkv[0]["program_kind"] == "ordinary"
     assert qkv[0]["grid"] == [64, 1, 1]
+    qkv_source = artifact / "program_sources" / f"{qkv[0]['entry_symbol']}.py"
+    assert ("inverse_rms =" in qkv_source.read_text()) == (input_norm == "owned")
     attention_index = kernels.index(qkv[0]) + 1
     attention_kernel = kernels[attention_index]
     assert attention_kernel["launch_pdl"]

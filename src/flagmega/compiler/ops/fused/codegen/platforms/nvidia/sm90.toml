@@ -13,9 +13,9 @@ rationale = "Decode RMSNorm+Q8_0 quantization saves launch and HBM round-trip on
 pattern = "attention_epilogue"
 action = "prefer"
 dtype = "bfloat16"
-ops_range = [7, 7]
-max_region_ops = 7
-rationale = "Singleton QKV, RoPE and paged cache writes share one tiled SM90 launch"
+ops_range = [7, 8]
+max_region_ops = 8
+rationale = "Singleton QKV, optional input RMSNorm, RoPE and paged cache writes share one tiled SM90 launch"
 
 [[implementations]]
 family = "hc_stream_collapse"
