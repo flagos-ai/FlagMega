@@ -5,6 +5,7 @@
 declared_families = [
     "block_fp8",
     "dense_matmul_glu",
+    "dense_matmul_residual",
     "gated_block_fp8",
     "interleaved_projection",
     "iq4_q8_glu",
@@ -610,6 +611,11 @@ template = "kernels/matmul/quantized_matmul/platforms/nvidia/sm120/nvfp4_5d.py.j
 path = "kernels/matmul/dense_matmul_glu/platforms/nvidia/sm90/split_n_gemv.py.jinja"
 template = "kernels/matmul/dense_matmul/split_n_gemv.py.jinja"
 params = { split_n_family = "dense_matmul_glu" }
+
+[[template_recipes]]
+path = "kernels/matmul/dense_matmul_residual/platforms/nvidia/sm90/split_n_gemv.py.jinja"
+template = "kernels/matmul/dense_matmul/split_n_gemv.py.jinja"
+params = { split_n_family = "dense_matmul_residual" }
 
 [[template_recipes]]
 path = "kernels/matmul/dense_matmul/platforms/amd/split_k_n_packed_k_major_gemv.py.jinja"

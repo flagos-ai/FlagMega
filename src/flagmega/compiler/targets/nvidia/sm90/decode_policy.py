@@ -68,6 +68,10 @@ class Sm90ExecutionDomainPolicy(FttExecutionDomainPolicy):
             from flagmega.compiler.ops.fused.fuse_paired_dense_glu import preserve_paired_dense_glu_epilogues
 
             module = preserve_paired_dense_glu_epilogues(module)
+        if catalog is not None and "dense_projection_residual" in catalog.supported_fusion_kinds(self.target.hardware):
+            from flagmega.compiler.ops.fused.dense.fuse_dense_residual import preserve_dense_projection_residuals
+
+            module = preserve_dense_projection_residuals(module)
         return replace(module, metadata={**module.metadata, "nvidia_pdl": True})
 
     def _supports_pdl_decode(self, module):

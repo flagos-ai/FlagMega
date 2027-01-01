@@ -182,6 +182,7 @@ class NvidiaSm90Target(ConfiguredTarget):
         ):
             return True
         if any(node.metadata.get(kind) for kind in (
+            "dense_projection_residual_candidate",
             "paired_dense_glu_candidate", "packed_routed_gate_up_candidate",
             "hc_stream_collapse_operand", "gated_rms_candidate", "packed_down_gate_candidate",
             "iq4_xs_swiglu_candidate", "q8_routed_candidate", "mixed_stream_candidate",

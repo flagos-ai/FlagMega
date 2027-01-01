@@ -52,6 +52,15 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endif %}
     _fm_result = _fm_activation * _fm_up
 {% endif %}
+{% if call.family == "dense_matmul_residual" %}
+    _fm_projection = _fm_result.to({{ call.output_type }}).to(tl.float32)
+    _fm_residual = tl.load({{ call.residual }} + ({{ call.residual_offset }}), mask={{ call.residual_active }}, other=0.0).to(tl.float32)
+{% if call.residual_first %}
+    _fm_result = _fm_residual + _fm_projection
+{% else %}
+    _fm_result = _fm_projection + _fm_residual
+{% endif %}
+{% endif %}
     tl.store({{ call.result }} + ({{ call.result_offset }}), _fm_result.to({{ call.output_type }}), mask=({{ call.result_active }}) & ({{ call.writer_active }}))
 {% else %}
     _fm_base_n = tl.program_id(0) * {{ call.tile_n }}
