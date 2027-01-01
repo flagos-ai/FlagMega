@@ -71,7 +71,7 @@ def _has_uniform_entry_grid(context):
 
 def normalized_value_parts(node, context, query, seq_axis, candidates):
     """Select disjoint value tiles for ordinary normalized singleton decode."""
-    parts = int(candidates[0].parameters.get("normalized_value_parts", 1)) if candidates else 1
+    parts = int(candidates[0].parameters.get("max_normalized_value_parts", 1)) if candidates else 1
     if (
         parts not in (2, 4) or query.shape[seq_axis].value != 1 or len(node.inputs) != 3
         or node.metadata.get("kernel_program_kind") != "ordinary"

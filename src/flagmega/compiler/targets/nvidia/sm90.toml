@@ -78,4 +78,4 @@ cooperative_single_token = true
 
 [catalog.override_parameters."tir.ragged_paged_attention.portable"]
 normalized_prefix_tile = 128
-normalized_value_parts = 4
+max_normalized_value_parts = 4
