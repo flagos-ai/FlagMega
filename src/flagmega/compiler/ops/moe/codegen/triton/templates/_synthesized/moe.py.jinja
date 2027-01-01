@@ -1,3 +1,6 @@
+{% if render_calls | selectattr("variant", "equalto", "stable_softmax_topk") | list %}
+from flagmega.compiler.ops.moe.codegen.triton.kernels.portable.softmax_topk import softmax_topk as _softmax_topk
+{% endif %}
 {% for call in render_calls | selectattr("quant_helper", "defined") | unique(attribute="quant_helper") %}
 {{ call.quant_helper }}
 {% endfor %}
@@ -6,6 +9,13 @@
 def {{ call.symbol }}({{ call.signature }}):
 {% if call.family == "moe_route" %}
     _fm_token = tl.program_id(0)
+{% if call.variant == "stable_softmax_topk" %}
+    _fm_expert = tl.arange(0, {{ call.expert_tile }})
+    _fm_route = tl.arange(0, {{ call.route_tile }})
+    _softmax_topk({{ call.logits }}, {{ call.indices }}, {{ call.weights }}, _fm_expert, _fm_route,
+                  {{ call.per_group }}, {{ call.topk }}, {{ call.route_tile }},
+                  {{ "True" if call.normalize else "False" }}, {{ call.weight_scale }})
+{% else %}
     _fm_group = tl.arange(0, {{ call.group_tile }})
     _fm_lane = tl.arange(0, {{ call.expert_tile }})
     _fm_expert = _fm_group[:, None] * {{ call.per_group }} + _fm_lane[None, :]
@@ -53,6 +63,7 @@ def {{ call.symbol }}({{ call.signature }}):
     _fm_valid_route = _fm_route < {{ call.topk }}
     _fm_weight = tl.load({{ call.weights }}, _fm_valid_route, other=0)
     tl.store({{ call.weights }}, _fm_weight / tl.where(_fm_total != 0.0, _fm_total, 1.0) * {{ call.weight_scale }}, _fm_valid_route)
+{% endif %}
 {% endif %}
 {% elif call.family == "bank_resolve" %}
 {% if call.use_clock_cache | default(false) %}

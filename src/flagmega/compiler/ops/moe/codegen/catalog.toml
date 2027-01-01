@@ -111,6 +111,11 @@ variant = "portable"
 template = "families/templates/moe.py.jinja"
 
 [[shared_templates]]
+family = "moe_route"
+variant = "stable_softmax_topk"
+template = "families/templates/moe.py.jinja"
+
+[[shared_templates]]
 family = "bank_resolve"
 variant = "portable"
 template = "families/templates/moe.py.jinja"

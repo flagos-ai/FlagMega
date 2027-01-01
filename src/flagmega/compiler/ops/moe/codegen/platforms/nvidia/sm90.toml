@@ -28,6 +28,13 @@ fusion_kinds = ["routed_bank_down"]
 parameters = { tile_n = 2, compute_num_warps = 8 }
 facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
 
+[[implementations]]
+family = "moe_route"
+variant = "stable_softmax_topk"
+parameters = { tile_n = 32, compute_num_warps = 1 }
+contract = { selection = "stable_softmax_topk", required_input_dtype = "float32", max_experts = 512, max_topk = 16 }
+facts = { required_codegen_backend = "triton" }
+
 [[fusion_rules]]
 pattern = "routed_moe_mlp"
 action = "prefer"

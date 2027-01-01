@@ -18,6 +18,7 @@ from flagmega.compiler.core.codegen.triton.layout.operand_bindings import (
 )
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.compiler.ops.moe.codegen.triton.grouped_packed import bind_grouped_packed, propose_grouped_packed
+from flagmega.compiler.ops.moe.codegen.triton.route import propose_moe_route
 from flagmega.compiler.ops.tensor.codegen.triton.quantize import quantized_weight_parameters, weight_load
 from flagmega.contracts.schedule_solver import ScheduleProblem
 from flagmega.errors import CodegenError
@@ -125,6 +126,8 @@ class MoeCandidateProvider:
         tokens = tensor_of(inputs[0]).shape[0]
         work = tokens
         params = {}
+        if family == "moe_route":
+            return propose_moe_route(node, context, tensor_of(inputs[0]))
         if family == "grouped_matmul":
             weights_node = context.module.node_map[node.inputs[1]]
             weights = inputs[1]
@@ -243,29 +246,6 @@ def _shape(buffer):
 
 def _access(buffer, *coordinates):
     return f"{_pointer(buffer)} + ({emit_local_scalar_offset(buffer['abi'], coordinates)})"
-
-
-@register_builtin_family_encoder('moe_route')
-def moe_route_call(raw):
-    logits = _input(raw, "logits")
-    indices = _output(raw, "result_0")
-    weights = _output(raw, "result_1")
-    attrs = raw["semantic_attrs"]
-    groups = attrs["group_count"]
-    per_group = _shape(logits)[1] // groups
-    bias = _input(raw, "correction_bias") if len(raw["inputs"]) > 1 else None
-    bias_axes = ("_fm_expert",) if bias is None or len(_shape(bias)) == 1 else ("_fm_token", "_fm_expert")
-    return {
-        **attrs,
-        "per_group": per_group,
-        "group_tile": _next_power_of_two(groups),
-        "expert_tile": _next_power_of_two(per_group),
-        "route_tile": _next_power_of_two(attrs["topk"]),
-        "logits": _access(logits, "_fm_token", "_fm_expert"),
-        "bias": _access(bias, *bias_axes) if bias is not None else None,
-        "indices": _access(indices, "_fm_token", "_fm_route"),
-        "weights": _access(weights, "_fm_token", "_fm_route"),
-    }
 
 
 @register_builtin_family_encoder('bank_resolve')
