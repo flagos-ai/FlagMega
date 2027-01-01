@@ -55,16 +55,32 @@ def test_ascend_triton_graph():
           "n_regs:", getattr(compiled, "n_regs", None), "n_spills:", getattr(compiled, "n_spills", None))
 
 
-def test_ascend_event_clock_resolution():
+def test_ascend_event_clock_resolution(monkeypatch):
     from math import gcd
 
     import torch
     import torch_npu  # noqa: F401
 
+    from flagmega.runtime.hal.ascend import hal
     from flagmega.runtime.profiling.graph_trace import TorchEventClock
 
     device = "npu:0"
-    clock = TorchEventClock(torch, device)
+    calibration_intervals = []
+    elapsed_ns = TorchEventClock.elapsed_ns
+
+    def observe_calibration(clock, start, end):
+        elapsed = elapsed_ns(clock, start, end)
+        if elapsed > 0:
+            calibration_intervals.append(elapsed)
+        return elapsed
+
+    with monkeypatch.context() as calibration:
+        calibration.setattr(hal, "_NPU_EVENT_RESOLUTIONS", {})
+        calibration.setattr(TorchEventClock, "elapsed_ns", observe_calibration)
+        clock = TorchEventClock(torch, device)
+    assert calibration_intervals
+    assert clock.resolution_ns == gcd(*calibration_intervals)
+
     stream = torch.npu.Stream(device=device)
     events = [clock.record(stream) for _ in range(257)]
     clock.synchronize()
@@ -74,7 +90,8 @@ def test_ascend_event_clock_resolution():
     quantum = gcd(*positive)
     print(f"NPU event clock ({device}): {len(positive)} positive intervals, "
           f"shortest {min(positive)} ns, measured quantum {quantum} ns")
-    assert quantum == clock.resolution_ns
+    # A new stream can sample only a subset of multiples of the calibrated tick.
+    assert quantum % clock.resolution_ns == 0
 
 
 @pytest.fixture
