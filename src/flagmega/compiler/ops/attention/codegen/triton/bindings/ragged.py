@@ -156,6 +156,20 @@ def ragged_paged_attention_call(raw):
                 ("reduce", (max_tokens, heads, 1), 4, None),
             ),
         }
+    if raw.get("variant") == "indexed_split_kv":
+        num_splits = int(params["num_splits"])
+        merge_tile = int(params["merge_tile"])
+        gqa_decode_extra = {
+            "gqa_partial_m": _pointer(_buffer(raw, "workspaces", "gqa_partial_m")),
+            "gqa_partial_l": _pointer(_buffer(raw, "workspaces", "gqa_partial_l")),
+            "gqa_partial_acc": _pointer(_buffer(raw, "workspaces", "gqa_partial_acc")),
+            "num_splits": num_splits,
+            "merge_tile": merge_tile,
+            "native_phases": (
+                ("split_kv", (heads, num_splits, 1), 4, None),
+                ("merge_kv", (heads, -(-result["width"] // merge_tile), 1), 4, None),
+            ),
+        }
     gqa_group = heads // result["heads"] if result["heads"] > 0 else 1
     gqa_q_tok = tile_m // gqa_group if (not gqa_decode_extra and gqa_group >= 4 and tile_m % gqa_group == 0) else 0
     flash_head_expr = "q_heads[:, None]" if gqa_q_tok else "head"

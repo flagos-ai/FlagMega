@@ -1,12 +1,23 @@
-{% macro index_bound(call) %}
+{% macro index_bound(call, split=false) %}
     # Walk the index row backwards until a chunk contains a visible slot.
     # The causal prefix bounds index values, while the row may contain holes or duplicates.
     scan_lane = tl.arange(0, {{ call.index_scan_tile }})
+{% if split %}
+    split_width = tl.cdiv({{ call.index_width }}, {{ call.tile_kv * call.num_splits }}) * {{ call.tile_kv }}
+    scan_chunk = tl.cdiv(split_width, {{ call.index_scan_tile }})
+{% else %}
     scan_chunk = tl.cdiv({{ call.index_width }}, {{ call.index_scan_tile }})
+{% endif %}
     kv_limit = 0
     while (scan_chunk > 0) & (kv_limit == 0):
         scan_chunk -= 1
+{% if split %}
+        offset = scan_chunk * {{ call.index_scan_tile }} + scan_lane
+        tile = offset // {{ call.tile_kv }} * {{ call.num_splits }} + split
+        scan_position = tile * {{ call.tile_kv }} + offset % {{ call.tile_kv }}
+{% else %}
         scan_position = scan_chunk * {{ call.index_scan_tile }} + scan_lane
+{% endif %}
         index = tl.load({{ call.indices }} + ({{ call.index_scan_offset }}), scan_position < {{ call.index_width }}, other=-1)
         visible = (index >= 0) & (index < prefix)
         kv_limit = tl.max(tl.where(visible, scan_position + 1, 0), 0)

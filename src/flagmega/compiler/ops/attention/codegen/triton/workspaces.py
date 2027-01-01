@@ -32,7 +32,7 @@ def _reserve_paged_sparse_index_workspaces(*, variant, module, node, candidate, 
 
 @register_workspace_calculator("ragged_paged_attention")
 def _reserve_ragged_paged_attention_workspaces(*, variant, module, node, candidate, workspace, **_):
-    if variant != "sm120_gqa_decode":
+    if variant not in ("sm120_gqa_decode", "indexed_split_kv"):
         return
     query = tensor_of(module.node_map[node.inputs[0]].type)
     config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)

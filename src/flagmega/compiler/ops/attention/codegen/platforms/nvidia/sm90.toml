@@ -22,6 +22,15 @@ facts = { required_codegen_backend = "triton" }
 
 [[implementations]]
 family = "ragged_paged_attention"
+variant = "indexed_split_kv"
+requires = ["ptx"]
+standalone_tasks = true
+parameters = { tile_kv = 32, num_splits = 8, merge_tile = 64 }
+contract = { kernel_scheme = "indexed_split_kv", min_index_width = 256, index_scan_tile = 256 }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "ragged_paged_attention"
 variant = "indexed_mma"
 requires_feature = "bf16_mma"
 requires = ["wmma"]

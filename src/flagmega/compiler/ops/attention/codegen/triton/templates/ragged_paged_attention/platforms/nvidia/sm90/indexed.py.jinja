@@ -1,25 +1,7 @@
 # flagmega-kernel: ragged_paged_attention/indexed platform=nvidia arch=sm90
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% from "kernels/attention/ragged_paged_attention/_index_bound.py.jinja" import index_bound %}
-{% macro scores(call, step) %}
-            slot = start + row
-            logical_position = tl.load({{ call.indices }} + ({{ call.index_offset }}),
-                                       (row < {{ step }}) & (slot < {{ call.index_width }}), other=-1)
-            visible = (row < {{ step }}) & (logical_position >= 0) & (logical_position < prefix)
-            page = tl.load({{ call.pages }} + logical_position // {{ call.block }}, visible, other=0).to(tl.int64)
-            plane = (page * {{ call.layers }} + {{ call.layer }}) * {{ 2 * call.block * call.heads * call.width }}
-            base = plane + ((logical_position % {{ call.block }}) * {{ call.heads }} + kv_head) * {{ call.width }}
-            mask = visible[:, None] & (dim[None, :] < {{ call.width }})
-            addresses = base[:, None] + dim[None, :]
-            key = tle.gpu.set_layout(tl.load({{ call.cache }} + addresses, mask, other=0.0),
-                                     {{ call.symbol }}__tile_layout).to(tl.float32)
-            score = tl.where(visible, tl.sum(key * query_value[None, :], 1) * {{ call.scale }}, -float("inf"))
-{% endmacro %}
-{% macro values(call) -%}
-tle.gpu.set_layout(
-                tl.load({{ call.cache }} + addresses + {{ call.block * call.heads * call.width }}, mask, other=0.0),
-                {{ call.symbol }}__tile_layout).to(tl.float32)
-{%- endmacro %}
+{% from "kernels/attention/ragged_paged_attention/_indexed_scores.py.jinja" import scores, values %}
 {% for call in render_calls if call.family == "ragged_paged_attention" and call.variant == "indexed" %}
 {% set name = call.symbol %}
 {% set fp32_online = not call.online and call.query_dtype == "tl.float32" %}
@@ -64,7 +46,7 @@ def {{ name }}({{ call.signature }}):
         accumulator = tle.gpu.set_layout(tl.zeros(({{ call.tile_d }},), tl.float32), {{ name }}__dim_layout)
         for start in tl.range(0, {{ limit }}, {{ step }}):
             begin = start
-{{ scores(call, step) }}
+{{ scores(call, step) | indent(12, first=True) }}
             updated = tl.maximum(maximum, tl.max(score, 0))
             origin = tl.where(updated == -float("inf"), 0.0, updated)
 {% if call.online %}
@@ -87,7 +69,7 @@ def {{ name }}({{ call.signature }}):
 {% else %}
         for start in tl.range(0, {{ limit }}, {{ step }}):
             begin = start
-{{ scores(call, step) }}
+{{ scores(call, step) | indent(12, first=True) }}
             probability = tl.exp(score - maximum) / tl.maximum(denominator, 1e-20)
             rounded = tl.where(visible, probability, 0.0).to({{ call.query_dtype }}).to(tl.float32)
             value = {{ values(call) }}
