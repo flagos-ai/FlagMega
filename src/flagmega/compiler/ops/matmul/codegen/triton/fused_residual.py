@@ -73,5 +73,9 @@ def dense_residual_call(raw):
         tile["stats_out"] = _pointer(stats)
     return {
         **tile, "residual": _pointer(residual), "residual_offset": access["offset"],
+        "handles_pdl": (
+            raw["parameters"].get("pdl_weight_preload") == 1
+            and weight["actual"] in raw.get("readonly_inputs", ())
+        ),
         "residual_active": access["active"], "residual_first": raw["semantic_attrs"]["residual_first"],
     }

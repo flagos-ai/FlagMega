@@ -1,5 +1,10 @@
 # flagmega-kernel: dense_matmul/split_n_gemv platform=generic
 {% import "entrypoints/_common.py.jinja" as entry with context %}
+{% macro activation(call, indent) %}{{ indent }}_fm_x = tl.load({{ call.source }} + ({{ call.source_offset }}), mask={{ call.source_active }}, other=0.0{% if call.eviction_policy %}, eviction_policy="evict_last"{% endif %}).to(tl.float32)
+{% endmacro %}
+{% macro weight_tile(call, indent) %}{{ indent }}_fm_mask = (_fm_n < {{ call.n }}) & (_fm_k < {{ call.k }})
+{{ indent }}_fm_w = tl.load({{ call.weight }} + ({{ call.weight_offset }}), _fm_mask, 0{% if call.eviction_policy %}, eviction_policy="{{ call.eviction_policy }}"{% endif %}).to(tl.float32)
+{% endmacro %}
 {% macro load_operands(call, indent) %}
 {{ indent }}_fm_x = tl.load({{ call.source }} + ({{ call.source_offset }}), mask={{ call.source_active }}, other=0.0{% if call.eviction_policy %}, eviction_policy="evict_last"{% endif %}).to(tl.float32)
 {% for col in range(call.tile_n) %}
@@ -10,8 +15,7 @@
 {% endif %}
 {% endfor %}
 {% endmacro %}
-{% for call in render_calls | default(()) %}
-{% if call.family == split_n_family | default("dense_matmul") and call.variant == "split_n_gemv" %}
+{% macro kernel(call, launch_helpers=none) %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
@@ -35,7 +39,18 @@ def {{ call.symbol }}({{ call.signature }}):
     _fm_inverse = tl.rsqrt(tl.sum(_fm_norm_input * _fm_norm_input, 0) / {{ call.k }} + {{ call.epsilon }})
 {% endif %}
 {% endif %}
-    for _fm_block in tl.range(0, {{ (call.k + call.block_k - 1) // call.block_k }}):
+{% set prefetch = launch_helpers is not none and (handles_pdl | default(false)) and (call.handles_pdl | default(false)) %}
+{% if prefetch %}
+{# Only the weight is proven readonly across all callers. Activation and residual require the launch wait. #}
+    _fm_k = _fm_cols[None, :]
+{{ weight_tile(call, "    ") }}
+{{ launch_helpers.wait() }}
+    _fm_k = _fm_cols
+{{ activation(call, "    ") }}
+    _fm_acc = tl.fma(_fm_x[None, :], _fm_w, _fm_acc)
+    _fm_k = _fm_cols[None, :]
+{% endif %}
+    for _fm_block in tl.range({{ 1 if prefetch else 0 }}, {{ (call.k + call.block_k - 1) // call.block_k }}):
         _fm_k = _fm_block * {{ call.block_k }} + _fm_cols
         _fm_x = tl.load({{ call.source }} + ({{ call.source_offset }}), mask={{ call.source_active }}, other=0.0{% if call.eviction_policy %}, eviction_policy="evict_last"{% endif %}).to(tl.float32)
 {% if call.norm_weight is defined %}
@@ -44,12 +59,14 @@ def {{ call.symbol }}({{ call.signature }}):
         _fm_x = ((_fm_x * _fm_inverse).to({{ call.output_type }}).to(tl.float32) * _fm_scale).to({{ call.output_type }}).to(tl.float32)
 {% endif %}
         _fm_k = _fm_k[None, :]
-        _fm_mask = (_fm_n < {{ call.n }}) & (_fm_k < {{ call.k }})
-        _fm_w = tl.load({{ call.weight }} + ({{ call.weight_offset }}), _fm_mask, 0{% if call.eviction_policy %}, eviction_policy="{{ call.eviction_policy }}"{% endif %}).to(tl.float32)
+{{ weight_tile(call, "        ") }}
         _fm_acc = tl.fma(_fm_x[None, :], _fm_w, _fm_acc)
 {% if call.family == "dense_matmul_glu" %}
         _fm_up = tl.load({{ call.up_weight }} + ({{ call.up_offset }}), _fm_mask, 0).to(tl.float32)
         _fm_up_acc = tl.fma(_fm_x[None, :], _fm_up, _fm_up_acc)
+{% endif %}
+{% if prefetch %}
+{{ launch_helpers.launch_dependents() }}
 {% endif %}
     _fm_n = _fm_rows
     _fm_result = tl.sum(_fm_acc, 1)
@@ -134,5 +151,9 @@ def {{ call.symbol }}({{ call.signature }}):
 
 
 {% endif %}
+{% endmacro %}
+{% for call in render_calls | default(()) %}
+{% if call.family == split_n_family | default("dense_matmul") and call.variant == "split_n_gemv" %}
+{{ kernel(call) }}
 {% endif %}
 {% endfor %}

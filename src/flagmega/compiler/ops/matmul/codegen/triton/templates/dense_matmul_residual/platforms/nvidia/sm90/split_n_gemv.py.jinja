@@ -1,0 +1,6 @@
+# flagmega-kernel: dense_matmul_residual/split_n_gemv platform=nvidia/sm90
+{% from "kernels/matmul/dense_matmul/split_n_gemv.py.jinja" import kernel with context %}
+{% import "entrypoints/platforms/nvidia/launch_helpers.py.jinja" as launch_helpers %}
+{% for call in render_calls | default(()) if call.family == "dense_matmul_residual" and call.variant == "split_n_gemv" %}
+{{ kernel(call, launch_helpers) }}
+{% endfor %}
