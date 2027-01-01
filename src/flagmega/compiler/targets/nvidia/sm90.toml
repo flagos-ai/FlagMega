@@ -45,6 +45,7 @@ launch_overhead_us = 1.6
 dependent_launch_overhead_us = 0.8
 
 [policy_thresholds]
+multi_cta_min_bytes = 32768
 repack_avoid_min_bytes = 1024
 
 [fusion]

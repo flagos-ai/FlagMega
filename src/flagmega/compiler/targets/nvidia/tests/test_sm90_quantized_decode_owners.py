@@ -6,6 +6,7 @@ from flagmega import ir
 from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.compiler.core.importer.blocks.ffn import encoded_weight, scaled_projection
 from flagmega.compiler.targets.nvidia.sm90.target import NvidiaSm90Target
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, with_execution_mesh
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 from tests.compiler_host import compiler_for_target
 
@@ -46,3 +47,23 @@ def test_single_token_gguf_keeps_tiled_projection_and_local_cache_update(tmp_pat
     assert all(kernel["program_kind"] == "ordinary" and kernel["grid"][0] > 1 for kernel in tiled)
     assert local["program_kind"] == "ordinary" and local["grid"] == [1, 1, 1]
     assert all(not kernel["requires_grid_wide_sync"] for kernel in package["kernels"])
+
+
+def test_sm90_large_single_owner_permute_partitions_ctas(tmp_path):
+    class Graph(ir.Module):
+        def forward(self):
+            large = self.input("large", ir.tensor_type("float32", (9, 8192)))
+            small = self.input("small", ir.tensor_type("float32", (9, 256)))
+            large_out = ir.F.tensors.permute(large, axes=(1, 0), name="large_transpose")
+            small_out = ir.F.tensors.permute(small, axes=(1, 0), name="small_transpose")
+            self.function("main", (large, small), (large_out, small_out))
+
+    module = Graph(dialect="high_level", stage="imported", entry="main").build()
+    module = with_execution_mesh(module, ExecutionMesh.fixed(1))
+    final = compiler_for_target(NvidiaSm90Target()).compile(module).module
+    package = render_triton_package(final, tmp_path / "generated")
+    large, = (kernel for kernel in package["kernels"] if "large_transpose" in kernel["calls"])
+    small, = (kernel for kernel in package["kernels"] if "small_transpose" in kernel["calls"])
+    assert large["grid"] == [72, 1, 1]
+    assert small["grid"] == [1, 1, 1]
+    assert not large["requires_grid_wide_sync"]
