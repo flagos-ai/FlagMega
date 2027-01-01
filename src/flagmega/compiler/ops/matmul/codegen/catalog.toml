@@ -406,7 +406,7 @@ symbol = "q5_k_ds4_dp4a"
 family = "quantized_matmul"
 variant = "sm90_q5_k_ds4_dp4a"
 operands = ["source_ptr", "weight_ptr", "output_ptr", "tokens"]
-kwargs = { WIDTH = "width", K = "k", TILE_N = "tile", WARPS = "num_warps", SOURCE_ROW_STRIDE = "source_row_stride", WEIGHT_ROW_STRIDE = "weight_row_stride", OUTPUT_ROW_STRIDE = "output_row_stride", ALIGNED = "aligned_packed_rows", VECTOR_SOURCE = "wide_source", SCHEDULE = "$schedule" }
+kwargs = { WIDTH = "width", K = "k", TILE_N = "tile", WARPS = "num_warps", SOURCE_ROW_STRIDE = "source_row_stride", WEIGHT_ROW_STRIDE = "weight_row_stride", OUTPUT_ROW_STRIDE = "output_row_stride", ALIGNED = "aligned_packed_rows", VECTOR_SOURCE = "wide_source", SCHEDULE = "$schedule", DIRECT_SINGLETON = "direct_singleton?False" }
 
 [[template_recipes]]
 path = "kernels/matmul/quantized_matmul/platforms/nvidia/sm90/q5_k_ds4_prepared.py.jinja"

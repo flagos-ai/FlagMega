@@ -49,10 +49,12 @@ def encode_native_projection(raw, params, source, result, width, k):
     codes = _buffer(raw, "inputs", "rhs")
     weight_row_stride = codes["abi"]["scalar_storage_strides"][0]
     source_row_stride = source["abi"]["scalar_storage_strides"][0]
+    tokens = emit_active_extent(result["abi"], 0)
     return {
         "width": width, "k": k, "tile": params["gemv_tile_n"],
         "num_warps": params["compute_num_warps"],
-        "tokens": emit_active_extent(result["abi"], 0),
+        "tokens": tokens,
+        "direct_singleton": tokens == "1" and bool(params.get("direct_singleton")),
         "active_columns": emit_active_extent(result["abi"], 1),
         "encoding": params["encoding"],
         "mode": raw["semantic_attrs"].get("activation_quantization", "none"),

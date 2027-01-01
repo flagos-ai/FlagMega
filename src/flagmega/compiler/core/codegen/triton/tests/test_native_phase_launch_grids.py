@@ -13,12 +13,14 @@ from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 @pytest.mark.parametrize(
     ("target", "encoding", "mode", "n", "k", "row_bytes", "effective_grids"),
     [
-        ("nvidia-sm90", "iq4_xs", "ggml_q8_1_fp32", 32, 2048, 1088, ((16, 1, 1), (32, 1, 1))),
+        ("nvidia-sm90", "iq4_xs", "ggml_q8_1_fp32", 32, 2048, 1088, ((32, 1, 1),)),
         ("nvidia-sm90", "iq4_xs", "ggml_q8_1_fp32", 260, 8192, 4352, ((65, 1, 1),)),
         ("nvidia-sm90", "iq4_xs", "ggml_q8_1_fp32", 512, 2048, 1088, ((16, 1, 1), (256, 1, 1))),
         ("nvidia-sm90", "iq4_xs", "ggml_q8_1_fp32", 2048, 4096, 2176, ((128, 1, 1),)),
         ("nvidia-sm90", "iq4_xs", "ggml_q8_1_fp32", 8192, 2048, 1088, ((256, 1, 1),)),
+        ("nvidia-sm90", "q5_k", "ggml_q8_1_ds4", 8192, 2048, 1408, ((256, 1, 1),)),
         ("nvidia-sm90", "q5_k", "ggml_q8_1_ds4", 12288, 2048, 1408, ((384, 1, 1),)),
+        ("nvidia-sm90", "q5_k", "ggml_q8_1_ds4", 16384, 2048, 1408, ((512, 1, 1),)),
         ("nvidia-sm90", "q5_k", "ggml_q8_1_ds4", 260, 8192, 5632, ((65, 1, 1),)),
         ("nvidia-sm90", "iq4_xs", "ggml_q8_1_fp32", 1536, 512, 272, ((192, 1, 1),)),
         ("nvidia-sm90", "q5_k", "ggml_q8_1_ds4", 512, 2048, 1408, ((128, 1, 1),)),
@@ -47,6 +49,8 @@ def test_projection_launches_keep_their_physical_grids(
     compiled = Compiler(CompileOptions(target=target, codegen_backend="triton")).compile(imported).module
     phases = render_triton_package(compiled, tmp_path / "codegen")["kernels"]
     assert len(phases) == len(effective_grids)
+    if target == "nvidia-sm90" and encoding == "q5_k" and n >= 8192:
+        assert phases[0]["num_warps"] == 16
     suffixes = [phase.get("entry_symbol", phase["symbol"]).rsplit("_", 1)[-1] for phase in phases]
     if len(effective_grids) == 2:
         assert suffixes == ["prepare", "gemv"]
