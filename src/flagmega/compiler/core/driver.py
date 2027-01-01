@@ -283,7 +283,11 @@ class Compiler:
             and getattr(self.host.create_session(self.options, module=module).target,
                         "specializes_buckets_before_fusion", False)
         )
-        if split_fusions or target_specializes_buckets:
+        module_specializes_buckets = (
+            len(specs) > 1 and stop_after is None
+            and module.metadata.get("specialize_buckets_before_fusion") is True
+        )
+        if split_fusions or target_specializes_buckets or module_specializes_buckets:
             return self._compile_specialized_buckets(module, declaration, specs, anchor, on_boundary)
         packed = None
         if len(specs) > 1 and stop_after is None:

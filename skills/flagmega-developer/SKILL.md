@@ -25,7 +25,6 @@ them again before recording.
 | Collector | `codex exec` | `flagmega opt figures collect` output only |
 
 Fill the [role prompts](assets/prompts/) before dispatch. Experts write plans and rationale.
-Jobs measure on the task device, and `flagmega opt measure` records the numbers.
 
 ## Every turn
 
@@ -43,11 +42,12 @@ Jobs measure on the task device, and `flagmega opt measure` records the numbers.
 
 Dispatch deterministic runs of existing commands with `flagmega opt dispatch
 --kind command`, including measurements, `opt profile capture`, and `opt kernel
-trace`. Run targeted tests during kernel and multi-wave iteration (even while the state
-machine is in `INTEGRATE`). Run the full non-GPU CPU `pytest` suite **once** at
-final closure / handoff before submitting, and only when the final diff changes
-`src/flagmega/`. Jobs limited to `examples/` and intermediate optimization waves
-or kernel attempts must use targeted tests only.
+trace`. Skip CPU `pytest` unit tests during normal kernel and multi-wave iteration
+(including intermediate `INTEGRATE` builds); rely on fast GPU parity checks,
+`flagmega artifact verify`, and `flagmega lint --json`, running targeted CPU tests
+only when diagnosing a failure or regression. Run the full non-GPU CPU `pytest`
+suite **once** at final closure / handoff before submitting, and only when the
+final diff changes `src/flagmega/`.
 
 Follow the [L0–L6 placement rules](references/workflow.md#source-placement-and-verification).
 Refresh changed op stubs with `python scripts/generate_op_stubs.py --write`
@@ -133,7 +133,6 @@ then `flagmega opt report --file README.md` (which refreshes and cleans `DIR/fig
 every embedded `figures/*.svg` link) and `flagmega opt gate --stage done`.
 
 ## When something is wrong
-
 `flagmega opt brief` names the next action; `flagmega opt status --json` has detail.
 Exit codes: 10 invalid task/artifact, 30 decision required, 50 artifact verify
 failed, 60 job/resource failure, 1 state refusal. Read

@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import triton
 import triton.language as tl
+from triton.experimental.tle.language import gpu
+
+from .flash_paged_int8 import _flash_accumulators, _flash_int8_loop, _quantize_query
 
 
 @triton.jit(do_not_specialize=["tokens"])
@@ -249,3 +252,93 @@ def gqa_decode_reduce(
         + dim.to(tl.int64) * out_stride_d
     )
     tl.store(out_ptr + out_addr, (acc * inv_l).to(OUT_DTYPE), mask=d_valid)
+
+
+@triton.jit
+def _store_packed_partial(partial_m, partial_l, partial_acc, ml, valid, m, l_sum, acc, MMA: tl.constexpr):
+    row: tl.constexpr = gpu.SlicedEncoding(1, MMA)
+    ml = gpu.set_layout(ml, row)
+    valid = gpu.set_layout(valid, row)
+    tl.store(partial_m + ml, m, valid)
+    tl.store(partial_l + ml, l_sum, valid)
+    col = gpu.set_layout(tl.arange(0, 64), gpu.SlicedEncoding(0, MMA))
+    for part in tl.static_range(4):
+        tl.store(partial_acc + ml[:, None] * 256 + part * 64 + col[None, :], acc[part], valid[:, None])
+
+
+@triton.jit(do_not_specialize=["tokens"])
+def gqa_decode_packed_split_k(
+    q_ptr, cache, pages, slots, offsets, lengths, partial_m, partial_l, partial_acc, tokens, layer,
+    Q_STRIDE_T: tl.constexpr, Q_STRIDE_H: tl.constexpr, Q_STRIDE_D: tl.constexpr,
+    KV_HEADS: tl.constexpr, G: tl.constexpr, PAGE_SIZE: tl.constexpr, STORAGE_ROWS: tl.constexpr,
+    LAYERS: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, STAGES: tl.constexpr, SPLITS: tl.constexpr,
+    SCALE_LOG2: tl.constexpr, IS_RAGGED: tl.constexpr,
+):
+    tl.static_assert(BM == 64 and BN == 64 and SPLITS == 36 and PAGE_SIZE % BN == 0 and BM % G == 0)
+    Q_STEP: tl.constexpr = BM // G
+    MMA: tl.constexpr = gpu.MmaEncoding([2, 0], [4, 1], [16, 8])
+    task = tl.program_id(0)
+    kv_head = task % KV_HEADS
+    split = task // KV_HEADS % SPLITS
+    first = task // (KV_HEADS * SPLITS) * Q_STEP
+    if first >= tokens:
+        return
+    base = tl.load(lengths) - tl.load(offsets + 1) if IS_RAGGED else tl.load(slots).to(tl.int32)
+    last = base + tl.minimum(first + Q_STEP, tokens)
+    total_tiles = tl.cdiv(last, BN)
+    row = tl.arange(0, BM)
+    token = first + row // G
+    head = kv_head * G + row % G
+    valid = token < tokens
+    ml = ((split * tokens + token) * (KV_HEADS * G) + head).to(tl.int64)
+    m, l_sum, acc = _flash_accumulators(BM, MMA)
+    if split < total_tiles:
+        q_base = q_ptr + token * Q_STRIDE_T + head * Q_STRIDE_H
+        q, q_sc = _quantize_query(q_base, valid, Q_STRIDE_D, SCALE_LOG2, BM, MMA)
+        prefix = gpu.set_layout(base + token + 1, gpu.SlicedEncoding(1, MMA))
+        m, l_sum, acc = _flash_int8_loop(
+            cache, pages, layer, kv_head, split, total_tiles, prefix, last, q, q_sc, m, l_sum, acc,
+            KV_HEADS, PAGE_SIZE, STORAGE_ROWS, LAYERS, BM, BN, STAGES, MMA, True, "evict_first", SPLITS,
+        )
+    _store_packed_partial(partial_m, partial_l, partial_acc, ml, valid, m, l_sum, acc, MMA)
+
+
+@triton.jit(do_not_specialize=["tokens"])
+def _gqa_decode_packed_values(
+    partial_m, partial_l, partial_acc, tokens, token, head, col,
+    Q_HEADS: tl.constexpr, SPLITS: tl.constexpr,
+):
+    ml = token * Q_HEADS + head
+    stride = tokens * Q_HEADS
+    peak = -float("inf")
+    denom = 0.0
+    acc = tl.zeros((32,), tl.float32)
+    for split in tl.range(0, SPLITS):
+        row = ml + split * stride
+        local_l = tl.load(partial_l + row)
+        if local_l > 0.0:
+            local_m = tl.load(partial_m + row)
+            product = tl.load(partial_acc + row * 256 + col)
+            new_peak = tl.maximum(peak, local_m)
+            alpha = tl.exp2(peak - new_peak)
+            beta = tl.exp2(local_m - new_peak)
+            denom = denom * alpha + local_l * beta
+            acc = acc * alpha + product * beta
+            peak = new_peak
+    return acc / tl.where(denom > 0.0, denom, 1.0)
+
+
+@triton.jit(do_not_specialize=["tokens"])
+def gqa_decode_packed_reduce(
+    partial_m, partial_l, partial_acc, out, tokens,
+    O_STRIDE_T: tl.constexpr, O_STRIDE_H: tl.constexpr, O_STRIDE_D: tl.constexpr,
+    Q_HEADS: tl.constexpr, SPLITS: tl.constexpr,
+):
+    task = tl.program_id(0)
+    token = task // (Q_HEADS * (256 // 32))
+    if token >= tokens:
+        return
+    head = task // (256 // 32) % Q_HEADS
+    col = (task % (256 // 32)) * 32 + tl.arange(0, 32)
+    values = _gqa_decode_packed_values(partial_m, partial_l, partial_acc, tokens, token, head, col, Q_HEADS, SPLITS)
+    tl.store(out + token * O_STRIDE_T + head * O_STRIDE_H + col * O_STRIDE_D, values)

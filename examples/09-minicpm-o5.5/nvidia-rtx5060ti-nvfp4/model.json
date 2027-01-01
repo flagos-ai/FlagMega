@@ -1,0 +1,66 @@
+{
+  "schema": "flagmega.example-catalog/v1",
+  "id": "minicpm-o5.5-nvidia-rtx5060ti-nvfp4",
+  "model": {
+    "name": "MiniCPM-o 5.5",
+    "family": "minicpm_o",
+    "task": "llm-prefill-decode",
+    "checkpoint": "tuevuong/MiniCPM-o-5.5-NVFP4@8f1740d7836d"
+  },
+  "hardware": {
+    "vendor": "NVIDIA",
+    "device": "NVIDIA GeForce RTX 5060 Ti 16GB",
+    "target": "nvidia-sm120",
+    "cards": 1
+  },
+  "precision": {
+    "quantization": "NVFP4",
+    "format": "safetensors"
+  },
+  "backend": "triton-tle",
+  "performance": {
+    "metric": "Median 4-workload DSpark speculative decode throughput",
+    "value": "304.54",
+    "unit": "tokens/s",
+    "boundary": "Batch-1 greedy prefill + decode (`--strict-first-to-last`, `gen_len=128`, `127` timed host-visible decode intervals, excluding load, JIT, CUDA Graph capture, and warmup).",
+    "flagtree_ref": "649f646c0dc5ef4c563f153425113215be359304",
+    "workload": "4-workload primary mean {conv, prose, struct, p1024} + 13-workload 32-256K suite",
+    "baseline": {
+      "name": "llama.cpp@6f307ed (Q4_K_M + DSpark Q8_0)",
+      "value": "106.13",
+      "speedup": "2.87×"
+    },
+    "additional_baselines": [
+      {
+        "name": "Basalt@8a71034 (RTX 5060 Ti 16GB 35B-A3B NVFP4 + DFlash2)",
+        "value": "255.5",
+        "speedup": "+19.2%"
+      },
+      {
+        "name": "FlagMega out-of-the-box Triton-TLE baseline",
+        "value": "49.98",
+        "speedup": "6.09×"
+      }
+    ]
+  },
+  "commands": {
+    "setup": "export PYTHONPATH=\"/mnt/home-nas/work/repo/FlagMega/src\"\nWORK_DIR=\"examples/09-minicpm-o5.5/nvidia-rtx5060ti-nvfp4\"\nCHECKPOINT=\"/mnt/home-nas/resource/ml/models/MiniCPM-o-5.5-NVFP4\"\nDRAFTER_CKPT=\"/mnt/home-nas/resource/ml/models/MiniCPM-o-5_5-VL-only-DSpark\"\nOUT_ROOT=\"/mnt/home-nas/resource/ml/flagmega-minicpm-o55-local\"",
+    "compile": "FLAGMEGA_MINICPM_SHARED_ONLY_MOE_LAYERS=\"7,9,10,14,15,16,17,18,20\" \\\nFLAGMEGA_DSPARK_TREE_VERIFY=1 \\\nFLAGMEGA_DECODE_SPARSE_TOP_PAGES=32 \\\nFLAGMEGA_FLASH_SPARSE_TOP_PAGES=32 \\\npython \"$WORK_DIR/compile.py\" \\\n  --checkpoint \"$CHECKPOINT\" \\\n  --output \"$OUT_ROOT/artifacts/minicpm-o55-g011\" \\\n  --rdata-cache-dir \"$OUT_ROOT/rdata-cache-clean\" \\\n  --expert-profile \"$OUT_ROOT/minicpm_o55-31x256-g010.prof\" \\\n  --weight-budget-mib 14500 \\\n  --dynamic-expert-slots 64\n\n# 2. Compile NVFP4 DSpark drafter\npython \"$WORK_DIR/dspark/compile_dspark.py\" \\\n  --checkpoint \"$DRAFTER_CKPT\" \\\n  --quant nvfp4 \\\n  --rdata-cache-dir \"$OUT_ROOT/rdata-cache-clean\" \\\n  --output \"$OUT_ROOT/artifacts/dspark-drafter-nvfp4-g011\"",
+    "run": "FLAGMEGA_EXPERT_PROFILE=\"$OUT_ROOT/minicpm_o55-31x256-g010.prof\" \\\nFLAGMEGA_SMALL_T_CPU_COLD=0 FLAGMEGA_PREFILL_CPU_COLD_SHARE=0 FLAGMEGA_PREFILL_FINAL_CLOCK_ADMIT=0 \\\nFLAGMEGA_WORKSPACE_SYNC_WARM_SLOTS=-1 FLAGMEGA_DFLASH2_PDL=1 FLAGMEGA_DSPARK_TREE_VERIFY=1 \\\nFLAGMEGA_DSPARK_DRAFT_VOCAB_SIZE=65536 FLAGMEGA_DSPARK_DRAFT_VOCAB_PATH=\"$OUT_ROOT/draft_vocab_64k_v2.pt\" \\\nFLAGMEGA_DFLASH2_ADAPTIVE_WINDOW=1 FLAGMEGA_DFLASH2_MAX_VERIFY_WIDTH=10 FLAGMEGA_DFLASH2_DEFER_COMMIT=1 \\\nFLAGMEGA_EXPERT_BANK_MIN_HEADROOM_MIB=896 \\\npython \"$WORK_DIR/dspark/benchmark_dspark.py\" \"$OUT_ROOT/artifacts/minicpm-o55-g011\" \\\n  --device cuda:0 --trust-verified --strict-first-to-last \\\n  --dspark-checkpoint \"$OUT_ROOT/artifacts/dspark-drafter-nvfp4-g011\" \\\n  --prompts \"$WORK_DIR/dspark/prompts_dspark.json\" --gen-len 128 --runs 3 \\\n  --output \"$OUT_ROOT/repro_short.json\""
+  },
+  "figures": [
+    "figures/comparison-decode.svg",
+    "figures/comparison-prefill.svg",
+    "figures/history.svg",
+    "figures/operator-latency.svg",
+    "figures/graph-trace.svg"
+  ],
+  "published_artifact": "artifacts/published.json",
+  "flagrelease": {
+    "release_id": "minicpm-o5.5-nvidia-sm120-nvfp4",
+    "status": "source_only",
+    "url": null,
+    "sha256": null,
+    "flagtree_ref": null
+  }
+}

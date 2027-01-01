@@ -24,6 +24,7 @@ The shared Qwen3 performance gate lives in `02-qwen3-1.7b/benchmark/`.
 | [05](05-qwen-image-2.1-nvfp4/nvidia-rtx5060ti/README.md) | Qwen-Image-2.1 NVFP4 | NVIDIA RTX 5060 Ti (SM120) | safetensors | Text-to-image compilation, numerical parity, and end-to-end comparisons |
 | [06](06-dreamwaq/esp32p4/README.md) | DreamWaQ FP32 | Espressif ESP32-P4 | Seeded safetensors | Verified C++ FTT and on-board FP32 parity, latency, and operator traces |
 | [07](07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/README.md) | Qwen3.5 4B Q4_K_M / Q8_0 | Qualcomm QCS9075 (Hexagon v73 cDSP) | GGUF | The Hexagon C++ backend: a whole model on the DSP over FastRPC, prefill chunks, long-context decode on HMX |
+| [09](09-minicpm-o5.5/nvidia-rtx5060ti-nvfp4/README.md) | MiniCPM-o 5.5 NVFP4 + DSpark | NVIDIA RTX 5060 Ti 16 GB (SM120) | safetensors (compressed-tensors NVFP4) | Pure Triton-TLE 3-bucket 256K FP8-KV + Elastic-VMM armed CLOCK MoE offloading, NVFP4 DSpark drafter + 64K 2-stage Markov head, zero-finding `rms_norm_concat` tap packing |
 
 ## Before you run
 

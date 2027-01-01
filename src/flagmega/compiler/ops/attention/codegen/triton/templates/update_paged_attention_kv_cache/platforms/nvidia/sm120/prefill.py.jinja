@@ -3,6 +3,16 @@
 {% if render_calls | selectattr("transactional_verify", "defined") | selectattr("transactional_verify") | list %}
 from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.verify_state import _kv_row, _snapshot_index_tail
 {% endif %}
+{% if render_calls | selectattr("kv_quant", "defined") | selectattr("kv_quant", "equalto", "nvfp4_g16") | list %}
+from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_nvfp4 import (
+    store_nvfp4_kv_row as _flagmega_store_nvfp4_kv_row,
+)
+{% endif %}
+{% if render_calls | selectattr("kv_quant", "defined") | selectattr("kv_quant", "equalto", "fp8_e4m3") | list %}
+from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_fp8 import (
+    store_fp8_kv_row as _flagmega_store_fp8_kv_row,
+)
+{% endif %}
 {% for call in render_calls if call.family in ("update_paged_attention_kv_cache", "update_paged_attention_kv_cache_pair") and call.variant == "sm120_prefill" %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
@@ -83,6 +93,47 @@ def {{ call.symbol }}({{ call.signature }}):
         dst = (page * {{ call.cache_strides[0] }} + {{ call.layer_id }} * {{ call.cache_strides[1] }}
                + (g % groups_per_page) * {{ call.cache_strides[3] }} + d)
         tl.store({{ call.kv_cache }} + dst, pooled)
+{% elif call.kv_quant in ("fp8_e4m3", "nvfp4_g16") %}
+{% set store_row = "_flagmega_store_nvfp4_kv_row" if call.kv_quant == "nvfp4_g16" else "_flagmega_store_fp8_kv_row" %}
+{% set global_scale = (call.global_scale_offset ~ ", ") if call.kv_quant == "nvfp4_g16" else "" %}
+    row = tl.program_id(0)
+    if row >= {{ call.tokens }}:
+        return
+{% if call.verify_fused_metadata | default(false) %}
+    base = tl.load({{ call.sequence_lengths }})
+    if row == 0:
+        tl.store({{ call.slot_mapping }}, base)
+        tl.store({{ call.query_start_loc }}, 0)
+        tl.store({{ call.query_start_loc }} + 1, {{ call.tokens }})
+{% else %}
+    base = tl.load({{ call.slot_mapping }})
+{% endif %}
+    position = base.to(tl.int64) + row
+    page = tl.load({{ call.block_table }} + position // {{ call.block_size }}).to(tl.int64)
+    tok_in_pg = position % {{ call.block_size }}
+    kind_base = page * {{ call.cache_strides[0] }} + {{ call.layer_id }} * {{ call.cache_strides[1] }}
+    for h in tl.static_range({{ call.num_kv_heads }}):
+        src = {{ call.slots }} + row * {{ call.slot_strides[call.slot_seq_axis] }} + h * {{ call.slot_strides[call.slot_head_axis] }}
+        kv_row = tok_in_pg * {{ call.num_kv_heads }} + h
+{% if (call.paired | default(false)) and not call.shared_kv %}
+        for kind in tl.static_range(2):
+            plane = {{ call.kv_cache }} + kind_base + kind * {{ call.cache_strides[2] }}
+            {{ store_row }}(
+                src + kind * {{ call.head_dim * call.slot_dim_stride }}, plane, kv_row,
+                {{ call.slot_dim_stride }}, {{ call.scales_row_offset }}, {{ global_scale }}{{ call.head_dim }},
+            )
+{% else %}
+        plane = {{ call.kv_cache }} + kind_base + {{ call.cache_index }} * {{ call.cache_strides[2] }}
+        {{ store_row }}(
+            src, plane, kv_row, {{ call.slot_dim_stride }}, {{ call.scales_row_offset }}, {{ global_scale }}{{ call.head_dim }},
+        )
+{% if call.shared_kv %}
+        {{ store_row }}(
+            src, plane + {{ call.cache_strides[2] }}, kv_row,
+            {{ call.slot_dim_stride }}, {{ call.scales_row_offset }}, {{ global_scale }}{{ call.head_dim }},
+        )
+{% endif %}
+{% endif %}
 {% elif call.kv_quant == "int8_g64" %}
     row = tl.program_id(0)
     if row >= {{ call.tokens }}:

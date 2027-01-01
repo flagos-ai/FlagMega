@@ -152,7 +152,7 @@ class PagedAttentionState:
             block, offset = physical // self.config.block_size, physical % self.config.block_size
             kind = 0 if cache_kind == "key" else 1
             target = self.kv_caches[block, layer_id, kind, offset]
-            self.kv_caches[block, layer_id, kind, offset] = slots[live].reshape(target.shape).to(target.dtype)
+            self._store_slots(slots[live], block, layer_id, kind, offset, target.shape)
             return 0
         position = self.sequence_length
         if position + tokens > self.config.max_sequence_length:
@@ -167,13 +167,36 @@ class PagedAttentionState:
         for row in range(tokens):
             block, offset = divmod(position + row, self.config.block_size)
             physical_block = int(self.block_table[0, block].item())
-            self.kv_caches[physical_block, layer_id, cache_index, offset].copy_(slots[row].reshape(packed_shape))
+            self._store_slots(slots[row], physical_block, layer_id, cache_index, offset, packed_shape)
         self.slot_mapping[0] = position
         self.query_start_loc[0] = 0
         self.query_start_loc[1] = tokens
         if advance_sequence:
             self.seq_lens[0] = position + tokens
         return position
+
+    def _store_slots(self, slots, pages, layer, kind, offsets, shape):
+        if self.config.kv_quant == "fp8_e4m3":
+            torch = _torch()
+            values = slots.float()
+            scale = (values.abs().amax(dim=-1) / 448.0).clamp_min(1e-12).to(torch.float16)
+            denom = torch.where(scale > 0, scale.float(), 1.0)
+            slots = (values / denom[..., None]).clamp(-448, 448).to(torch.float8_e4m3fn).view(torch.uint8)
+            heads = torch.arange(self.config.num_kv_heads, device=slots.device)
+            offset = offsets * self.config.num_kv_heads
+            indices = offset[..., None] + heads if torch.is_tensor(offset) else offset + heads
+            metadata = self.kv_caches[:, :, :, self.config.block_size:].view(torch.float16).flatten(start_dim=3)
+            scale_pages = pages[:, None] if torch.is_tensor(pages) else pages
+            metadata[scale_pages, layer, kind, indices] = scale
+        self.kv_caches[pages, layer, kind, offsets] = slots.reshape(shape).to(self.kv_caches.dtype)
+
+    def _decode_fp8(self, gathered, pages, layer, offsets):
+        torch = _torch()
+        metadata = self.kv_caches[:, :, :, self.config.block_size:].view(torch.float16).flatten(start_dim=3)
+        heads = torch.arange(self.config.num_kv_heads, device=gathered.device)
+        indices = offsets[:, None] * self.config.num_kv_heads + heads
+        scales = metadata[pages[:, None], layer, :, indices].transpose(1, 2)
+        return gathered.view(torch.float8_e4m3fn).float() * scales[..., None].float()
 
     def _slot_chunk(self, slots):
         expected = (self.config.num_kv_heads, self.config.head_dim)
@@ -200,6 +223,8 @@ class PagedAttentionState:
             offsets = positions % self.config.block_size
             gathered = self.kv_caches[pages, layer_id, :, offsets]
             gathered = gathered.reshape(length, 2, self.config.num_kv_heads, self.config.head_dim)
+            if self.config.kv_quant == "fp8_e4m3":
+                gathered = self._decode_fp8(gathered, pages, layer_id, offsets)
             return gathered[:, 0], gathered[:, 1]
         if length is None:
             length = self.sequence_length
@@ -208,6 +233,16 @@ class PagedAttentionState:
         if length < 0 or length > self.config.max_sequence_length:
             raise EvaluationError("Paged-attention gather length is outside cache capacity.")
         self._validate_page_table(length)
+        if self.config.kv_quant == "fp8_e4m3":
+            torch = _torch()
+            positions = torch.arange(length, device=self.kv_caches.device)
+            pages = self.block_table[0, positions // self.config.block_size].long()
+            offsets = positions % self.config.block_size
+            gathered = self.kv_caches[pages, layer_id, :, offsets].reshape(
+                length, 2, self.config.num_kv_heads, self.config.head_dim,
+            )
+            gathered = self._decode_fp8(gathered, pages, layer_id, offsets)
+            return gathered[:, 0], gathered[:, 1]
         keys = []
         values = []
         for position in range(length):

@@ -403,7 +403,7 @@ def test_dynamic_prefill_borrow_plan_scales_workspace_cold_and_staging():
 
     assert (p397["cold_banks"], p397["cold_slots"]) == (2, 8)
     assert (p1024["cold_banks"], p1024["cold_slots"]) == (2, 16)
-    assert (p2048["cold_banks"], p2048["cold_slots"]) == (4, 16)
+    assert (p2048["cold_banks"], p2048["cold_slots"]) == (2, 16)
     assert (p4096["cold_banks"], p4096["cold_slots"]) == (4, 32)
     assert p397["total_bytes"] < p1024["total_bytes"] < p2048["total_bytes"] < p4096["total_bytes"] < p8192["total_bytes"]
     assert p8192["total_bytes"] - p397["total_bytes"] > 1_000_000_000

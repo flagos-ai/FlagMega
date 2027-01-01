@@ -15,10 +15,12 @@ from triton.experimental.tle.language import gpu
 from triton.language.extra.cuda import libdevice
 
 from flagmega.compiler.ops.recurrent.codegen.triton.kernels.platforms.nvidia.sm120.verify_recurrent import (
-    _conv_history as _conv_history,
+    _accepted_slot,
+    _load_state_quad,
+    _tree_meta_ptr,
 )
 from flagmega.compiler.ops.recurrent.codegen.triton.kernels.platforms.nvidia.sm120.verify_recurrent import (
-    _load_state_quad,
+    _conv_history as _conv_history,
 )
 from flagmega.compiler.ops.recurrent.codegen.triton.kernels.platforms.nvidia.sm120.verify_recurrent import (
     _pending_gdn_marker as _pending_gdn_marker,
@@ -195,7 +197,7 @@ def _verify_kv(
 
 
 @triton.jit
-def _commit_scan(state, trace_k, trace_delta, trace_decay, pid, keep, TRACE_TOKENS: tl.constexpr):
+def _commit_scan(state, trace_k, trace_delta, trace_decay, pid, keep, TRACE_TOKENS: tl.constexpr, accept_path=0):
     layout: tl.constexpr = gpu.BlockEncoding([1, 1], [1, 32], [8, 1], [1, 0])
     row = gpu.set_layout(tl.arange(0, 128), gpu.SlicedEncoding(1, layout))
     col = gpu.set_layout(tl.arange(0, 32), gpu.SlicedEncoding(0, layout)) * 4
@@ -203,20 +205,24 @@ def _commit_scan(state, trace_k, trace_delta, trace_decay, pid, keep, TRACE_TOKE
     s0, s1, s2, s3 = _load_state_quad(ptr)
     first = pid // 32 * TRACE_TOKENS * 32 + pid % 32
     s0, s1, s2, s3 = _replay_rank_one(
-        s0, s1, s2, s3, trace_k, trace_delta, trace_decay, row, col, first, keep,
+        s0, s1, s2, s3, trace_k, trace_delta, trace_decay, row, col, first, keep, accept_path,
     )
     _store_committed_state(ptr, s0, s1, s2, s3)
 
 @triton.jit
 def _flush_pending_gdn(state, trace_k, trace_delta, trace_decay, keep, TRACE_TOKENS: tl.constexpr):
     pid = tl.program_id(0)
-    _commit_scan(state, trace_k, trace_delta, trace_decay, pid, keep, TRACE_TOKENS)
+    meta = _tree_meta_ptr(trace_decay, TRACE_TOKENS)
+    lo = tl.load(meta + 6).to(tl.uint32).to(tl.uint64)
+    hi = tl.load(meta + 7).to(tl.uint32).to(tl.uint64)
+    pending_path = lo | (hi << 32)
+    _commit_scan(state, trace_k, trace_delta, trace_decay, pid, keep, TRACE_TOKENS, pending_path)
     tl.store(_pending_gdn_marker(trace_decay, pid // 32, pid % 32, TRACE_TOKENS), 0.0)
 
 @triton.jit
 def _commit_history(
     history, trace, channel, keep, ROWS: tl.constexpr, PACK: tl.constexpr, ROW_STRIDE: tl.constexpr,
-    RING: tl.constexpr = False,
+    RING: tl.constexpr = False, accept_path=0,
 ):
     hist_channel = _conv_history(channel, PACK, ROW_STRIDE) if ROWS == 3 else channel
     # Shift toward lower addresses. Every lane exclusively owns its channel.
@@ -224,6 +230,7 @@ def _commit_history(
         src = dst + keep
         old = tl.load(history + src * ROW_STRIDE + hist_channel, src < ROWS, 0.0)
         trace_row = (src - ROWS) % ROWS if RING else src - ROWS
+        trace_row = _accepted_slot(accept_path, trace_row)
         current = tl.load(trace + trace_row * 8192 + channel, src >= ROWS, 0.0)
         tl.store(history + dst * ROW_STRIDE + hist_channel, tl.where(src < ROWS, old, current))
 
@@ -235,6 +242,8 @@ def _commit(
     ROTARY_HALF: tl.constexpr, THETA: tl.constexpr, EPS: tl.constexpr,
     POOL_READY: tl.constexpr = False, TRACE_TOKENS: tl.constexpr = 8, PLE_RING: tl.constexpr = False,
     inv_freq=None, LAZY_GDN: tl.constexpr = False,
+    HAS_INDEX: tl.constexpr = True, HAS_PLE: tl.constexpr = True,
+    accept_path_packed=0,
 ):
     keep = tl.load(keep_arg) if DEVICE_KEEP else keep_arg
     if keep < 1 or keep > TRACE_TOKENS:
@@ -245,31 +254,76 @@ def _commit(
             for start in tl.range(0, 8192, 2048, loop_unroll_factor=1):
                 channel = start + tl.arange(0, 2048)
                 _commit_history(conv + pid * 24576, conv_trace + pid * TRACE_TOKENS * 8192, channel,
-                                keep, 3, PACK, ROW_STRIDE)
-            head = tl.arange(0, 32)
-            tl.store(_pending_gdn_marker(trace_decay, pid, head, TRACE_TOKENS), -keep.to(tl.float32))
+                                keep, 3, PACK, ROW_STRIDE, accept_path=accept_path_packed)
+        if pid == 0:
+            meta = _tree_meta_ptr(trace_decay, TRACE_TOKENS)
+            path = accept_path_packed.to(tl.uint64)
+            tl.store(meta + 6, path.to(tl.int32))
+            tl.store(meta + 7, (path >> 32).to(tl.int32))
+            # One CTA publishes all markers after the shared path. Verify waits
+            # for the commit kernel before any layer reads its deferred state.
+            tl.debug_barrier()
+            marker = tl.arange(0, 1024)
+            tl.store(_pending_gdn_marker(trace_decay, marker // 32, marker % 32, TRACE_TOKENS),
+                     -keep.to(tl.float32), marker < 960)
     else:
         layer = pid // 32
         head = pid % 32
-        _commit_scan(state, trace_k, trace_delta, trace_decay, pid, keep, TRACE_TOKENS)
+        _commit_scan(state, trace_k, trace_delta, trace_decay, pid, keep, TRACE_TOKENS, accept_path_packed)
         channel = head * 256 + tl.arange(0, 256)
         _commit_history(conv + layer * 24576, conv_trace + layer * TRACE_TOKENS * 8192, channel,
-                        keep, 3, PACK, ROW_STRIDE)
-    if pid < 10:
-        base = tl.load(trace_base + pid).to(tl.int64)
-        raw = trace_raw + pid * TRACE_TOKENS * 128
-        saved = trace_tail + pid * 384
-        if POOL_READY:
-            _restore_index_tail(index_cache, index_table, raw, saved, pid, base, keep, 128)
-        else:
-            _index_pool(index_cache, index_table, index_norm, raw, saved, pid, base, keep,
-                        128, ROTARY_HALF, THETA, EPS, inv_freq=inv_freq)
-    if pid >= 10 and pid < 42:
-        ple_channel = (pid - 10) * 256 + tl.arange(0, 256)
-        _commit_history(ple, ple_trace, ple_channel, keep, 9, 1, 8192, PLE_RING)
+                        keep, 3, PACK, ROW_STRIDE, accept_path=accept_path_packed)
+    if HAS_INDEX:
+        if pid < 10:
+            base = tl.load(trace_base + pid).to(tl.int64)
+            raw = trace_raw + pid * TRACE_TOKENS * 128
+            saved = trace_tail + pid * 384
+            if POOL_READY:
+                _restore_index_tail(index_cache, index_table, raw, saved, pid, base, keep, 128)
+            else:
+                _index_pool(index_cache, index_table, index_norm, raw, saved, pid, base, keep,
+                            128, ROTARY_HALF, THETA, EPS, inv_freq=inv_freq)
+        if pid == 0:
+            tl.store(index_lengths, tl.load(trace_base) + keep)
+    if HAS_PLE:
+        ple_start: tl.constexpr = 10 if HAS_INDEX else 0
+        if pid >= ple_start and pid < ple_start + 32:
+            ple_channel = (pid - ple_start) * 256 + tl.arange(0, 256)
+            _commit_history(ple, ple_trace, ple_channel, keep, 9, 1, 8192, PLE_RING)
     if pid == 0:
         tl.store(paged_lengths, tl.load(paged_lengths) + keep)
-        tl.store(index_lengths, tl.load(trace_base) + keep)
+
+
+@triton.jit
+def _compact_fp8_kv(
+    cache, lengths, table, keep, accept_path_packed,
+    PAGE: tl.constexpr, HEADS: tl.constexpr, DIM: tl.constexpr,
+    BLOCK_STRIDE: tl.constexpr, LAYER_STRIDE: tl.constexpr, PLANE_STRIDE: tl.constexpr,
+):
+    """Move accepted rows in increasing destination order before publishing length."""
+    layer, plane = tl.program_id(0), tl.program_id(1)
+    base = tl.load(lengths).to(tl.int64)
+    row_bytes: tl.constexpr = HEADS * DIM
+    offset = layer * LAYER_STRIDE + plane * PLANE_STRIDE
+    col = tl.arange(0, row_bytes // 4)
+    head = tl.arange(0, HEADS)
+    for index in range(1, keep):
+        slot = _accepted_slot(accept_path_packed, index)
+        if slot != index:
+            src, dst = base + slot, base + index
+            src_block = tl.load(table + src // PAGE).to(tl.int64)
+            dst_block = tl.load(table + dst // PAGE).to(tl.int64)
+            src_plane = cache + src_block * BLOCK_STRIDE + offset
+            dst_plane = cache + dst_block * BLOCK_STRIDE + offset
+            src_row, dst_row = src % PAGE, dst % PAGE
+            src_codes = (src_plane + src_row * row_bytes).to(tl.pointer_type(tl.int32))
+            dst_codes = (dst_plane + dst_row * row_bytes).to(tl.pointer_type(tl.int32))
+            payload = tl.load(src_codes + col)
+            scales = tl.load((src_plane + PAGE * row_bytes).to(tl.pointer_type(tl.int16)) + src_row * HEADS + head)
+            tl.store(dst_codes + col, payload)
+            tl.store((dst_plane + PAGE * row_bytes).to(tl.pointer_type(tl.int16)) + dst_row * HEADS + head, scales)
+
+
 
 def _history_layout(history):
     if history.shape == (30, 3, 8192) and history.is_contiguous():
@@ -325,7 +379,7 @@ def qsa_verify_kv_update_m8(paged_cache, paged_lengths, paged_table, index_cache
 def verify_commit_fused_960cta(
     state, conv, ple, paged_lengths, index_cache, index_lengths, index_table, index_norm, trace, *,
     n_keep=None, n_keep_ptr=None, rotary_half=32, theta=10_000_000.0, epsilon=1e-6, pooled_ready=False,
-    lazy_gdn=False,
+    lazy_gdn=False, has_index: bool = True, has_ple: bool = True,
 ):
     """Publish the accepted prefix with one CTA per GDN layer and head.
 
@@ -342,14 +396,17 @@ def verify_commit_fused_960cta(
     if lazy_gdn and n_keep_ptr is not None:
         raise ValueError("Lazy GDN commit requires a host accepted-prefix length")
     pack, row_stride = _history_layout(conv)
-    inv_freq = None if pooled_ready else _index_inv_freq(rotary_half, theta, state.device)
-    return _commit[(42 if lazy_gdn else 960,)](
+    has_index = has_index and getattr(trace, "has_index", True)
+    has_ple = has_ple and getattr(trace, "has_ple", True)
+    inv_freq = None if pooled_ready or not has_index else _index_inv_freq(rotary_half, theta, state.device)
+    grid = max(30, 10 * has_index + 32 * has_ple) if lazy_gdn else 960
+    return _commit[(grid,)](
         state, conv, ple, paged_lengths, index_cache, index_lengths, index_table, index_norm,
         trace.gdn_conv_qkv, trace.gdn_trace_k, trace.gdn_trace_delta, trace.gdn_trace_decay,
         trace.ple_trace, trace.index_raw, trace.index_tail, trace.index_base,
         n_keep if n_keep_ptr is None else n_keep_ptr, n_keep_ptr is not None, pack, row_stride,
         rotary_half, theta, epsilon, pooled_ready, trace.tokens, trace.ple_ring, inv_freq,
-        **({"LAZY_GDN": True} if lazy_gdn else {}), num_warps=8,
+        LAZY_GDN=lazy_gdn, HAS_INDEX=has_index, HAS_PLE=has_ple, num_warps=8,
     )
 
 def flush_pending_gdn(state, trace, keep):

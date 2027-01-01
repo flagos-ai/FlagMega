@@ -17,6 +17,7 @@ from flagmega.errors import ArtifactError, IRSchemaError, RuntimeContractError
 from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.ir import logical_type
 from flagmega.ir.formats.host_fp8 import dequantize_q8_0_rows as dequantize_q8_0_rows
+from flagmega.ir.schemas.host_staging import host_staging_state_count
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime
 from flagmega.runtime.core.lifecycle import RuntimeState
@@ -54,6 +55,17 @@ def packed_prefill_staging_nbytes(descriptor, tokens):
     ), default=0)
     return min(tokens * packed_row_bytes, 4 * 1024 * 1024)
 
+def _export_cache(cache, vmm):
+    if cache is None:
+        return None
+    values = cache.kv_caches
+    if vmm is not None:
+        config = cache.config
+        block_bytes = prod(config.storage_shape[1:]) * values.element_size()
+        values = values[:min(config.num_blocks, vmm.mapped_bytes // block_bytes)]
+    return values.detach().cpu()
+
+
 def bank_graph_split_boundaries(specs):
     """Yield launch indices that can start a graph without an open fork."""
     open_forks = 0
@@ -84,9 +96,13 @@ class HostStagedDecodeEntry(HostStagedLifecycle, SpeculativeTrace, HostPrefillRo
         self._function = self.buffer_plan.function_map[ir_module.entry]
         self._parameter_types = tuple(ir_module.node_map[node].type for node, _ in self._function.parameters)
         self._output_types = tuple(ir_module.node_map[node].type for node, _ in self._function.outputs)
+        self._state_count = host_staging_state_count(ir_module.metadata)
+        self._has_index = self._state_count == 3
         try:
             self._paged_config = paged_attention_state_config_from_type(self._parameter_types[2])
-            self._index_config = paged_attention_state_config_from_type(self._parameter_types[3])
+            self._index_config = (
+                paged_attention_state_config_from_type(self._parameter_types[3]) if self._has_index else None
+            )
         except IRSchemaError as error:
             raise RuntimeContractError(f"Host-staged decode has an invalid cache ABI: {error}") from error
 
@@ -150,7 +166,9 @@ class HostStagedDecodeEntry(HostStagedLifecycle, SpeculativeTrace, HostPrefillRo
                 ("next_token", logical_type(self._output_types[1])),
             )
         )
-        self._capacity = min(self._paged_config.max_sequence_length, self._index_config.max_sequence_length)
+        self._capacity = self._paged_config.max_sequence_length
+        if self._index_config is not None:
+            self._capacity = min(self._capacity, self._index_config.max_sequence_length)
         return self
 
 
@@ -163,18 +181,8 @@ class HostStagedDecodeEntry(HostStagedLifecycle, SpeculativeTrace, HostPrefillRo
             for step_input in step_inputs:
                 owner.run_into(logits, next_token, step_input, state)
             self._synchronize_device(_torch())
-            vmm_paged = getattr(state, "vmm_paged", None)
-            vmm_index = getattr(state, "vmm_index", None)
-            if vmm_paged is not None and vmm_index is not None:
-                paged_block_bytes = prod(self._paged_config.storage_shape[1:]) * state.paged.kv_caches.element_size()
-                index_block_bytes = prod(self._index_config.storage_shape[1:]) * state.index.kv_caches.element_size()
-                paged_blocks = min(self._paged_config.num_blocks, vmm_paged.mapped_bytes // paged_block_bytes)
-                index_blocks = min(self._index_config.num_blocks, vmm_index.mapped_bytes // index_block_bytes)
-                kv_caches = state.paged.kv_caches[:paged_blocks].detach().cpu()
-                index_caches = state.index.kv_caches[:index_blocks].detach().cpu()
-            else:
-                kv_caches = state.paged.kv_caches.detach().cpu()
-                index_caches = state.index.kv_caches.detach().cpu()
+            kv_caches = _export_cache(state.paged, getattr(state, "vmm_paged", None))
+            index_caches = _export_cache(state.index, getattr(state, "vmm_index", None))
             return {
                 "logits": logits.detach().cpu(),
                 "next_token": next_token.detach().cpu(),
@@ -219,7 +227,7 @@ class HostStagedDecodeEntry(HostStagedLifecycle, SpeculativeTrace, HostPrefillRo
             tokens = [int(value) for value in input_ids.tolist()]
         else:
             tokens = [self.read_next_token(input_ids, state) if token_value is None else token_value]
-        if (len(state.context) != self._config["ngram_size"] - 1
+        if (len(state.context) != max(0, self._config.get("ngram_size", 0) - 1)
                 or any(type(value) is not int or not 0 <= value < self._config["vocab_size"]
                        for value in (*state.context, *tokens))):
             raise RuntimeContractError("Host-staged decode requires a valid token and complete n-gram context.")
@@ -364,8 +372,8 @@ class HostStagedDecodeEntry(HostStagedLifecycle, SpeculativeTrace, HostPrefillRo
                 dst.copy_(src)
         tokens = token if isinstance(token, list) else [token]
         state.step_context = (list(state.context), tokens)
-        for value in tokens:
-            state.context[:] = (*state.context[1:], value)
+        if state.context:
+            state.context[:] = (state.context + tokens)[-len(state.context):]
         state.length += len(tokens)
 
     def run(self, input_ids, state):

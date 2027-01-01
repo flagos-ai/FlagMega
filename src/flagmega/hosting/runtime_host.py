@@ -72,6 +72,14 @@ class RuntimeHost:
             from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120 import verify_head_dp4a3
 
             return verify_head_dp4a3
+        if name == "sm120_verify_head_screen3":
+            from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120 import verify_head_screen3
+
+            return verify_head_screen3
+        if name == "sm120_dspark_head":
+            from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120 import dspark_head
+
+            return dspark_head
         if name == "dflash2":
             from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120 import ring_attn
             from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120 import gemm_m8

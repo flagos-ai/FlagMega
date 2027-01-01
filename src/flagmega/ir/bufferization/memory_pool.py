@@ -35,6 +35,7 @@ class NVFP4ExpertLayout:
     intermediate_dim: int
     resident_count: int | None
     resident_ids: tuple[tuple[int, ...], ...] | None = None
+    source_layers: tuple[int, ...] | None = None
 
     def __post_init__(self):
         dimensions = (self.num_layers, self.num_experts, self.top_k, self.hidden_dim, self.intermediate_dim)
@@ -57,6 +58,17 @@ class NVFP4ExpertLayout:
                         or any(left >= right for left, right in zip(row, row[1:], strict=False))):
                     raise IRVerificationError("NVFP4 resident IDs must be unique and sorted per layer.")
             object.__setattr__(self, "resident_ids", tuple(tuple(row) for row in rows))
+        if self.source_layers is not None:
+            layers = self.source_layers
+            if (not isinstance(layers, (tuple, list)) or len(layers) != self.num_layers
+                    or any(type(layer) is not int or layer < 0 for layer in layers)
+                    or any(left >= right for left, right in zip(layers, layers[1:], strict=False))):
+                raise IRVerificationError("NVFP4 source layers must be nonnegative and strictly increasing.")
+            canonical = tuple(layers)
+            object.__setattr__(self, "source_layers", None if canonical == tuple(range(self.num_layers)) else canonical)
+
+    def checkpoint_layer(self, layer: int) -> int:
+        return layer if self.source_layers is None else self.source_layers[layer]
 
     def resident_experts(self, layer):
         return range(self.resident_count) if self.resident_ids is None else self.resident_ids[layer]
@@ -99,6 +111,10 @@ class NVFP4ExpertLayout:
             del data["resident_ids"]
         else:
             data["resident_ids"] = [list(row) for row in self.resident_ids]
+        if self.source_layers is None:
+            del data["source_layers"]
+        else:
+            data["source_layers"] = list(self.source_layers)
         return data
 
 

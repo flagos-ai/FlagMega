@@ -6,9 +6,6 @@ import os
 from contextlib import ExitStack
 
 from flagmega.errors import RuntimeContractError
-from flagmega.ir.schemas.states.speculative_verify import (
-    MAX_SPECULATIVE_TAP_WINDOW,
-)
 from flagmega.runtime.core.tensor_abi import _torch
 
 VERIFY_PREFILL_MAX_TOKENS = 64
@@ -30,7 +27,7 @@ class HostBucketPrefill:
         return chunks
 
     def _prefill_chunk_size(self, count, tail_borrow, *, direct_taps):
-        cap = min(count, self.max_prefill_tokens)
+        cap = self._capped_prefill_chunk_tokens(count)
         if tail_borrow is None or cap <= self._small_t_max:
             return cap
         available = tail_borrow.available_workspace_bytes
@@ -51,7 +48,18 @@ class HostBucketPrefill:
         bucket = self.select_bucket({"tokens": count})
         return taps if taps.shape[0] == self._prefill_tap_rows(count, bucket) else None
 
-    def _borrow_prefill_slabs(self, tail_borrow, chunks, peak_chunk, direct_taps, resources):
+    def _require_prefill_tap_coverage(self, chunks, tail_rows):
+        for chunk in reversed(chunks):
+            size = chunk.numel()
+            rows = min(size, tail_rows)
+            bucket = self.select_bucket({"tokens": size})
+            if rows > self._prefill_tap_rows(size, bucket):
+                raise RuntimeContractError("The selected prefill buckets cannot supply the requested tap suffix.")
+            tail_rows -= rows
+            if not tail_rows:
+                break
+
+    def _borrow_prefill_slabs(self, tail_borrow, chunks, peak_chunk, direct_taps, resources, *, prompt_tokens=0):
         if tail_borrow is None or peak_chunk < 2:
             return None, None
         bucket_sizes = {}
@@ -77,12 +85,11 @@ class HostBucketPrefill:
             staging_nbytes = peak_plan["staging_nbytes"]
             aux_nbytes = peak_plan["auxiliary_nbytes"]
         borrowed = tail_borrow.borrow_workspace(staging_offset + staging_nbytes + aux_nbytes)
-        resources.callback(self._release_prefill_workspace, tail_borrow)
+        resources.callback(self._release_prefill_workspace, tail_borrow, prompt_tokens)
         for bucket_id, plan in plans.items():
             runtime = self.bucket_runtime(bucket_id)
-            runtime._pool_values.update(self._workspace_pool_views(
-                bucket_id, borrowed.narrow(0, 0, plan["ws_nbytes"]), tokens=bucket_sizes[bucket_id],
-            ))
+            # Prepared programs retain the bucket-sized workspace bound at load.
+            # Every loan starts at the same address and the active shape sizes its accesses.
             if plan["cold_nbytes"]:
                 runtime._active_cold_staging = (
                     borrowed.narrow(0, plan["cold_offset"], plan["cold_nbytes"]),
@@ -106,8 +113,11 @@ class HostBucketPrefill:
                 raise RuntimeContractError("Host prefill exceeds artifact cache capacity.")
             self._require_committed(state)
             self._flush_verify_gdn(state)
-            tail_rows = min(tokens.numel(), MAX_SPECULATIVE_TAP_WINDOW)
+            tail_rows = 0
             if dflash_taps_out is not None:
+                tail_rows = dflash_taps_out.shape[0] if dflash_taps_out.ndim else 0
+                if not 1 <= tail_rows <= tokens.numel():
+                    raise RuntimeContractError("Prefill tap rows must be between one and the prompt length.")
                 self._validate_taps(dflash_taps_out, tail_rows)
             limit = int(os.environ.get("FLAGMEGA_VERIFY_PREFILL_MAX_TOKENS", VERIFY_PREFILL_MAX_TOKENS))
             count = tokens.numel()
@@ -129,8 +139,10 @@ class HostBucketPrefill:
                 peak_chunk = self._prefill_chunk_size(count, tail_borrow, direct_taps=direct_taps is not None)
                 chunks = list(tokens.to(dtype=torch.int64).split(peak_chunk))
             direct_taps = self._direct_prefill_taps(count, direct_taps, chunk=peak_chunk)
+            if dflash_taps_out is not None and direct_taps is None:
+                self._require_prefill_tap_coverage(chunks, tail_rows)
             staging_slab, auxiliary_slab = self._borrow_prefill_slabs(
-                tail_borrow, chunks, peak_chunk, direct_taps, resources,
+                tail_borrow, chunks, peak_chunk, direct_taps, resources, prompt_tokens=count,
             )
             context_size = len(state.context)
             contexts = []
@@ -173,11 +185,12 @@ class HostBucketPrefill:
                     count = min(size, tail_end)
                     dflash_taps_out[tail_end - count:tail_end].copy_(auxiliaries[0][-count:])
 
-    def _release_prefill_workspace(self, tail_borrow):
+    def _release_prefill_workspace(self, tail_borrow, prompt_tokens=0):
         runtime = self._runtimes.get(self.last_bucket_id)
         stager = getattr(runtime, "_cold_stager", None)
         tail_borrow.release_workspace_async(
             wait_stream=self._cuda_stream, route_counts=getattr(stager, "final_route_counts", None),
+            sync_warm_slots=-1 if prompt_tokens >= 2048 else 0,
         )
 
     def _restore_verify_workspace(self):
@@ -196,7 +209,6 @@ class HostBucketPrefill:
         width = self._verify_max
         capacity = total if unified else -(-total // width) * width
         self._decode.ensure_kv_capacity(state, state.length + capacity)
-        self._restore_verify_workspace()
         runtime = self.bucket_runtime(self._verify_bucket_id)
         context_size = len(state.context)
         tap_start = total - dflash_taps_out.shape[0] if dflash_taps_out is not None else total
@@ -215,10 +227,12 @@ class HostBucketPrefill:
             ids, rows = self._decode._prefill_rows(
                 chunk_ids, state.context, transaction, active, host_slot=transaction.next_staging_slot(),
             )
-            if capture_graph:
-                self._submit_verify(runtime, state, transaction, ids, rows, taps)
-            else:
-                self._submit_verify(runtime, state, transaction, ids, rows, taps, capture_graph=False)
+            with self._decode_restore_pause():
+                self._restore_verify_workspace()
+                if capture_graph:
+                    self._submit_verify(runtime, state, transaction, ids, rows, taps)
+                else:
+                    self._submit_verify(runtime, state, transaction, ids, rows, taps, capture_graph=False)
             last_taps = taps[:n_keep]
             start = max(offset, tap_start)
             if start < end:
@@ -237,7 +251,15 @@ class HostBucketPrefill:
                     transaction.seeds[-1:, 0].copy_(ids[-1:])
                     self._verify_head(head_input, transaction.seeds, transaction.next_tokens_8)
                     next_token.copy_(transaction.next_tokens_8[n_keep - 1])
-            self._commit_verify_prefix(state, n_keep)
+            lazy_gdn = getattr(self, "_lazy_gdn_commit", False)
+            if lazy_gdn:
+                if state.verify_buffers is not None:
+                    state.verify_buffers.pending_gdn_keep = 0
+                state.verify_buffers = transaction
+                self._commit_verify_prefix(state, n_keep, lazy_gdn=lazy_gdn)
+                transaction.pending_gdn_keep = n_keep
+            else:
+                self._commit_verify_prefix(state, n_keep)
             state.context[:] = (state.context + chunk.tolist())[-context_size:] if context_size else []
             state.length += n_keep
             state.staged_token = state.staged_token_value = None
@@ -251,6 +273,7 @@ class HostBucketPrefill:
         if size == 1:
             self.run_into(logits, next_token, ids, state)
             return getattr(state, "dflash_outputs", ())
+        self._flush_verify_gdn(state)
         bucket_id = self.select_bucket({"tokens": size})
         runtime = self.bucket_runtime(bucket_id)
         auxiliary = self._prefill_auxiliaries(size, bucket=bucket_id, storage=auxiliary_slab, direct_taps=direct_taps)

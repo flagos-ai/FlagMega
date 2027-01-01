@@ -20,7 +20,7 @@ def test_device_offload_admission_and_active_slots(monkeypatch):
     )
 
     monkeypatch.delenv("FLAGMEGA_PREFILL_LOOKAHEAD_THRESHOLD", raising=False)
-    assert LOOKAHEAD_TOKEN_THRESHOLD == lookahead_threshold() == 8192
+    assert LOOKAHEAD_TOKEN_THRESHOLD == lookahead_threshold() == 4096
     assert 2048 < lookahead_threshold()
     monkeypatch.delenv("FLAGMEGA_DISABLE_PREFILL_EXPERT_ADMIT", raising=False)
     monkeypatch.delenv("FLAGMEGA_PREFILL_ADMIT_MAX_TOKENS", raising=False)
@@ -34,10 +34,10 @@ def test_device_offload_admission_and_active_slots(monkeypatch):
     monkeypatch.setenv("FLAGMEGA_DISABLE_PREFILL_EXPERT_ADMIT", "1")
     assert not prefill_expert_admit(8)
     assert not prefill_expert_admit(8192)
-    monkeypatch.setenv("FLAGMEGA_PREFILL_LOOKAHEAD_THRESHOLD", "4096")
-    assert lookahead_threshold() == 4096
-    monkeypatch.setenv("FLAGMEGA_PREFILL_LOOKAHEAD_THRESHOLD", "0")
+    monkeypatch.setenv("FLAGMEGA_PREFILL_LOOKAHEAD_THRESHOLD", "8192")
     assert lookahead_threshold() == 8192
+    monkeypatch.setenv("FLAGMEGA_PREFILL_LOOKAHEAD_THRESHOLD", "0")
+    assert lookahead_threshold() == LOOKAHEAD_TOKEN_THRESHOLD
     snapshot = [~0, ~2, 3, ~6, ~39, ~39, 40]
     sources = dict(enumerate(range(0, 600, 100)))
     [(slots, mapping)] = cold_chunks(snapshot, sources, 6)

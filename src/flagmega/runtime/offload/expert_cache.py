@@ -4,7 +4,7 @@
 
 import struct
 from collections import deque
-from threading import Event, Lock
+from threading import Condition, Event, Lock
 
 from flagmega.contracts.expert_cache import CACHE_HEADER as CACHE_HEADER
 from flagmega.contracts.expert_cache import COPY_MASK as COPY_MASK
@@ -48,10 +48,14 @@ class TailBorrowController(ExpertWorkspaceBorrow):
         self._restore_thread = None
         self._restore_stop = Event()
         self._restore_batch_lock = Lock()
+        self._restore_gate = Condition(self._restore_batch_lock)
+        self._restore_pause_depth = 0
+        self._restore_decode_done = None
+        self._restore_batch_pending = False
         self._restore_error = None
         self._restore_stream = None
         self._restore_event = None
-        self._restore_chunk_slots = 32
+        self._restore_chunk_slots = 8
         self._plan_indices = None
         self._clock_table = None
         self._clock_sources = ()
@@ -305,7 +309,7 @@ def cache_tables(layout, offsets, resident_address, cold_bytes, *, extended_desc
             count = min(16, len(core_resident))
         else:
             count = min(128, len(core_resident) * 2 // 3)
-        if count < layout.top_k or len(resident) == layout.num_experts:
+        if count < layout.top_k or (len(resident) == layout.num_experts and not descriptors):
             count = 0
         dynamic = core_resident[len(core_resident) - count:]
         if victim_layers is not None:

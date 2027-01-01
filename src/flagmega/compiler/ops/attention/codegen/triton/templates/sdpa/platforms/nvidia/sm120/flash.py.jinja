@@ -1,7 +1,13 @@
 # flagmega-kernel: sdpa/sm120_flash platform=nvidia arch=sm120
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls | default([]) if call.family == "sdpa" and call.variant == "sm120_flash" %}
-{% if call.use_async_flash | default(false) %}
+{% if call.use_prefix_split_flash | default(false) and call.native_phase is defined %}
+{% set prefix_entries = {"split_k": "flash_sdpa_prefix_split_k_sm120", "reduce": "flash_sdpa_prefix_reduce_sm120"} %}
+from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.flash_sdpa_prefix_split import {{ prefix_entries[call.native_phase] }} as _flash_sdpa_prefix_phase
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    _flash_sdpa_prefix_phase({{ call.phase_arguments[call.native_phase] | join(", ") }})
+{% elif call.use_async_flash | default(false) %}
 from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.flash_sdpa import (
     flash_sdpa_sm120 as _flash_sdpa_sm120,
 )
@@ -82,8 +88,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% else %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
-    m_len = {{ call.q_tokens }}
-    n_len = {{ call.kv_tokens }}
+    m_len, n_len = {{ call.q_tokens }}, {{ call.kv_tokens }}
     tiles_q = tl.cdiv(m_len, {{ call.tile_m }})
     col = tl.arange(0, {{ call.tile_n }})
     scale_log2: tl.constexpr = {{ call.scale }} * 1.4426950408889634
@@ -97,8 +102,7 @@ def {{ call.symbol }}({{ call.signature }}):
         head = rem // tiles_q
         q_block = rem % tiles_q
         kv_head = head // {{ call.query_heads // call.kv_heads }}
-        q_off = head.to(tl.int64) * {{ call.head_dim }}
-        kv_off = kv_head.to(tl.int64) * {{ call.head_dim }}
+        q_off, kv_off = head.to(tl.int64) * {{ call.head_dim }}, kv_head.to(tl.int64) * {{ call.head_dim }}
         q_rows = q_block * {{ call.tile_m }} + tl.arange(0, {{ call.tile_m }})
         q_mask = q_rows < m_len
         d_out = d_block * {{ call.bd_out }} + dk_vec
@@ -145,13 +149,11 @@ def {{ call.symbol }}({{ call.signature }}):
         head = task // tiles_q
         q_block = task % tiles_q
         kv_head = head // {{ call.query_heads // call.kv_heads }}
-        q_off = head.to(tl.int64) * {{ call.head_dim }}
-        kv_off = kv_head.to(tl.int64) * {{ call.head_dim }}
+        q_off, kv_off = head.to(tl.int64) * {{ call.head_dim }}, kv_head.to(tl.int64) * {{ call.head_dim }}
         q_rows = q_block * {{ call.tile_m }} + tl.arange(0, {{ call.tile_m }})
         q_mask = q_rows < m_len
         q_addr = q_off + q_rows[:, None] * {{ call.query_heads * call.head_dim }} + dim[None, :]
         q = (tl.load({{ call.query }} + q_addr, q_mask[:, None] & d_mask[None, :], other=0).to(tl.float32) * scale_log2).to(tl.bfloat16)
-
         m = tl.full(({{ call.tile_m }},), -float("inf"), tl.float32)
         l = tl.zeros(({{ call.tile_m }},), tl.float32)
         acc = tle.gpu.set_layout(tl.zeros(({{ call.tile_m }}, {{ call.tile_d }}), tl.float32), mma_layout)
@@ -238,7 +240,6 @@ def {{ call.symbol }}({{ call.signature }}):
             m = new_m
 {% endif %}
 {% endif %}
-
         inv_l = tl.where(l > 0.0, 1.0 / l, 0.0)
         ro = q_block * {{ call.tile_m }} + tle.gpu.set_layout(tl.arange(0, {{ call.tile_m }}), tle.gpu.SlicedEncoding(1, mma_layout))
         do = tle.gpu.set_layout(tl.arange(0, {{ call.tile_d }}), tle.gpu.SlicedEncoding(0, mma_layout))
@@ -246,5 +247,4 @@ def {{ call.symbol }}({{ call.signature }}):
         tl.store({{ call.output }} + out_addr, (acc * inv_l[:, None]).to({{ call.dtype }}), (ro < m_len)[:, None] & (do < {{ call.head_dim }})[None, :])
 {% endif %}
 {% endif %}
-
 {% endfor %}

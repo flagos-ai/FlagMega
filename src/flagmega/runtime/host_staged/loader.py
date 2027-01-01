@@ -7,6 +7,7 @@ from __future__ import annotations
 from flagmega.artifacts.core.types import VerifiedCppProgramBundle
 from flagmega.errors import ArtifactError
 from flagmega.ir import DType, RefType, TensorType, logical_type, tensor_type
+from flagmega.ir.schemas.host_staging import host_staging_state_count
 from flagmega.ir.schemas.states.gdn import GDN_UPDATES_REF
 from flagmega.ir.schemas.states.speculative_verify import GDN_TRACE_LAYOUT, split_verify_trace
 from flagmega.runtime.core.registry import register_package_loader
@@ -39,9 +40,11 @@ def is_host_staged_decode_entry(ir_module) -> bool:
                 or padding.dtype != DType.FLOAT32 or padding.rank != 2 or padding.shape[0].fixed_value != tokens):
             return False
         params = params[:-2]
+    state_count = host_staging_state_count(ir_module.metadata)
+    param_base, out_base = 1 + state_count, 2 + state_count
     ple_end = len(params) - embedding
-    table_count, extra = divmod(ple_end - 4, 2)
-    history_end = 5 + table_count
+    table_count, extra = divmod(ple_end - param_base, 2)
+    history_end = out_base + table_count
     aux_count = 2 if "dflash_tap_layers" in ir_module.metadata else 0
     if table_count < 0 or not (table_count or embedding) or extra:
         return False
@@ -52,7 +55,7 @@ def is_host_staged_decode_entry(ir_module) -> bool:
         outputs = outputs[:history_end]
     elif len(outputs) != history_end + aux_count:
         return False
-    gdn, paged, index = params[1:4]
+    gdn, *caches = params[1:param_base]
     plain_gdn = split_verify_trace(gdn, GDN_TRACE_LAYOUT)[0] if isinstance(gdn, RefType) else gdn
     logits = logical_type(outputs[0])
     token = tensor_type(DType.INT32, (tokens,))
@@ -69,10 +72,11 @@ def is_host_staged_decode_entry(ir_module) -> bool:
         and isinstance(plain_gdn, RefType)
         and {name for name, field in plain_gdn.fields if isinstance(field, TensorType)} == {"convolution", "recurrent"}
         and len(plain_gdn.fields) == 2
-        and all(isinstance(cache, RefType) and cache.name == "paged_attention_kv_cache" for cache in (paged, index))
-        and outputs[2:5] == params[1:4]
-        and all(isinstance(logical_type(value), TensorType) for value in (*params[4:], *outputs[5:]))
-        and tuple(map(logical_type, params[5:ple_end:2])) == tuple(map(logical_type, outputs[5:history_end]))
+        and all(isinstance(cache, RefType) and cache.name == "paged_attention_kv_cache" for cache in caches)
+        and outputs[2:out_base] == params[1:param_base]
+        and all(isinstance(logical_type(value), TensorType) for value in (*params[param_base:], *outputs[out_base:]))
+        and tuple(map(logical_type, params[param_base + 1:ple_end:2]))
+        == tuple(map(logical_type, outputs[out_base:history_end]))
     )
 
 

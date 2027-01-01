@@ -81,14 +81,15 @@ def test_draft_policy_reanchors_cost_and_retains_calibration():
     assert policy.scale is not None
     policy.on_context_change(65536, 0)
     assert policy.scale is None
-    assert policy.base == pytest.approx(prior)
+    assert policy.base == pytest.approx([1 + 0.085 * index for index in range(5)])
     assert policy._samples == [0] * 5
     assert all(not policy._fresh(index) for index in range(5))
     assert policy.probability(0.9) == probability
     policy.observe([0.9], accepted=1, elapsed_ms=12.0)
     assert policy.cost_ms[1] == 12.0
 
-@pytest.mark.parametrize(("fraction", "slope"), [(0.0, 0.05), (0.288, 0.0896), (0.5, 0.105)])
+
+@pytest.mark.parametrize(("fraction", "slope"), [(0.0, 0.075), (0.288, 0.0606), (0.5, 0.055)])
 def test_off_card_prior_matches_clock_calibration(fraction, slope):
     from flagmega.serving.speculative.draft_policy import DraftPolicy
 
@@ -110,7 +111,6 @@ def test_warmup_cost_is_one_observation_and_expires_without_changing_acceptance(
     assert policy.cost_ms == pytest.approx(
         [base + (sample - base) / (1 + policy._PRIOR_WEIGHT) for base, sample in zip(prior, costs, strict=True)],
     )
-    policy.on_new_request()
     for _ in range(policy._STALE_ROUNDS):
         policy.observe([], accepted=0, elapsed_ms=costs[0])
     assert policy.cost_ms == pytest.approx(prior)
@@ -123,7 +123,7 @@ def test_probe_checks_joint_probability_and_staleness(monkeypatch):
     # Width four has higher marginal cost despite the high-confidence prefix.
     monkeypatch.setattr(DraftPolicy, "base", property(lambda self: [1.0, 1.1, 1.2, 1.8]))
     policy = DraftPolicy(max_width=4)
-    assert policy.choose([0.99, 0.99, 0.49], 4) == 3
+    assert policy.choose([0.99, 0.99, 0.34], 4) == 3
     assert policy.choose([0.99, 0.99, 0.65], 4) == 4
     assert policy.choose([0.99, 0.99, 0.95], 4) == 4
     policy.observe([0.99, 0.99, 0.95], accepted=3, elapsed_ms=1.8)
@@ -182,8 +182,8 @@ def test_cpu_cold_prior_matches_zero_miss_cost():
     from flagmega.serving.speculative.draft_policy import DraftPolicy
 
     policy = DraftPolicy(max_width=8)
-    policy.on_context_change(16384, 0.288, cpu_cold_enabled=True)
-    assert policy.base == pytest.approx([1 + 0.05 * index for index in range(8)])
+    policy.on_context_change(8191, 0.288, cpu_cold_enabled=True)
+    assert policy.base == pytest.approx([1 + 0.075 * index for index in range(8)])
 
 
 def test_warmup_spike_does_not_seed_width_cost():
@@ -195,3 +195,88 @@ def test_warmup_spike_does_not_seed_width_cost():
     policy.seed_cost(4, 100.0)
     assert policy.scale == 10.0
     assert policy.base == before
+
+
+def test_new_request_keeps_warmup_costs_in_the_same_context_regime():
+    from flagmega.serving.speculative.draft_policy import DraftPolicy
+
+    reused = DraftPolicy(max_width=10)
+    reused.on_context_change(68, 0.288)
+    reused.seed_cost(1, 18.55)
+    reused.seed_cost(5, 23.0)
+    reused.observe([0.7] * 4, accepted=2, elapsed_ms=23.0)
+    warm_costs = reused.cost_ms
+    assert reused.probability(0.7) != 0.7
+    reused.on_new_request()
+    reused.on_context_change(1024, 0.288)
+    assert reused.cost_ms == warm_costs
+    assert reused.probability(0.7) == 0.7
+    reused.on_new_request()
+    reused.on_context_change(8192, 0.288)
+    assert reused.scale is None
+    assert reused.base == pytest.approx([1 + 0.085 * index for index in range(10)])
+
+
+def test_warmup_seeds_limit_both_relative_cost_outliers():
+    from flagmega.serving.speculative.draft_policy import DraftPolicy
+
+    policy = DraftPolicy(max_width=10)
+    policy.seed_cost(1, 10.0)
+    width_five_prior = policy.cost_ms[4]
+    policy.seed_cost(5, 1.24 * width_five_prior)
+    policy.seed_cost(5, 1.36 * width_five_prior)
+    policy.seed_cost(4, 1.0)
+    assert policy._relative[3:5] == [0.75, 1.35]
+    assert policy._samples[3:5] == [1, 1]
+
+
+def test_tree_scores_sibling_and_child_within_the_verify_budget():
+    from flagmega.serving.speculative.draft_policy import DraftPolicy
+
+    policy = DraftPolicy(max_width=4)
+    draft = [10, 11, 12]
+    confidences = [0.55, 0.15, 0.10]
+    top_ids = [[10, 20, -1, -1]]
+    top_probs = [[0.55, 0.38, 0.0, 0.0]]
+    branches = [(21, 0.85)]
+    assert policy.choose_tree(draft, confidences, top_ids, top_probs, branches, 4) == (
+        [10, 20, 21], [0, 0, 2], [1, 1, 2],
+    )
+    assert policy.choose_tree(draft, confidences, top_ids, top_probs, branches, 3) == ([10], [0], [1])
+
+
+@pytest.mark.parametrize(("sibling", "tokens"), [(0.14, [10, 11]), (0.20, [10, 11, 20])])
+def test_tree_requires_a_gain_after_overhead(sibling, tokens):
+    from flagmega.serving.speculative.draft_policy import DraftPolicy
+
+    policy = DraftPolicy(max_width=4)
+    chosen, _, _ = policy.choose_tree(
+        [10, 11, 12], [0.75, 0.4, 0.25], [[10, 20, -1, -1]], [[0.75, sibling, 0, 0]], [], 4,
+    )
+    assert chosen == tokens
+
+
+@pytest.mark.parametrize("cpu_cold_enabled", [False, True])
+def test_long_context_tree_uses_steeper_prior_and_caps_width(monkeypatch, cpu_cold_enabled):
+    from flagmega.serving.speculative.draft_policy import DraftPolicy
+
+    monkeypatch.setenv("FLAGMEGA_DFLASH2_MAX_VERIFY_WIDTH", "10")
+    policy = DraftPolicy(max_width=10)
+    policy.on_context_change(8192, 0.288, cpu_cold_enabled=cpu_cold_enabled)
+    assert policy.base == pytest.approx([1 + 0.085 * index for index in range(10)])
+    assert policy.limit_width(10) == 8
+    tokens, _, _ = policy.choose_tree(list(range(9)), [0.99] * 9, [], [], [], 10)
+    assert len(tokens) + 1 == 8
+
+
+@pytest.mark.parametrize(("confidence", "width"), [(0.839, 9), (0.95, 10)])
+def test_short_context_tree_uses_calibrated_width(monkeypatch, confidence, width):
+    from flagmega.serving.speculative.draft_policy import DraftPolicy
+
+    monkeypatch.setenv("FLAGMEGA_DFLASH2_MAX_VERIFY_WIDTH", "10")
+    policy = DraftPolicy(max_width=10)
+    policy.on_context_change(8191, 0.0)
+    assert policy.base == pytest.approx([1 + 0.075 * index for index in range(10)])
+    tokens, parents, depths = policy.choose_tree(list(range(9)), [confidence] * 9, [], [], [], 10)
+    assert tokens == parents == list(range(width - 1))
+    assert depths == list(range(1, width))

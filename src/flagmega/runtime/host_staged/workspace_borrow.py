@@ -57,7 +57,7 @@ class HostStagedWorkspaceBorrow:
                 max(plan["staging_offset"] for plan in prefill_plans.values())
                 + max(plan["total_bytes"] - plan["staging_offset"] for plan in prefill_plans.values())
             )
-            drafter_reserve_mib = 640 if self.has_dflash2_verify else 0
+            drafter_reserve_mib = 512 if self.has_dflash2_verify else 0
             # Scale CUDA module headroom with unique compiled program sources across buckets.
             base_reserve_mib = 220 if getattr(self, "_unified_small_t", False) else 276
             unique_sources = len({
@@ -68,9 +68,11 @@ class HostStagedWorkspaceBorrow:
             backbone_reserve_mib = max(base_reserve_mib, (unique_sources * 35 + 99) // 100)
             # Serialized width captures reuse the same allocator pool.
             graph_reserve_mib = 4 * (LEGACY_VERIFY_TOKENS - 1) if self._graph_pool is not None else 0
-            small_runtime._bank_headroom_bytes = (
-                backbone_reserve_mib + drafter_reserve_mib + graph_reserve_mib
-            ) * 1024 * 1024
+            minimum_headroom_mib = int(os.environ.get(
+                "FLAGMEGA_EXPERT_BANK_MIN_HEADROOM_MIB", "896" if self.has_dflash2_verify else "0",
+            ))
+            headroom_mib = max(minimum_headroom_mib, backbone_reserve_mib + drafter_reserve_mib + graph_reserve_mib)
+            small_runtime._bank_headroom_bytes = headroom_mib << 20
         return {"borrow": borrow_prefill_ws, "prefill_plans": prefill_plans}
 
     def _bucket_workspace_slab(self, bucket_id, runtime, torch, device, ws_align, load_state):
@@ -165,7 +167,10 @@ class HostStagedWorkspaceBorrow:
                 full_slots = int(os.environ.get("FLAGMEGA_PREFILL_COLD_STAGE_SLOTS", "32"))
                 if not 32 <= full_slots <= 64:
                     raise RuntimeContractError("Prefill cold staging slots must be between 32 and 64.")
-                cold_banks, cold_slots = (4, full_slots) if cap >= 2048 else (2, 8)
+                if cap >= 4096:
+                    cold_banks, cold_slots = 4, full_slots
+                else:
+                    cold_banks, cold_slots = 2, 8 if cap <= 512 else 16
                 cold_nbytes = cold_banks * cold_slots * slot_bytes
             else:
                 cold_banks = cold_slots = cold_nbytes = 0
@@ -184,6 +189,12 @@ class HostStagedWorkspaceBorrow:
             }
         return plans
 
+    def _capped_prefill_chunk_tokens(self, count: int) -> int:
+        limit = int(os.environ.get("FLAGMEGA_PREFILL_MAX_CHUNK_TOKENS", 8192))
+        if limit < 1:
+            raise RuntimeContractError("FLAGMEGA_PREFILL_MAX_CHUNK_TOKENS must be positive.")
+        return min(count, limit, self.max_prefill_tokens)
+
     def _dynamic_prefill_borrow_plan(self, bucket_id: str, tokens: int, *, external_taps=False) -> dict[str, int]:
         max_plan = self._prefill_borrow_plans[bucket_id]
         bank = self._runtimes[self._small_t_bucket_id]._expert_bank
@@ -194,10 +205,8 @@ class HostStagedWorkspaceBorrow:
         if has_cold:
             if tokens <= 512:
                 want_banks, want_slots = 2, 8
-            elif tokens <= 1024:
+            elif tokens < 4096:
                 want_banks, want_slots = 2, 16
-            elif tokens <= 2048:
-                want_banks, want_slots = 4, 16
             else:
                 want_banks, want_slots = 4, max_plan["cold_slots"]
             cold_banks = min(want_banks, max_plan["cold_banks"])

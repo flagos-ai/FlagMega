@@ -226,11 +226,21 @@ def test_ascend_attention_renderers_fail_closed_on_int8_g64_and_pooled_cache():
         with pytest.raises(CodegenError, match=match):
             _cache_update_call(update_raw)
 
-    for cache_shape, cache_dtype, match in (
-        ((4, 1, 2, 264, 2, 16), "uint8", "int8_g64"),
-        ((4, 1, 1, 68, 2, 16), "bfloat16", "two-plane"),
+    for cache_shape, cache_dtype, pooled_ratio, match in (
+        ((4, 1, 2, 264, 2, 16), "uint8", None, "int8_g64"),
+        ((4, 1, 1, 68, 2, 16), "bfloat16", 4, "two-plane"),
     ):
-        ragged_state = {"formal": "state", "buffers": _state_buffers(cache_shape, cache_dtype)}
+        state_cfg = PagedAttentionStateConfig(
+            num_layers=1, num_kv_heads=2, head_dim=128, block_size=256, num_blocks=4, lanes=8,
+            cache_dtype=ir.DType.UINT8 if cache_dtype == "uint8" else ir.DType.BFLOAT16,
+            kv_quant="int8_g64" if cache_dtype == "uint8" else None,
+            pooled_ratio=pooled_ratio,
+        )
+        ragged_state = {
+            "formal": "state",
+            "type": state_cfg.ref_type.to_data(),
+            "buffers": _state_buffers(cache_shape, cache_dtype),
+        }
         with pytest.raises(CodegenError, match=match):
             ragged_kv_update_call({
                 "kv_cache_forbid_quantized_or_pooled": True,

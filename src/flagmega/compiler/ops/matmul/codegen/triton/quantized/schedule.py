@@ -6,10 +6,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from flagmega.compiler.core.codegen.triton.families.bindings.common import _buffer, _pointer, _triton_dtype
 from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
     apply_rule_launch_options,
     resolve_tile_from_ladder,
 )
+from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent
 from flagmega.contracts.schedule_tuning import ScheduleTuningRule
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.ir.types.dim_expr import ceil_div
@@ -213,9 +215,58 @@ def bind_planar_q4_schedule(
     return impl, tokens * -(-width // tile_n), bound
 
 
+def encode_planar_q4_0_call(raw, params, source, result, width: int, k: int) -> dict[str, object]:
+    codes = _buffer(raw, "inputs", "rhs")
+    layout = str(params["planar_q4_layout"])
+    tile_n = int(params["planar_q4_tile_n"])
+    tile_k = int(params["planar_q4_tile_k"])
+    return {
+        "width": width, "k": k, "tile_n": tile_n, "tile_k": tile_k,
+        "tiles": -(-width // tile_n),
+        "tokens": emit_active_extent(result["abi"], 0),
+        "planar_layout": layout,
+        "fp16_codes": layout == "tiled_transposed_f16_codes",
+        "expand_scales": bool(params.get("planar_q4_expand_scales", False)),
+        "loop_stages": params.get("planar_q4_loop_stages"),
+        "source_ptr": _pointer(source),
+        "source_row_stride": source["abi"]["scalar_storage_strides"][0],
+        "weight_ptr": _pointer(codes),
+        "output_ptr": _pointer(result),
+        "output_row_stride": result["abi"]["scalar_storage_strides"][0],
+        "output_dtype": _triton_dtype(str(result["abi"]["scalar_dtype"])),
+    }
+
+
+def encode_quantized_mma_call(
+    raw, scheme: str, params, source, result, width: int, k: int, *, global_scale_expr=None,
+) -> dict[str, object]:
+    codes = _buffer(raw, "inputs", "rhs")
+    bm, bn, bk = params["mma_tile_m"], params["mma_tile_n"], params["mma_tile_k"]
+    base: dict[str, object] = {
+        "width": width, "k": k, "tile_m": bm, "tile_n": bn, "tile_k": bk,
+        "tiles_n": -(-width // bn),
+        "num_stages": params.get("mma_num_stages", 2),
+        "tokens": emit_active_extent(result["abi"], 0),
+        "source_ptr": _pointer(source),
+        "source_row_stride": source["abi"]["scalar_storage_strides"][0],
+        "weight_ptr": _pointer(codes),
+        "output_ptr": _pointer(result),
+        "output_row_stride": result["abi"]["scalar_storage_strides"][0],
+    }
+    if scheme != "q6_k_mma":
+        base["scale_ptr"] = _pointer(_buffer(raw, "inputs", "rhs", 1))
+    if scheme == "nvfp4_mma":
+        base["weight_global_scale"] = global_scale_expr(raw, params)
+    else:
+        base["output_dtype"] = _triton_dtype(str(result["abi"]["scalar_dtype"]))
+    return base
+
+
 __all__ = [
     "bind_dp4a_schedule",
     "bind_gemv_schedule",
     "bind_mma_schedule",
     "bind_planar_q4_schedule",
+    "encode_planar_q4_0_call",
+    "encode_quantized_mma_call",
 ]

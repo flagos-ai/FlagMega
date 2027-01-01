@@ -49,9 +49,15 @@ def {{ call.symbol }}({{ call.signature }}):
     for dense_local_m in tl.range(0, {{ call.active_m | default(call.local_m_capacity) }}):
 {% endif %}
 {% filter indent(4 if call.local_m_capacity != 1 else 0, first=True) %}
+{% if tile_grid_stride | default(false) %}
+    for dense_local_n_start in tl.range(
+        tl.program_id(0) * {{ call.tile_n }}, {{ call.local_n_capacity }}, tl.num_programs(0) * {{ call.tile_n }}
+    ):
+{% else %}
     for dense_local_n_start in tl.range(
         0, {{ call.local_n_capacity }}, {{ call.tile_n }}
     ):
+{% endif %}
 {% endfilter %}
 {% endif %}
 {% filter indent(0 if call.projection_n_tiles is defined else (8 if call.local_m_capacity != 1 else 4), first=True) %}

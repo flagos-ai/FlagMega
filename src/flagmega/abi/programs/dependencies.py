@@ -9,7 +9,7 @@ from flagmega.ir.core.graph_walk import function_nodes
 from flagmega.ir.schemas.program_order import program_ancestors
 
 
-def _program_effects(module, plan, programs):
+def _program_effects(module, plan, programs, access_projection=None):
     resolver = CallAccessResolver(module, plan, _node_accesses)
     accesses = {}
     scopes = {}
@@ -34,6 +34,8 @@ def _program_effects(module, plan, programs):
             if node is None or node.op not in {"tir.call", "tir.kernel"}:
                 raise CodegenError("Concurrent kernel programs require complete straight-line call regions.")
             effects = resolver.accesses(function, node, bindings)
+            if access_projection is not None:
+                effects = access_projection(program, node, bindings, effects)
             for frame in reversed(frames):
                 effects = resolver.instantiate(frame.caller, module.node_map[frame.call], effects)
             values.extend(effects)
@@ -42,7 +44,8 @@ def _program_effects(module, plan, programs):
 
 
 def verify_program_dependencies(
-    module, programs, runtime_binding, *, with_device_completion=False, with_accesses=False
+    module, programs, runtime_binding, *, with_device_completion=False, with_accesses=False,
+    access_projection=None,
 ):
     ancestors = program_ancestors(programs)
     if ancestors is None:
@@ -50,7 +53,7 @@ def verify_program_dependencies(
     from flagmega.ir import verify_buffer_plan
 
     plan = verify_buffer_plan(module)
-    accesses = _program_effects(module, plan, programs)
+    accesses = _program_effects(module, plan, programs, access_projection)
 
     def interval(access):
         descriptor = plan.buffer_map[access.buffer]

@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Borrow expert slots for shared workspace and restore them asynchronously."""
 
+import os
+import time
+from contextlib import contextmanager, nullcontext
 from threading import Thread
 
 from flagmega.errors import RuntimeContractError
@@ -32,46 +35,113 @@ class ExpertWorkspaceBorrow:
             self._ws_slots = max(self._ws_slots, ws_slots)
         return self._resident.narrow(0, self._plan[0][0], workspace_nbytes)
 
-    def _copy_workspace_batches(self, end, route_counts=None):
+    def _workspace_restore_priority(self, end, route_counts):
+        priority = [slot for slot in self._restore_priority if slot < end]
+        if route_counts is not None:
+            counts = route_counts.to(device="cpu").numpy()
+            priority.sort(key=lambda slot: -int(counts[self._plan[slot][1:3]]))
+        return priority
+
+    def _copy_workspace_batches(self, end, route_counts, priority):
         import torch
 
         try:
-            # Inference mode is thread-local, including when the arena
-            # was created inside an inference-mode request on another thread.
+            # Inference mode is thread-local.
             with (
                 torch.inference_mode(),
                 torch.cuda.device(self._offsets.device),
                 torch.cuda.stream(self._restore_stream),
             ):
-                priority = [slot for slot in self._restore_priority if slot < end]
-                if route_counts is not None:
-                    counts = route_counts.to(device="cpu").numpy()
-                    priority.sort(key=lambda slot: -int(counts[self._plan[slot][1:3]]))
-                for start in range(0, end, self._restore_chunk_slots):
-                    if self._restore_stop.is_set():
-                        break
+                if priority is None:
+                    priority = self._workspace_restore_priority(end, route_counts)
+                for start in range(0, len(priority), self._restore_chunk_slots):
                     batch = priority[start:start + self._restore_chunk_slots]
-                    with self._restore_batch_lock:
-                        for low, high in _contiguous_slot_ranges(batch):
-                            self._copy_range_async(low, high)
-                        self._restore_event.record(self._restore_stream)
-                    self._restore_event.synchronize()
-                    self._restore_completed.append(batch)
+                    with self._restore_gate:
+                        self._restore_gate.wait_for(
+                            lambda: not self._restore_pause_depth or self._restore_stop.is_set(),
+                        )
+                        if self._restore_stop.is_set():
+                            break
+                        if self._restore_decode_done is not None:
+                            self._restore_stream.wait_event(self._restore_decode_done)
+                        try:
+                            for low, high in _contiguous_slot_ranges(batch):
+                                self._copy_range_async(low, high)
+                        finally:
+                            self._restore_event.record(self._restore_stream)
+                            self._restore_batch_pending = True
+                    while not self._restore_stop.is_set():
+                        try:
+                            if self._restore_event.query():
+                                break
+                        except RuntimeError as error:
+                            if "capturing" not in str(error):
+                                raise
+                        time.sleep(0.0005)
+                    with self._restore_gate:
+                        self._restore_batch_pending = False
+                        if not self._restore_stop.is_set():
+                            self._restore_completed.append(batch)
+                        self._restore_gate.notify_all()
         except Exception as error:
             self._restore_error = error
+            with self._restore_gate:
+                self._restore_batch_pending = False
+                self._restore_gate.notify_all()
+
+    def pause_workspace_restore(self):
+        """Close the submission gate and drain the one batch already on the copy stream."""
+        with self._restore_gate:
+            self._restore_pause_depth += 1
+            self._restore_gate.wait_for(
+                lambda: (
+                    not self._restore_batch_pending
+                    or self._restore_thread is None
+                    or not self._restore_thread.is_alive()
+                ),
+            )
+
+    def resume_workspace_restore(self):
+        """Reopen the gate after ordering the worker behind the submitted device work."""
+        with self._restore_gate:
+            if not self._restore_pause_depth:
+                raise RuntimeContractError("Workspace restore is not paused.")
+            self._restore_pause_depth -= 1
+            if self._restore_pause_depth == 0:
+                if self._restore_thread is not None and self._restore_thread.is_alive():
+                    import torch
+
+                    if self._restore_decode_done is None:
+                        self._restore_decode_done = torch.cuda.Event()
+                    self._restore_decode_done.record(torch.cuda.current_stream(self._offsets.device))
+                self._restore_gate.notify_all()
+
+    @contextmanager
+    def decode_restore_pause(self):
+        """Keep asynchronous workspace copies outside the decode stream's GPU interval."""
+        if self._restore_thread is None or not self._restore_thread.is_alive():
+            yield
+            return
+        try:
+            self.pause_workspace_restore()
+            yield
+        finally:
+            self.resume_workspace_restore()
 
     def workspace_capture_guard(self):
-        """Keep restore submissions outside CUDA graph capture."""
-        return self._restore_batch_lock
+        """Keep restore submissions and event syncs outside CUDA graph capture."""
+        return self.decode_restore_pause()
 
-    def release_workspace_async(self, *, wait_stream=None, route_counts=None) -> None:
-        """Start returning workspace experts on a copy stream, warmest first."""
+    def release_workspace_async(self, *, wait_stream=None, route_counts=None, sync_warm_slots: int = 128) -> None:
+        """Return workspace experts warmest first, or restore the whole loan synchronously with -1."""
         end = self._ws_slots
         if not end:
             return
 
         import torch
 
+        warm_limit = int(os.environ.get("FLAGMEGA_WORKSPACE_SYNC_WARM_SLOTS", sync_warm_slots))
+        sync_warm_slots = end if warm_limit == -1 else min(end, max(0, warm_limit))
         self._ws_slots = 0
         self._restore_end = self._restore_cursor = end
         self._restore_pending_slots = set(range(end))
@@ -81,18 +151,42 @@ class ExpertWorkspaceBorrow:
         if self._restore_stream is None:
             self._restore_stream = torch.cuda.Stream(device=self._offsets.device)
             self._restore_event = torch.cuda.Event()
-        if wait_stream is not None:
-            self._restore_stream.wait_stream(wait_stream)
+        if wait_stream is None:
+            wait_stream = torch.cuda.current_stream(self._offsets.device)
+        self._restore_stream.wait_stream(wait_stream)
+        priority = None
+        if sync_warm_slots > 0:
+            with torch.cuda.stream(self._restore_stream):
+                priority = (range(end) if sync_warm_slots == end
+                            else self._workspace_restore_priority(end, route_counts))
+                warm = priority[:sync_warm_slots]
+                for low, high in _contiguous_slot_ranges(warm):
+                    self._copy_range_async(low, high)
+            self._restore_stream.synchronize()
+            with torch.cuda.stream(wait_stream):
+                for low, high in _contiguous_slot_ranges(warm):
+                    self._reattach_range(low, high)
+            self._restore_pending_slots.difference_update(warm)
+            self._restore_cursor = max(self._restore_pending_slots, default=-1) + 1
+            priority = priority[len(warm):]
+            if not priority:
+                return
         self._restore_stop.clear()
-        self._restore_thread = Thread(target=self._copy_workspace_batches, args=(end, route_counts), daemon=True)
+        self._restore_thread = Thread(
+            target=self._copy_workspace_batches, args=(end, route_counts, priority), daemon=True,
+        )
         self._restore_thread.start()
 
     def _stop_workspace_worker(self):
         thread = self._restore_thread
         if thread is not None:
-            self._restore_stop.set()
+            with self._restore_gate:
+                self._restore_stop.set()
+                self._restore_gate.notify_all()
             thread.join()
             self._restore_thread = None
+        self._restore_decode_done = None
+        self._restore_batch_pending = False
         if self._restore_error is not None:
             error, self._restore_error = self._restore_error, None
             self._restore_stream.synchronize()
@@ -112,8 +206,6 @@ class ExpertWorkspaceBorrow:
         completed = self._take_completed_workspace_slots()
         if not completed:
             return False
-
-        from contextlib import nullcontext
 
         import torch
 
@@ -139,8 +231,6 @@ class ExpertWorkspaceBorrow:
             self._workspace_clock_end = max(self._workspace_clock_end, end)
         clock_end = min(self._workspace_clock_end, len(self._plan) - self._kv_slots) if restore_clock else 0
         if max(self._restore_cursor, clock_end) > keep_evicted_below:
-            from contextlib import nullcontext
-
             import torch
 
             with nullcontext() if stream is None else torch.cuda.stream(stream):

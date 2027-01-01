@@ -34,10 +34,14 @@ class ModelImporterSpec:
     import_model: ModelImporter | None = None
     numerical_profiles: Mapping[str, Callable[[IRModule], IRModule]] = field(default_factory=dict)
     supports_explicit_context_options: bool = False
+    shared_model_types: frozenset[str] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "architectures", frozenset(str(value) for value in self.architectures))
         object.__setattr__(self, "model_types", frozenset(str(value) for value in self.model_types))
+        object.__setattr__(self, "shared_model_types", frozenset(str(value) for value in self.shared_model_types))
+        if self.shared_model_types and not self.architectures:
+            raise ImporterError("Sharing a model_type requires an explicit importer architecture.")
         if not self.name or not self.architectures and not self.model_types:
             raise ImporterError("Importer spec requires a name and architecture or model_type key.")
         if not callable(self.import_layer) or self.import_model is not None and not callable(self.import_model):
@@ -63,11 +67,15 @@ class ModelImporterSpec:
         return self.numerical_profiles[profile]
 
     def matches(self, config: Mapping[str, object]) -> bool:
-        architectures = {str(value) for value in config.get("architectures", ())}
-        if "_class_name" in config:
-            architectures.add(str(config["_class_name"]))
-        model_type = str(config.get("model_type", ""))
-        return bool(self.architectures & architectures or model_type in self.model_types)
+        return bool(self.architectures & _configured_architectures(config)
+                    or str(config.get("model_type", "")) in self.model_types)
+
+
+def _configured_architectures(config: Mapping[str, object]) -> set[str]:
+    architectures = {str(value) for value in config.get("architectures", ())}
+    if "_class_name" in config:
+        architectures.add(str(config["_class_name"]))
+    return architectures
 
 
 class ModelImporterRegistry:
@@ -87,9 +95,15 @@ class ModelImporterRegistry:
 
     def resolve(self, config: Mapping[str, object], *, full_model: bool) -> ModelImporterSpec:
         self._ensure_loaded()
-        matched = tuple(spec for spec in self.specs if spec.matches(config))
-        architectures = tuple(str(value) for value in config.get("architectures", ()))
+        architectures = _configured_architectures(config)
         model_type = str(config.get("model_type", ""))
+        matched = tuple(spec for spec in self.specs if spec.matches(config))
+        if len(matched) > 1:
+            explicit = tuple(spec for spec in matched if spec.architectures & architectures)
+            # Some specialized checkpoints retain the backbone's model_type.
+            if len(explicit) == 1 and model_type in explicit[0].shared_model_types:
+                matched = explicit
+        architectures = tuple(sorted(architectures))
         if not matched:
             raise ImporterError(
                 f"FlagMega has no {'full-model' if full_model else 'layer'} importer for "

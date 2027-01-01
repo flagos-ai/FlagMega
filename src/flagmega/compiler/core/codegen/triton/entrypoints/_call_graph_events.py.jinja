@@ -10,6 +10,7 @@
 {% if not supports_device_barrier | default(true) %}{# The target has no device barrier operation. #}
 {% elif scope == "device" %}{{ entry.device_barrier() }}
 {% elif scope == "grid" %}{{ stage_barrier(axis_group_key, census) }}
+{% elif tile_grid_stride | default(false) %}    tle.distributed_barrier()
 {% else %}    tl.debug_barrier()
 {% endif %}{%- endmacro %}
 

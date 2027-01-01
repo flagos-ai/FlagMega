@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from contextlib import nullcontext
+from math import prod
 from threading import RLock
 
 from flagmega.errors import ArtifactError, RuntimeContractError
@@ -76,6 +77,11 @@ class ExpertBankRuntimeExtension(CallGraphExtension):
         runtime._bank_lock = RLock()
         runtime._bank_mapping = None
         runtime._bank_stream = None
+        runtime._bank_native_graphs = runtime.manifest.get("target") == "nvidia-sm120"
+        default_streams = "single" if runtime._bank_native_graphs else "all"
+        runtime._bank_graph_streams = os.environ.get("FLAGMEGA_BANK_GRAPH_STREAMS", default_streams)
+        if runtime._bank_graph_streams not in ("single", "gather", "all"):
+            raise RuntimeContractError("FLAGMEGA_BANK_GRAPH_STREAMS must be single, gather, or all.")
         runtime._bank_gather_stream = None
         runtime._bank_gather_events = None
         runtime._bank_gather_schedule = ()
@@ -133,14 +139,14 @@ class ExpertBankRuntimeExtension(CallGraphExtension):
             kv_reserve_bytes = 0
             paged_cfg = getattr(runtime, "_paged_config", None)
             index_cfg = getattr(runtime, "_index_config", None)
-            if paged_cfg is not None and index_cfg is not None and paged_cfg.max_sequence_length > 16384:
-                from math import prod
-
-                torch = _torch()
-                p_bytes = prod(paged_cfg.storage_shape) * getattr(torch, paged_cfg.cache_dtype.value).itemsize
-                i_bytes = prod(index_cfg.storage_shape) * getattr(torch, index_cfg.cache_dtype.value).itemsize
-                # Reserve 2 MiB VMM page-granularity rounding slack for paged, index, and tail alignment.
-                kv_reserve_bytes = -(-p_bytes // 256) * 256 + -(-i_bytes // 256) * 256 + 6 * 1024 * 1024
+            if paged_cfg is not None and paged_cfg.max_sequence_length > 16384:
+                caches = (paged_cfg,) if index_cfg is None else (paged_cfg, index_cfg)
+                kv_reserve_bytes = sum(
+                    -(-(prod(config.storage_shape) * config.cache_dtype.itemsize) // 256) * 256
+                    for config in caches
+                )
+                # One VMM page of rounding slack per cache and for the resident tail.
+                kv_reserve_bytes += (len(caches) + 1) * (2 << 20)
             extra_borrow = int(getattr(runtime, "_extra_borrow_bytes", 0) or 0)
             if extra_borrow > 0:
                 kv_reserve_bytes += -(-extra_borrow // 256) * 256

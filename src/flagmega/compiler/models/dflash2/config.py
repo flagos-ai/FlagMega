@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from flagmega.errors import ImporterError
@@ -42,6 +42,10 @@ class DFlash2Config:
     is_causal: bool = True
     output_multiplier: float = 1.0
     hidden_act: str = "silu"
+    draft_variant: str = "dflash2"
+    sample_from_anchor: bool = False
+    markov_rank: int = 0
+    enable_confidence_head: bool = False
 
     def __post_init__(self) -> None:
         if self.hidden_size <= 0 or self.num_hidden_layers <= 0 or self.intermediate_size <= 0:
@@ -56,10 +60,16 @@ class DFlash2Config:
             raise ImporterError("DFlash2 block_size must be at least 2 (anchor + >=1 draft token).")
         if not self.target_layer_ids:
             raise ImporterError("DFlash2 requires at least one target tap layer.")
-        if self.conv_kernel_size <= 0 or self.conv_group_size <= 0:
-            raise ImporterError("DFlash2 convolution kernel_size and group_size must be positive.")
-        if self.hidden_size % self.conv_group_size != 0:
-            raise ImporterError("DFlash2 hidden_size must be divisible by conv_group_size.")
+        if self.draft_variant not in ("dflash2", "dspark"):
+            raise ImporterError(f"Unsupported DFlash2 draft variant {self.draft_variant!r}.")
+        no_conv = self.draft_variant == "dspark" and self.conv_kernel_size == self.conv_group_size == 0
+        if not no_conv:
+            if self.conv_kernel_size <= 0 or self.conv_group_size <= 0:
+                raise ImporterError("DFlash2 convolution kernel_size and group_size must be positive.")
+            if self.hidden_size % self.conv_group_size != 0:
+                raise ImporterError("DFlash2 hidden_size must be divisible by conv_group_size.")
+        if self.markov_rank < 0:
+            raise ImporterError("DSpark markov_rank must be nonnegative.")
         if self.hidden_act != "silu":
             raise ImporterError(f"Unsupported DFlash2 hidden_act {self.hidden_act!r}; expected 'silu'.")
 
@@ -85,7 +95,7 @@ class DFlash2Config:
 
     @property
     def conv_groups(self) -> int:
-        return self.hidden_size // self.conv_group_size
+        return self.hidden_size // self.conv_group_size if self.conv_group_size else 0
 
     @property
     def conv_proj_rows(self) -> int:
@@ -93,7 +103,7 @@ class DFlash2Config:
 
     @property
     def draft_tokens(self) -> int:
-        return self.block_size - 1
+        return self.block_size if self.sample_from_anchor else self.block_size - 1
 
     @classmethod
     def from_checkpoint_config(cls, raw: Mapping[str, Any]) -> DFlash2Config:
@@ -111,13 +121,19 @@ class DFlash2Config:
         if not isinstance(target_layers_raw, (list, tuple)) or not target_layers_raw:
             raise ImporterError("DFlash2 config must declare non-empty target_layer_ids.")
         target_layer_ids = tuple(int(layer) for layer in target_layers_raw)
-        sliding_window = _positive_int(
-            raw, "sliding_window",
-            default=raw.get("max_position_embeddings", 2048),
-        )
+        dspark = "Qwen3DSparkModel" in (raw.get("architectures") or ())
+        if dspark and raw.get("sliding_window") is None:
+            sliding_window = 4096
+        else:
+            sliding_window = _positive_int(raw, "sliding_window", default=raw.get("max_position_embeddings", 2048))
         block_size = _positive_int(draft, "block_size", default=raw.get("block_size", 8))
-        conv_kernel_size = _positive_int(draft, "conv_kernel_size", default=raw.get("conv_kernel_size", 2))
-        conv_group_size = _positive_int(draft, "conv_group_size", default=raw.get("conv_group_size", 16))
+        conv_defaults = (0, 0) if dspark else (2, 16)
+        conv_sizes = []
+        for key, default in zip(("conv_kernel_size", "conv_group_size"), conv_defaults, strict=True):
+            value = draft.get(key, raw.get(key, default))
+            if type(value) is not int:
+                raise ImporterError(f"DFlash2 config {key!r} must be an integer, got {value!r}.")
+            conv_sizes.append(value)
         selector_rank = int(draft.get("selector_rank", raw.get("selector_rank", 0)))
         selector_top_k = int(draft.get("selector_top_k", raw.get("selector_top_k", 0)))
         mask_token_id = int(draft.get("mask_token_id", raw.get("mask_token_id", 0)))
@@ -130,40 +146,23 @@ class DFlash2Config:
             num_key_value_heads=num_key_value_heads,
             head_dim=head_dim,
             rms_norm_eps=float(raw.get("rms_norm_eps", 1e-6)),
-            rope_theta=float(raw.get("rope_theta", 1e7)),
+            rope_theta=float((raw.get("rope_parameters") or {}).get("rope_theta", raw.get("rope_theta", 1e7))),
             sliding_window=sliding_window,
             block_size=block_size,
             target_layer_ids=target_layer_ids,
             mask_token_id=mask_token_id,
-            conv_kernel_size=conv_kernel_size,
-            conv_group_size=conv_group_size,
+            conv_kernel_size=conv_sizes[0],
+            conv_group_size=conv_sizes[1],
             selector_rank=selector_rank,
             selector_top_k=selector_top_k,
-            is_causal=bool(raw.get("is_causal", True)),
+            is_causal=bool(raw.get("is_causal", not dspark)),
             output_multiplier=float(draft.get("output_multiplier", raw.get("output_multiplier", 1.0))),
             hidden_act=str(raw.get("hidden_act", "silu")),
+            draft_variant="dspark" if dspark else "dflash2",
+            sample_from_anchor=bool(draft.get("sample_from_anchor", raw.get("sample_from_anchor", dspark))),
+            markov_rank=int(draft.get("markov_rank", raw.get("markov_rank", 0))),
+            enable_confidence_head=bool(draft.get("enable_confidence_head", raw.get("enable_confidence_head", False))),
         )
 
     def to_metadata(self) -> dict[str, Any]:
-        return {
-            "hidden_size": self.hidden_size,
-            "vocab_size": self.vocab_size,
-            "num_hidden_layers": self.num_hidden_layers,
-            "intermediate_size": self.intermediate_size,
-            "num_attention_heads": self.num_attention_heads,
-            "num_key_value_heads": self.num_key_value_heads,
-            "head_dim": self.head_dim,
-            "rms_norm_eps": self.rms_norm_eps,
-            "rope_theta": self.rope_theta,
-            "sliding_window": self.sliding_window,
-            "block_size": self.block_size,
-            "target_layer_ids": list(self.target_layer_ids),
-            "mask_token_id": self.mask_token_id,
-            "conv_kernel_size": self.conv_kernel_size,
-            "conv_group_size": self.conv_group_size,
-            "selector_rank": self.selector_rank,
-            "selector_top_k": self.selector_top_k,
-            "is_causal": self.is_causal,
-            "output_multiplier": self.output_multiplier,
-            "hidden_act": self.hidden_act,
-        }
+        return {**asdict(self), "target_layer_ids": list(self.target_layer_ids)}

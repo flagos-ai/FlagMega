@@ -5,11 +5,20 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from numbers import Real
+from os import environ
 from typing import TYPE_CHECKING
 
 from flagmega.compiler.core.codegen.triton.families.microkernel.core import register_triton_microkernel_provider
-from flagmega.compiler.core.codegen.triton.families.selection.core import register_triton_candidate_provider
+from flagmega.compiler.core.codegen.triton.families.selection.core import (
+    register_transactional_verify_family,
+    register_triton_candidate_provider,
+)
+from flagmega.compiler.ops.attention.codegen.triton.paged import (
+    propose_flash_paged_attention,
+    propose_gqa_decode_paged_attention,
+)
 from flagmega.errors import CodegenError
 from flagmega.ir import Candidate, DType, Node, RefType
 from flagmega.ir.schemas.execution_mesh import (
@@ -31,6 +40,14 @@ if TYPE_CHECKING:
         TritonCandidateContext,
         TritonCandidateProposal,
     )
+
+
+def _enable_tree_verify(params, _metadata):
+    if environ.get("FLAGMEGA_DSPARK_TREE_VERIFY", "1") != "0":
+        params["tree_verify_enabled"] = True
+
+
+register_transactional_verify_family("ragged_paged_attention", "rotary_embedding", modifier=_enable_tree_verify)
 
 
 @register_triton_candidate_provider
@@ -101,19 +118,23 @@ def _propose_paged_attention(node, context):
 
     if context is None or not direct_paged_attention_supported(node, context.module):
         return None
+    state = context.module.node_map[node.inputs[1]].type
+    config = paged_attention_state_config_from_type(state)
     if context.codegen_backend == "cpp":
+        if config.kv_quant == "fp8_e4m3":
+            return None
         return _native_paged_attention(node, context)
     query = tensor_of(context.module.node_map[node.inputs[0]].type)
     seq, head = (node.attrs["layout"].index(axis) for axis in ("seq", "head"))
-    gqa_decode = _propose_gqa_decode_paged_attention(node, context, query, seq, head)
+    gqa_decode = propose_gqa_decode_paged_attention(node, context, query, seq, head)
     if gqa_decode is not None:
         return gqa_decode
-    flash = _propose_flash_paged_attention(node, context, query, seq, head)
+    flash = propose_flash_paged_attention(node, context, query, seq, head)
     if flash is not None:
         return flash
     candidates = tuple(
         impl for impl in context.implementations("ragged_paged_attention", node=node)
-        if impl.variant in ("portable", "local")
+        if impl.variant == "portable" or (impl.variant == "local" and config.kv_quant != "fp8_e4m3")
     )
     work = query.shape[seq] * query.shape[head].fixed_value
     params = {}
@@ -149,6 +170,7 @@ def _propose_sdpa(node, context):
     )
     from flagmega.compiler.ops.attention.codegen.triton.schedule import (
         bind_flash_attention_schedule,
+        bind_prefix_split_schedule,
         resolve_sdpa_dispatch,
     )
     from flagmega.contracts.schedule_solver import ScheduleProblem
@@ -165,6 +187,17 @@ def _propose_sdpa(node, context):
     )
     candidates = context.implementations("sdpa", node=node)
     hardware = getattr(context.target, "hardware", None)
+    if has_prefix_bounds:
+        for candidate in candidates:
+            if not implementation_matches_hardware(candidate, hardware, dtype=query.dtype, head_dim=head_dim):
+                continue
+            params = bind_prefix_split_schedule(
+                candidate, query, key, static_seq=static_seq, causal=bool(node.attrs.get("causal", False)),
+            )
+            if params is not None:
+                isolated = replace(candidate, facts={**candidate.facts, "isolated_launch": True})
+                return propose_ragged(node, context, "sdpa", 1, implementations=(isolated,),
+                                      semantic_parameters=params)
     impl, rule = select_scheduled_implementation(
         hardware,
         candidates,
@@ -191,122 +224,13 @@ def _propose_sdpa(node, context):
     return propose_ragged(node, context, "sdpa", tokens_dim * heads_dim.fixed_value, implementations=fallback)
 
 
-def _propose_gqa_decode_paged_attention(node, context, query, seq_axis, head_axis):
-    from math import prod
-
-    from flagmega.compiler.core.codegen.triton.families.selection.core import _proposal
-    from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
-        implementation_matches_hardware,
-        is_portable_variant,
-        select_scheduled_implementation,
-    )
-    from flagmega.contracts.schedule_solver import ScheduleProblem
-    from flagmega.ir import VectorType
-
-    hardware = getattr(context.target, "hardware", None)
-    if hardware is None or len(node.inputs) > 4 or node.attrs.get("softmax_traversal") == "reverse":
-        return None
-    if node.attrs.get("layout") != ("seq", "head", "dim"):
-        return None
-    state_type = context.module.node_map[node.inputs[1]].type
-    config = paged_attention_state_config_from_type(state_type)
-    if config.num_seqs is not None and config.num_seqs.maximum != 1:
-        return None
-    if config.cache_dtype not in (DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32, DType.UINT8):
-        return None
-    query_scalar_dtype = query.dtype.elem_type if isinstance(query.dtype, VectorType) else query.dtype
-    query_lanes = prod(query.dtype.lanes) if isinstance(query.dtype, VectorType) else 1
-    if query_scalar_dtype not in (DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32):
-        return None
-    q_heads = query.shape[head_axis].fixed_value
-    if q_heads < config.num_kv_heads or q_heads % config.num_kv_heads != 0:
-        return None
-    tokens_dim = query.shape[seq_axis]
-    m_max = tokens_dim.fixed_value if tokens_dim.is_fixed else (tokens_dim.maximum or 1)
-    head_dim = query.shape[node.attrs["layout"].index("dim")].fixed_value * query_lanes
-    impl, rule = select_scheduled_implementation(
-        hardware,
-        context.implementations("ragged_paged_attention", node=node),
-        ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=query_scalar_dtype),
-        predicate=lambda c: (
-            c.contract.get("kernel_scheme") == "gqa_decode_int8"
-            and implementation_matches_hardware(c, hardware, dtype=query_scalar_dtype, head_dim=head_dim)
-        ),
-    )
-    if impl is None or rule is None or is_portable_variant(impl.variant):
-        return None
-    params = {
-        "tile_kv": int(rule.candidate.tile_n) if rule.candidate.tile_n > 0 else 32,
-        "num_warps": int(rule.candidate.num_warps),
-        "num_stages": int(rule.candidate.num_stages),
-        "max_tokens": int(m_max),
-    }
-    return _proposal((context.configure_implementation(impl, semantic_parameters=params),))
-
-
-def _propose_flash_paged_attention(node, context, query, seq_axis, head_axis):
-    from math import prod
-
-    from flagmega.compiler.core.codegen.triton.families.selection.core import propose_ragged
-    from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
-        implementation_matches_hardware,
-        is_portable_variant,
-        select_scheduled_implementation,
-    )
-    from flagmega.compiler.ops.attention.codegen.triton.schedule import bind_flash_attention_schedule
-    from flagmega.contracts.schedule_solver import ScheduleProblem
-    from flagmega.ir import VectorType
-
-    hardware = getattr(context.target, "hardware", None)
-    if hardware is None or len(node.inputs) > 4 or node.attrs.get("softmax_traversal") == "reverse":
-        return None
-    if len(node.inputs) == 4 and is_transactional_verify(context.module.metadata):
-        return None
-    state_type = context.module.node_map[node.inputs[1]].type
-    config = paged_attention_state_config_from_type(state_type)
-    if config.num_seqs is not None and config.num_seqs.maximum != 1:
-        return None
-    if config.cache_dtype not in (DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32, DType.UINT8):
-        return None
-    query_scalar_dtype = query.dtype.elem_type if isinstance(query.dtype, VectorType) else query.dtype
-    query_lanes = prod(query.dtype.lanes) if isinstance(query.dtype, VectorType) else 1
-    if query_scalar_dtype not in (DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32):
-        return None
-    tokens_dim = query.shape[seq_axis]
-    m_max = tokens_dim.fixed_value if tokens_dim.is_fixed else (tokens_dim.maximum or 1)
-    head_dim = query.shape[node.attrs["layout"].index("dim")].fixed_value * query_lanes
-    impl, rule = select_scheduled_implementation(
-        hardware,
-        context.implementations("ragged_paged_attention", node=node),
-        ScheduleProblem("attention", m=m_max, n=head_dim, k=head_dim, dtype=query_scalar_dtype),
-        predicate=lambda c: (
-            c.contract.get("kernel_scheme") == "flash_attention"
-            and implementation_matches_hardware(c, hardware, dtype=query_scalar_dtype, head_dim=head_dim)
-        ),
-    )
-    if impl is None or rule is None or is_portable_variant(impl.variant):
-        return None
-    bound_impl, work, params = bind_flash_attention_schedule(
-        impl, rule, tokens_dim, query.shape[head_axis].fixed_value, head_dim,
-    )
-    q_heads = query.shape[head_axis].fixed_value
-    gqa_group = q_heads // config.num_kv_heads if config.num_kv_heads > 0 else 1
-    tile_m = int(params.get("flash_tile_m", 32))
-    if gqa_group >= 4 and tile_m % gqa_group == 0:
-        from flagmega.ir.types.dim_expr import ceil_div
-
-        work = ceil_div(tokens_dim, tile_m // gqa_group) * config.num_kv_heads
-    return propose_ragged(
-        node, context, "ragged_paged_attention", work, implementations=(bound_impl,), semantic_parameters=params,
-    )
-
-
 def _native_paged_attention(node, context):
     from flagmega.compiler.core.codegen.triton.families.selection.core import _proposal
 
     state = context.module.node_map[node.inputs[1]].type
     if (context.codegen_backend != "cpp" or len(node.inputs) != 3
-            or is_ragged_paged_type(state) or node.attrs["layout"] != ("seq", "head", "dim")):
+            or is_ragged_paged_type(state) or node.attrs["layout"] != ("seq", "head", "dim")
+            or paged_attention_state_config_from_type(state).kv_quant is not None):
         return None
     implementation = context.implementation_model.implementation("tir.ragged_paged_attention.cpu_native")
     return None if implementation is None else _proposal((context.configure_implementation(implementation),))
@@ -362,7 +286,7 @@ def attention_prefill_work(node, module, *, require_bf16_unpooled=False):
             return tokens, 1
         return 1, 1
     if family == "rotary_embedding":
-        return tokens * (attrs["head_dim"] // (2 if attrs.get("compact") else 1)), 128
+        return tokens * (attrs["head_dim"] // (2 if attrs.get("compact") and not attrs.get("packed") else 1)), 128
     return tokens, 1
 
 
@@ -394,6 +318,7 @@ class AttentionPrimitiveMicroKernelProvider:
             operation,
             dispatch.arguments,
             dispatch.outputs,
+            dispatch.semantic_attrs,
         )
         _validate_semantic_contract(operation, dispatch.semantic_attrs)
         implementations = tuple(
@@ -417,6 +342,10 @@ class AttentionPrimitiveMicroKernelProvider:
             else:
                 implementations = tuple(value for value in implementations if value not in local)
         candidates = tuple(context.candidate(value) for value in implementations)
+        if family == "rotary_embedding" and is_transactional_verify(context.module.metadata):
+            tree_params = {}
+            _enable_tree_verify(tree_params, context.module.metadata)
+            candidates = tuple(replace(value, parameters={**value.parameters, **tree_params}) for value in candidates)
         return TIRMicroKernelProposal(
             candidates,
             context.choose_default(family, candidates, function=context.function),
@@ -427,11 +356,13 @@ def _validate_arity(
     operation: str,
     arguments: tuple[str, ...],
     outputs: tuple[str, ...],
+    attrs: Mapping[str, object],
 ) -> None:
     expected_arguments, expected_outputs = _ARITY_BY_OP[operation]
     argument_count_matches = len(arguments) == expected_arguments
     if operation == "nn.rotary_embedding":
         argument_count_matches = len(arguments) in (2, 3)
+        expected_outputs = 1 if attrs.get("packed") else 2
     if not argument_count_matches or len(outputs) != expected_outputs:
         raise CodegenError(
             f"Semantic op {operation!r} requires {expected_arguments} arguments and "

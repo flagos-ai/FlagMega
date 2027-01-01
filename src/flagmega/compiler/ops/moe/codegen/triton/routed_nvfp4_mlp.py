@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
+from dataclasses import replace
 
 from flagmega.compiler.core.codegen.triton.families.bindings.common import (
     _pointer,
@@ -72,6 +74,8 @@ def propose_routed_nvfp4_mlp(node: Node, context, hint: Mapping[str, object]):
         "layer_id": int(hint["layer_id"]) if hint.get("layer_id") is not None else None,
         "has_layer_id_input": bool(hint.get("has_layer_id_input", False)),
         "has_shared_gate": bool(hint.get("has_shared_gate", False)),
+        "has_residual": bool(hint.get("has_residual", False)),
+        "project_shared_gate": bool(hint.get("project_shared_gate", False)),
         "tile_m": rule.candidate.tile_m,
         "tile_n": rule.candidate.tile_n,
         "tile_k": rule.candidate.tile_k,
@@ -80,6 +84,30 @@ def propose_routed_nvfp4_mlp(node: Node, context, hint: Mapping[str, object]):
         "kernel_scheme": impl.contract.get("kernel_scheme"),
         "sm_count": max(1, int(hardware.compute.count)),
     }
+    if params["kernel_scheme"] in ("nvfp4_moe_compact", "nvfp4_moe_prefill"):
+        _, down_rule = select_scheduled_implementation(
+            hardware, (impl,), replace(problem, n=k, k=inter, fusion_role="routed_nvfp4_down"),
+            allow_portable=False,
+        )
+        if down_rule is None:
+            return None
+        down = down_rule.candidate
+        params.update({
+            "gate_maxnreg": rule.candidate.maxnreg or 0,
+            "quant_rows": int(rule.extra_param("quant_rows_per_cta", 4)),
+            "down_ctas_per_sm": int(down_rule.extra_param("ctas_per_sm", 4)),
+            "down_tile_m": down.tile_m,
+            "down_tile_n": down.tile_n,
+            "down_tile_k": down.tile_k,
+            "down_num_stages": down.num_stages,
+            "down_num_warps": down.num_warps,
+            "down_maxnreg": down.maxnreg or 0,
+        })
+    if params["kernel_scheme"] == "nvfp4_moe_prefill":
+        atomic = os.environ.get("FLAGMEGA_MOE_PREFILL_DOWN_ATOMIC", "s32")
+        if atomic not in ("s32", "bf16x2"):
+            raise ValueError("FLAGMEGA_MOE_PREFILL_DOWN_ATOMIC must be s32 or bf16x2.")
+        params["down_bf16_atomic"] = atomic == "bf16x2"
     return _proposal((context.configure_implementation(impl, semantic_parameters=params),))
 
 
@@ -102,6 +130,8 @@ def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
     has_shared = bool(params.get("has_shared_gate", False)) and len(raw["inputs"]) >= 8
     shared_out_buf = raw["inputs"][6]["buffers"][0] if has_shared else None
     shared_gate_buf = raw["inputs"][7]["buffers"][0] if has_shared else None
+    residual = raw["inputs"][8]["buffers"][0] if params.get("has_residual") else None
+    compact = params.get("kernel_scheme") == "nvfp4_moe_compact"
     common = {
         "x_ptr": _pointer(x_buf),
         "x_stride": x_buf["abi"]["scalar_storage_strides"][0],
@@ -118,6 +148,9 @@ def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
         "shared_out_stride": shared_out_buf["abi"]["scalar_storage_strides"][0] if shared_out_buf is not None else 0,
         "shared_gate_stride": shared_gate_buf["abi"]["scalar_storage_strides"][0] if shared_gate_buf is not None else 1,
         "has_shared_gate": has_shared,
+        "project_shared_gate": bool(params.get("project_shared_gate")),
+        "residual_ptr": _pointer(residual) if residual is not None else "None",
+        "residual_stride": residual["abi"]["scalar_storage_strides"][0] if residual is not None else 0,
         "tokens": tokens,
         "out_dtype": out_dtype,
         "experts": experts,
@@ -138,26 +171,33 @@ def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
         "moe_a_codes_ptr": _pointer(_buffer(raw, "workspaces", "moe_a_codes")),
         "moe_a_scales_ptr": _pointer(_buffer(raw, "workspaces", "moe_a_scales")),
         "moe_a_globals_ptr": _pointer(_buffer(raw, "workspaces", "moe_a_globals")),
-        "moe_act_bf16_ptr": _pointer(_buffer(raw, "workspaces", "moe_act_bf16")),
         "moe_act_codes_ptr": _pointer(_buffer(raw, "workspaces", "moe_act_codes")),
         "moe_act_scales_ptr": _pointer(_buffer(raw, "workspaces", "moe_act_scales")),
-        "moe_act_globals_ptr": _pointer(_buffer(raw, "workspaces", "moe_act_globals")),
         "moe_parts_ptr": _pointer(_buffer(raw, "workspaces", "moe_parts")),
     }
     sm_count = max(1, int(params.get("sm_count", 36)))
-    if params.get("kernel_scheme") == "nvfp4_moe_compact":
+    down_warps = int(params.get("down_num_warps", warps))
+    gate_cap = int(params.get("gate_maxnreg", 0)) or None
+    down_cap = int(params.get("down_maxnreg", 0)) or None
+    if compact:
+        gate_grid = (4 * sm_count, 1, 1)
+        down_grid = (int(params.get("down_ctas_per_sm", 4)) * sm_count, 1, 1)
         return {
             **common,
+            "gate_warps": warps,
+            "down_warps": down_warps,
+            "down_tile_m": int(params.get("down_tile_m", params["tile_m"])),
+            "down_tile_n": int(params.get("down_tile_n", 64)),
+            "down_tile_k": int(params.get("down_tile_k", 256)),
+            "down_num_stages": int(params.get("down_num_stages", 2)),
             "moe_expert_bases_ptr": _pointer(_buffer(raw, "workspaces", "moe_expert_bases")),
             "moe_unique_count_ptr": _pointer(_buffer(raw, "workspaces", "moe_unique_count")),
             "native_phases": (
-                ("plan_quant_x", (5, 1, 1), 4, None),
-                ("res_gate_up", (12 * sm_count, 1, 1), warps, None),
-                ("res_quant_act", (32, 1, 1), 4, None),
-                ("res_down", (4 * sm_count, 1, 1), warps, None),
-                ("cold_gate_up", (4 * sm_count, 1, 1), warps, None),
-                ("cold_quant_act", (32, 1, 1), 4, None),
-                ("cold_down", (2 * sm_count, 1, 1), warps, None),
+                ("plan_quant_x", (17, 1, 1), 4, None),
+                ("res_gate_up", gate_grid, warps, gate_cap),
+                ("res_down", down_grid, down_warps, down_cap),
+                ("cold_gate_up", gate_grid, warps, gate_cap),
+                ("cold_down", down_grid, down_warps, down_cap),
                 ("combine", (64, 1, 1), 4, None),
             ),
         }
@@ -171,7 +211,8 @@ def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
     )
     tile_n = int(params["tile_n"])
     gate_tiles = -(-inter // tile_n)
-    down_tiles = -(-k // 128)
+    down_tile_n = int(params["down_tile_n"])
+    down_tiles = -(-k // down_tile_n)
 
     def _stage_extra(
         stage_phase: int, *, flat_resident_grid: tuple[int, int, int] | None = None,
@@ -189,9 +230,19 @@ def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
         return extra
 
     flat_grid = (4 * sm_count, 1, 1)
+    max_gate_row_tiles = -(-(m_cap * top_k) // int(params["tile_m"])) + experts - 1
+    resident_gate_grid = (max_gate_row_tiles * gate_tiles, 1, 1)
+    resident_down_grid = (max_gate_row_tiles * down_tiles, 1, 1)
     return {
         **common,
         "max_blocks": max_blocks,
+        "down_bf16_atomic": bool(params.get("down_bf16_atomic")),
+        "down_tile_m": int(params["down_tile_m"]),
+        "down_tile_n": down_tile_n,
+        "down_tile_k": int(params["down_tile_k"]),
+        "down_num_stages": int(params["down_num_stages"]),
+        "down_num_warps": down_warps,
+        "gate_num_warps": warps,
         "moe_counts_ptr": _pointer(_buffer(raw, "workspaces", "moe_counts")),
         "moe_block_offs_ptr": _pointer(_buffer(raw, "workspaces", "moe_block_offs")),
         "moe_expert_slots_ptr": _pointer(_buffer(raw, "workspaces", "moe_expert_slots")),
@@ -200,9 +251,10 @@ def routed_nvfp4_mlp_call(raw) -> dict[str, object]:
             ("prefix", (1, 1, 1), 4, None, _stage_extra(1)),
             ("scatter", (sm_count, 1, 1), 4, None),
             ("quant_x", flat_grid, 4, None),
-            ("gate_up", (gate_tiles, experts, 1), warps, None, _stage_extra(4, flat_resident_grid=flat_grid)),
-            ("quant_act", (2, experts, 1) if layer_expr is not None else flat_grid, 4, None, _stage_extra(5)),
-            ("down", (down_tiles, experts, 1), warps, None, _stage_extra(6, flat_resident_grid=flat_grid)),
+            ("gate_up", (gate_tiles, experts, 1), warps, gate_cap,
+             _stage_extra(4, flat_resident_grid=resident_gate_grid)),
+            ("down", (down_tiles, experts, 1), down_warps, down_cap,
+             _stage_extra(6, flat_resident_grid=resident_down_grid)),
             ("combine", flat_grid, 4, None),
         ),
     }
@@ -229,10 +281,8 @@ def _reserve_routed_nvfp4_workspaces(*, variant, module, node, candidate, worksp
     workspace("moe_a_codes", DType.UINT8, (tok_dim, k // 2), 128)
     workspace("moe_a_scales", DType.UINT8, (tok_dim, k // 16), 128)
     workspace("moe_a_globals", DType.FLOAT32, (tok_dim,), 128)
-    workspace("moe_act_bf16", DType.BFLOAT16, (tok_dim, top_k, inter), 128)
     workspace("moe_act_codes", DType.UINT8, (tok_dim, top_k, inter // 2), 128)
     workspace("moe_act_scales", DType.UINT8, (tok_dim, top_k, inter // 16), 128)
-    workspace("moe_act_globals", DType.FLOAT32, (tok_dim, top_k), 128)
     if variant == "sm120_compact_m8":
         workspace("moe_parts", DType.BFLOAT16, (tok_dim, top_k, k), 128)
         workspace("moe_offsets", DType.INT32, (385,), 128)
@@ -241,7 +291,8 @@ def _reserve_routed_nvfp4_workspaces(*, variant, module, node, candidate, worksp
         workspace("moe_expert_bases", DType.INT64, (128,), 128)
         workspace("moe_unique_count", DType.INT32, (2,), 128)
     else:
-        workspace("moe_parts", DType.INT32, (tok_dim, k), 128)
+        accum_dtype = DType.BFLOAT16 if params.get("down_bf16_atomic") else DType.INT32
+        workspace("moe_parts", accum_dtype, (tok_dim, k), 128)
         max_blocks = max(3, -(-(m_max * top_k) // 512))
         workspace("moe_counts", DType.INT32, (experts, max_blocks), 128)
         workspace("moe_block_offs", DType.INT32, (experts, max_blocks), 128)

@@ -14,9 +14,11 @@ from flagmega.compiler.core.codegen.triton.families.bindings.common import (
     register_builtin_family_encoder,
 )
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
+from flagmega.compiler.ops.attention.codegen.triton.workspaces import uses_fp8_union_schedule
 from flagmega.errors import CodegenError
 from flagmega.ir import type_from_data
-from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 
 
 def _input(raw, name, index=0):
@@ -60,6 +62,7 @@ def rotary_positions_call(raw):
         "positions": _pointer(positions),
         "cos": _pointer(_output(raw, "result_0")),
         "sin": _pointer(_output(raw, "result_1")),
+        "rows": _axis(positions),
         "width": width, "tile": _next_power_of_two(width),
         "theta": repr(attrs["theta"]),
         "log2_theta": repr(log2(float(attrs["theta"]))),
@@ -75,17 +78,21 @@ def rotary_positions_call(raw):
 
 def _paged_bindings(raw):
     cache, offsets, lengths, slots, pages = (_input(raw, "state", index) for index in range(5))
-    blocks, layers, planes, block, heads, packed_width = _shape(cache)
+    state_type = next(item["type"] for item in raw["inputs"] if item["formal"] == "state")
+    config = paged_attention_state_config_from_type(type_from_data(state_type))
+    blocks, layers, planes, storage_rows, heads, packed_width = _shape(cache)
     if raw.get("kv_cache_forbid_quantized_or_pooled"):
-        if cache["abi"]["scalar_dtype"] == "uint8":
-            raise CodegenError("Ragged paged attention does not support int8_g64 KV cache on this target.")
-        if planes != 2:
+        if config.kv_quant is not None or cache["abi"]["scalar_dtype"] == "uint8":
+            quant = config.kv_quant or "int8_g64"
+            raise CodegenError(f"Ragged paged attention does not support {quant} KV cache on this target.")
+        if planes != 2 or config.pooled_ratio is not None:
             raise CodegenError("Ragged paged attention requires a two-plane KV cache on this target.")
     width = packed_width * int(cache["abi"]["scalar_lane_count"])
     return {
         "cache": _pointer(cache), "offsets": _pointer(offsets), "lengths": _pointer(lengths),
         "slots": _pointer(slots), "pages": _pointer(pages),
-        "blocks": blocks, "layers": layers, "block": block, "heads": heads, "width": width,
+        "blocks": blocks, "layers": layers, "block": config.block_size, "heads": heads, "width": width,
+        "kv_quant": config.kv_quant, "storage_rows": storage_rows, "is_ragged_state": config.is_ragged,
         "page_width": _shape(pages)[1], "sequences": _axis(lengths),
         "layer": _scalar_expression(_input(raw, "layer_id")),
     }
@@ -100,6 +107,7 @@ def ragged_kv_update_call(raw):
     pair = raw["semantic_op"] == "nn.update_paged_attention_kv_cache_pair"
     return {
         **result, "chunk": _pointer(slots), "tile": min(256, _next_power_of_two(width * heads)),
+        "tokens": _axis(slots),
         "key": pair or attrs["cache_kind"] == "key", "value": pair or attrs["cache_kind"] == "value",
         "key_offset": _attention_offset(raw, slots, "token", "head", "dim"),
         "value_offset": _attention_offset(
@@ -109,6 +117,13 @@ def ragged_kv_update_call(raw):
 
 @register_builtin_family_encoder('ragged_paged_attention')
 def ragged_paged_attention_call(raw):
+    gate = None
+    if raw["semantic_attrs"].get("fusion_kind") == "paged_attention_gate":
+        q, state, layer, gate_arg = raw["inputs"]
+        gate = gate_arg["buffers"][0]
+        raw = {**raw, "inputs": [
+            {**q, "formal": "q"}, {**state, "formal": "state"}, {**layer, "formal": "layer_id"},
+        ]}
     result = _paged_bindings(raw)
     query = _input(raw, "q")
     output = _output(raw)
@@ -119,57 +134,70 @@ def ragged_paged_attention_call(raw):
     online = indices is None and attrs.get("probability_rounding") == "online_bf16"
     params = raw.get("parameters", {})
     block_size = attrs["softmax_block_size"] if online else int(params.get("tile_kv", 32))
-    if _input(raw, "state")["abi"]["scalar_dtype"] == "uint8":
-        result["storage_rows"] = result["block"]
-        result["block"] = result["storage_rows"] * 32 // 33
-    else:
-        result["storage_rows"] = result["block"]
     tile_m = params.get("flash_tile_m", params.get("tile_m", 64))
     tile_n = params.get("flash_tile_n", params.get("tile_n", 64))
     gqa_decode_extra = {}
-    if raw.get("variant") == "sm120_gqa_decode":
+    flash_quantized = raw.get("variant") in ("sm120_flash_int8_g64", "sm120_flash_paged_fp8", "sm120_flash_paged_nvfp4")
+    fp8_decode = raw.get("variant") in ("sm120_gqa_decode_fp8", "sm120_gqa_decode_fp8_sparse")
+    packed_union = fp8_decode and uses_fp8_union_schedule(params)
+    packed_decode = fp8_decode or raw.get("variant") in ("sm120_gqa_decode_packed", "sm120_gqa_decode_nvfp4")
+    gqa_decode = raw.get("variant") == "sm120_gqa_decode" or packed_decode
+    if gqa_decode or flash_quantized:
         seq_ax, head_ax, dim_ax = (attrs["layout"].index(ax) for ax in ("seq", "head", "dim"))
-        q_strides = tuple(int(v) for v in query["abi"]["scalar_storage_strides"])
-        q_lanes = int(query["abi"].get("scalar_lane_count", 1))
-        o_strides = tuple(int(v) for v in output["abi"]["scalar_storage_strides"])
-        o_lanes = int(output["abi"].get("scalar_lane_count", 1))
+        strides = {}
+        operands = (("q", query), ("out", output))
+        if gate is not None:
+            operands += (("gate", gate),)
+        for prefix, buf in operands:
+            storage_strides = buf["abi"]["scalar_storage_strides"]
+            lanes = int(buf["abi"].get("scalar_lane_count", 1))
+            strides.update({
+                f"{prefix}_stride_t": int(storage_strides[seq_ax]),
+                f"{prefix}_stride_h": int(storage_strides[head_ax]),
+                f"{prefix}_stride_d": int(storage_strides[dim_ax]) // lanes,
+            })
+    else:
+        strides = {}
+    if gqa_decode:
         max_tokens = int(params.get("max_tokens", _shape(query)[seq_ax]))
         num_splits = int(params.get("num_splits", 16))
         num_warps = int(params.get("num_warps", 4))
-        g_group = heads // result["heads"]
+        phase_geometry = (
+            ("split_k", (max_tokens, result["heads"], num_splits), num_warps, None),
+            ("reduce", (max_tokens, heads, 1), 4, None),
+        )
+        if packed_decode:
+            phase_geometry = tuple(
+                (name, TaskLaunchRecipe.from_data(recipe).grid_upper_bound, warps, None,
+                 {"phase_launch_recipe": recipe})
+                for name, recipe, warps in params["native_phase_launch_recipes"]
+            )
         gqa_decode_extra = {
             "gqa_partial_m": _pointer(_buffer(raw, "workspaces", "gqa_partial_m")),
             "gqa_partial_l": _pointer(_buffer(raw, "workspaces", "gqa_partial_l")),
             "gqa_partial_acc": _pointer(_buffer(raw, "workspaces", "gqa_partial_acc")),
-            "q_stride_t": q_strides[seq_ax],
-            "q_stride_h": q_strides[head_ax],
-            "q_stride_d": q_strides[dim_ax] // q_lanes,
-            "out_stride_t": o_strides[seq_ax],
-            "out_stride_h": o_strides[head_ax],
-            "out_stride_d": o_strides[dim_ax] // o_lanes,
             "out_dtype": _dtype(output),
-            "g_pad": max(16, _next_power_of_two(g_group)),
+            "g_pad": max(16, _next_power_of_two(heads // result["heads"])),
             "num_splits": num_splits,
+            "split_pad": _next_power_of_two(num_splits),
             "num_stages": int(params.get("num_stages", 1)),
-            "native_phases": (
-                ("split_k", (max_tokens, result["heads"], num_splits), num_warps, None),
-                ("reduce", (max_tokens, heads, 1), 4, None),
-            ),
+            "native_phases": phase_geometry,
         }
     gqa_group = heads // result["heads"] if result["heads"] > 0 else 1
     gqa_q_tok = tile_m // gqa_group if (not gqa_decode_extra and gqa_group >= 4 and tile_m % gqa_group == 0) else 0
     flash_head_expr = "q_heads[:, None]" if gqa_q_tok else "head"
-    return {
+    bound = {
         **result,
-        "quantized_cache": _input(raw, "state")["abi"]["scalar_dtype"] == "uint8",
+        "quantized_cache": result["kv_quant"] is not None,
         "query": _pointer(query), "output": _pointer(output), "query_heads": heads,
+        "gate": _pointer(gate) if gate is not None else None,
         "gqa_group": gqa_group, "gqa_q_tok": gqa_q_tok,
+        "sparse_top_pages": params.get("sparse_top_pages", 0),
+        "sparse_decode_top_pages": params.get("sparse_decode_top_pages", 0),
         "tile_d": _next_power_of_two(result["width"]), "tile_kv": _next_power_of_two(block_size),
         "tile_m": tile_m, "tile_n": tile_n,
-        "num_stages": params.get("flash_num_stages", 2),
+        "num_stages": params.get("num_stages", 1) if gqa_decode else params.get("flash_num_stages", 2),
         "online": online, "softmax_block": block_size, "reverse": attrs.get("softmax_traversal") == "reverse",
-        "is_ragged_state": is_ragged_paged_type(type_from_data(
-            next(item["type"] for item in raw["inputs"] if item["formal"] == "state"))),
         "tokens": _axis(query, attrs["layout"].index("seq")),
         "scale": repr(attrs["scale"]), "query_dtype": _dtype(query),
         "indices": _pointer(indices) if indices else None,
@@ -180,8 +208,76 @@ def ragged_paged_attention_call(raw):
         "output_offset": _attention_offset(raw, output, "token", "head", "dim"),
         "flash_query_offset": _attention_offset(raw, query, "q_rows[:, None]", flash_head_expr, "dim[None, :]"),
         "flash_output_offset": _attention_offset(raw, output, "q_rows[:, None]", flash_head_expr, "dim[None, :]"),
-        **gqa_decode_extra,
+        **strides, **gqa_decode_extra,
     }
+
+    if result["kv_quant"] in ("fp8_e4m3", "nvfp4_g16") and (gqa_decode or flash_quantized):
+        _bind_quantized_attention_arguments(bound, gqa_decode)
+    if fp8_decode:
+        phases = bound["phase_arguments"]
+        phases["reduce"] += (f'slots={bound["slots"]}', f'offsets={bound["offsets"]}', f'lengths={bound["lengths"]}',
+                             f'IS_RAGGED={bound["is_ragged_state"]}')
+    if bound["sparse_decode_top_pages"]:
+        selected = _pointer(_buffer(raw, "workspaces", "gqa_selected_pages"))
+        union = {name: _pointer(_buffer(raw, "workspaces", f"gqa_{name}"))
+                 for name in ("union_pages", "union_tok_mask", "union_ranks", "union_count")} if packed_union else {}
+        _bind_sparse_decode_arguments(bound, selected, 64 if packed_union else int(params["sparse_tile_m"]),
+                                      int(params["sparse_num_splits"]), union)
+    if fp8_decode and params.get("tree_verify_enabled"):
+        for name in phases:
+            phases[name] += ("TREE_VERIFY_ENABLED=True",)
+    return bound
+
+
+def _bind_quantized_attention_arguments(call, decode):
+    inputs = tuple(call[key] for key in ("query", "cache", "pages", "slots", "offsets", "lengths"))
+    strides = tuple(call[f"q_stride_{axis}"] for axis in "thd")
+    out_strides = tuple(call[f"out_stride_{axis}"] for axis in "thd")
+    geometry = tuple(call[key] for key in ("heads", "gqa_group", "block", "storage_rows", "layers", "tile_m"))
+    semantics = (f'{call["scale"]} * 1.4426950408889634', call["is_ragged_state"])
+    gate = (call["gate"], *(call[f"gate_stride_{axis}"] for axis in "thd")) if call["gate"] else ()
+    extents = (call["tokens"], call["layer"])
+    if decode:
+        partials = tuple(call[f"gqa_partial_{name}"] for name in ("m", "l", "acc"))
+        call["phase_arguments"] = {
+            "split_k": (
+                *inputs, *partials, *extents, *strides, *geometry,
+                call["tile_kv"], call["num_stages"], call["num_splits"], *semantics,
+            ),
+            "reduce": (
+                *partials, call["output"], call["tokens"], *out_strides, call["query_heads"],
+                call["num_splits"], *gate,
+            ),
+        }
+    else:
+        call["native_arguments"] = (
+            *inputs, call["output"], *extents, *strides, *out_strides, *geometry,
+            call["tile_n"], call["num_stages"], *semantics, *gate,
+            f'SPARSE_TOP_PAGES={call["sparse_top_pages"]}', f'MAX_PAGES={call["page_width"]}',
+        )
+
+
+def _bind_sparse_decode_arguments(call, selected, tile_m, splits, union):
+    phases = call["phase_arguments"]
+    inputs = tuple(call[key] for key in ("query", "cache", "pages", "slots", "offsets", "lengths"))
+    strides = tuple(call[f"q_stride_{axis}"] for axis in "thd")
+    geometry = tuple(call[key] for key in ("heads", "gqa_group", "block", "storage_rows", "layers"))
+    extents = (call["tokens"], call["layer"])
+    partials = tuple(call[f"gqa_partial_{name}"] for name in ("m", "l", "acc"))
+    top = call["sparse_decode_top_pages"]
+    phases["select_pages"] = (
+        *inputs, selected, *extents, *strides, *geometry, call["is_ragged_state"], top, call["page_width"],
+    )
+    phases["sparse_split_k"] = (
+        *inputs, selected, *partials, *extents, *strides, *geometry, tile_m, call["tile_kv"], call["num_stages"],
+        splits, f'{call["scale"]} * 1.4426950408889634', call["is_ragged_state"], top,
+    )
+    phases["split_k"] += (f"SPARSE_DECODE_TOP_PAGES={top}",)
+    phases["reduce"] += (f"SPARSE_SPLITS={splits}",)
+    if union:
+        schedule = tuple(f"{name}={pointer}" for name, pointer in union.items())
+        phases["split_k"] += (f"selected_pages={selected}", *schedule)
+        phases["sparse_split_k"] += schedule
 
 
 @register_builtin_family_encoder('sdpa')
@@ -230,6 +326,43 @@ def sdpa_call(raw):
         1 if (use_async_flash or use_split_flash or use_fp8_d256_flash) else max(1, num_warps // mma_warps_m)
     )
     split_d_hi = max(16, _next_power_of_two(head_dim - 64)) if use_split_flash else 16
+    prefix_split = {}
+    if sdpa_dispatch == "prefix_split":
+        splits = int(params["prefix_splits"])
+        rows = q_cap * q_heads
+        partials = tuple(_pointer(_buffer(raw, "workspaces", f"prefix_partial_{name}"))
+                         for name in ("m", "l", "acc"))
+        bounds = _pointer(prefix_bounds)
+        split_recipe = {
+            "schema": "flagmega.independent-linear-tiles/v1",
+            "work_size": kv_heads * splits,
+            "tile_size": 1,
+            "ctas_per_sm": 1,
+            "max_ctas": None,
+            "program_kind": "ordinary",
+        }
+        reduce_recipe = {
+            "schema": "flagmega.independent-linear-tiles/v1",
+            "work_size": rows,
+            "tile_size": 1,
+            "ctas_per_sm": 1,
+            "max_ctas": None,
+            "program_kind": "ordinary",
+        }
+        prefix_split = {
+            "use_prefix_split_flash": True,
+            "native_phases": (
+                ("split_k", (kv_heads * splits, 1, 1), 4, None, {"phase_launch_recipe": split_recipe}),
+                ("reduce", (rows, 1, 1), 4, None, {"phase_launch_recipe": reduce_recipe}),
+            ),
+            "phase_arguments": {
+                "split_k": (
+                    *map(_pointer, (query, key, value, prefix_key, prefix_value)), bounds, *partials,
+                    q_cap, kv_cap, q_heads, kv_heads, prefix_cap, splits, repr(scale_value),
+                ),
+                "reduce": (bounds, *partials, _pointer(output), rows, splits),
+            },
+        }
     return {
         "query": _pointer(query),
         "key": _pointer(key),
@@ -267,6 +400,7 @@ def sdpa_call(raw):
         "scale": repr(scale_value),
         "causal": causal,
         "dtype": _dtype(query),
+        **prefix_split,
     }
 
 
