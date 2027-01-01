@@ -113,7 +113,7 @@ class NvidiaSm90Target(ConfiguredTarget):
             return module
         supported = catalog.supported_fusion_kinds(self.hardware)
         if "iq4_xs_swiglu" in supported:
-            from flagmega.compiler.ops.fused.fuse_iq4_xs_swiglu import preserve_iq4_xs_swiglu
+            from flagmega.compiler.ops.fused.gated.fuse_iq4_xs_swiglu import preserve_iq4_xs_swiglu
 
             module = preserve_iq4_xs_swiglu(module)
         if "routed_bank_gate_up" in supported:

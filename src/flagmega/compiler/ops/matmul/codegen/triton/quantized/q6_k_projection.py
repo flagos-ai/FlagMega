@@ -54,7 +54,7 @@ def encode_native_projection(raw, params, source, result, width, k):
         "width": width, "k": k, "tile": params["gemv_tile_n"],
         "num_warps": params["compute_num_warps"],
         "tokens": tokens,
-        "direct_singleton": tokens == "1" and bool(params.get("direct_singleton")),
+        "direct_singleton": tokens == "1",
         "active_columns": emit_active_extent(result["abi"], 1),
         "encoding": params["encoding"],
         "mode": raw["semantic_attrs"].get("activation_quantization", "none"),

@@ -75,7 +75,7 @@ requires = ["ptx"]
 standalone_tasks = true
 weight_encoding = "q5_k"
 kernel_scheme = "native_packed_gemv"
-contract = { k_alignment = 512, requires_full_output_tiles = true, allowed_activation_modes = ["ggml_q8_1_ds4"], supported_dtypes = ["float32"], bind_extra_params = ["dp4a_schedule", "direct_singleton"] }
+contract = { k_alignment = 512, requires_full_output_tiles = true, allowed_activation_modes = ["ggml_q8_1_ds4"], supported_dtypes = ["float32"], bind_extra_params = ["dp4a_schedule"] }
 facts = { required_codegen_backend = "triton", isolated_launch = true }
 
 [[schedule_rules]]
@@ -90,7 +90,7 @@ tile_m = 1
 tile_n = 32
 tile_k = 256
 num_warps = 16
-extra_params = { dp4a_schedule = "pipelined_nc", direct_singleton = true }
+extra_params = { dp4a_schedule = "pipelined_nc" }
 rationale = "Use full Hopper output tiles and register-prefetched Q5_K pairs for wide singleton projections."
 
 [[schedule_rules]]
