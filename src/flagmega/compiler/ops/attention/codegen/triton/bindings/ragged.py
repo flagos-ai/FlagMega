@@ -208,8 +208,11 @@ def ragged_paged_attention_call(raw):
         and _dtype(query) == key_dtype == "tl.bfloat16" and result["width"] in (64, 128)
         else 0
     )
+    value_parts = int(params.get("normalized_value_parts", 1)) if not cooperative else 1
     bound = {
         **result,
+        "value_parts": value_parts,
+        "value_tile": _next_power_of_two(result["width"] // value_parts),
         "cooperative_single_token": cooperative,
         "quantized_cache": result["kv_quant"] is not None,
         "query": _pointer(query), "output": _pointer(output), "query_heads": heads,
@@ -231,7 +234,7 @@ def ragged_paged_attention_call(raw):
         "index_row_stride": indices["abi"]["scalar_storage_strides"][0] if indices else 0,
         "index_offset": emit_local_scalar_offset(indices["abi"], ("token", "begin + row")) if indices else None,
         "query_offset": _attention_offset(raw, query, "token", "head", "dim"),
-        "output_offset": _attention_offset(raw, output, "token", "head", "dim"),
+        "output_offset": _attention_offset(raw, output, "token", "head", "value_dim" if value_parts > 1 else "dim"),
         **({
             "mma_query_offset": _attention_offset(raw, query, "0", "head[:, None]", "reduction[None, :]"),
             "mma_output_offset": _attention_offset(raw, output, "0", "head[:, None]", "dim[None, :]"),

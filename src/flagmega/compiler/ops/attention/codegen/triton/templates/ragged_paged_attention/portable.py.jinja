@@ -1,56 +1,10 @@
 # flagmega-kernel: ragged_paged_attention/portable platform=generic
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% from "kernels/attention/ragged_paged_attention/_index_bound.py.jinja" import index_bound %}
+{% from "kernels/attention/ragged_paged_attention/_kv_load.py.jinja" import coordinates, load_value %}
 {% if render_calls | default([]) | selectattr("kv_quant", "defined") | selectattr("kv_quant", "equalto", "nvfp4_g16") | list %}
 from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_nvfp4 import load_nvfp4_kv as _load_nvfp4_kv
 {% endif %}
-{% macro coordinates(call) %}
-{% if call.indices %}
-        lane = begin + row
-        position = tl.load({{ call.indices }} + ({{ call.index_offset }}), lane < {{ call.index_width }}, other=-1)
-        valid = (lane < {{ call.index_width }}) & (position >= 0) & (position < prefix)
-{% else %}
-        position = begin + row
-        valid = (position < prefix){{ " & (row < " ~ call.softmax_block ~ ")" if call.online else "" }}
-{% endif %}
-        page = tl.load({{ call.pages }} + lo * {{ call.page_width }} + position // {{ call.block }}, valid, other=0)
-        plane = (page.to(tl.int64) * {{ call.layers }} + {{ call.layer }}) * 2 * {{ call.storage_rows * call.heads * call.width }}
-        row_index = (position % {{ call.block }}) * {{ call.heads }} + kv_head
-        mask = valid[:, None] & (dim[None, :] < {{ call.width }})
-{% if (call.kv_quant | default(none)) == "nvfp4_g16" %}
-        key = _load_nvfp4_kv({{ call.cache }} + plane[:, None], row_index, dim, mask, {{ call.block * call.heads }})
-{% else %}
-        address = (plane + row_index * {{ call.width }})[:, None] + dim[None, :]
-        key = tl.load({{ call.cache }} + address, mask, other=0)
-{% if call.quantized_cache %}
-{% if (call.kv_quant | default(none)) == "fp8_e4m3" %}
-        scale_index = row_index[:, None]
-{% else %}
-        scale_index = row_index[:, None] * {{ call.width // 64 }} + dim[None, :] // 64
-{% endif %}
-        scale_base = ({{ call.cache }} + plane + {{ call.block * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
-        key = key.to({{ "tl.float8e4nv" if (call.kv_quant | default(none)) == "fp8_e4m3" else "tl.int8" }}, bitcast=True).to(tl.float32) * tl.load(scale_base[:, None] + scale_index, mask, other=0)
-{% else %}
-        key = key.to(tl.float32)
-{% endif %}
-{% endif %}
-{% endmacro %}
-{% macro load_value(call) %}
-{% if (call.kv_quant | default(none)) == "nvfp4_g16" %}
-        value = _load_nvfp4_kv(
-            {{ call.cache }} + plane[:, None] + {{ call.storage_rows * call.heads * call.width }},
-            row_index, dim, mask, {{ call.block * call.heads }},
-        )
-{% else %}
-        value = tl.load({{ call.cache }} + address + {{ call.storage_rows * call.heads * call.width }}, mask, other=0)
-{% if call.quantized_cache %}
-        value_scale_base = ({{ call.cache }} + plane + {{ (call.storage_rows + call.block) * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
-        value = value.to({{ "tl.float8e4nv" if (call.kv_quant | default(none)) == "fp8_e4m3" else "tl.int8" }}, bitcast=True).to(tl.float32) * tl.load(value_scale_base[:, None] + scale_index, mask, other=0)
-{% else %}
-        value = value.to(tl.float32)
-{% endif %}
-{% endif %}
-{% endmacro %}
 {% macro short_prefix_scores(call, suffix, begin) %}
     pos{{ suffix }} = {{ begin }} + tl.arange(0, {{ call.short_prefix_tile }})
     live{{ suffix }} = pos{{ suffix }} < prefix
@@ -69,10 +23,10 @@ from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_nvfp4 
     score{{ suffix }} = tl.sum(key{{ suffix }}.to(tl.float32) * _q_fold[None, :], 1) * {{ call.scale }}
     score{{ suffix }} = tl.where(live{{ suffix }}, score{{ suffix }}, -float("inf"))
 {% endmacro %}
-{% macro attend_short(call) %}
+{% macro attend_short_stripes(call, stripes) %}
+{% set chunks = stripes * 4 %}
 {% set rows_per_warp = 4 if call.width == 64 and not call.cooperative_single_token else 2 %}
 {% set columns_per_warp = 32 // rows_per_warp %}
-    if prefix <= {{ 2 * call.short_prefix_tile }}:
 {% if call.block >= 2 * call.short_prefix_tile %}
         short_page = tl.load({{ call.pages }} + lo * {{ call.page_width }}, prefix > 0, other=0)
         short_plane = (short_page.to(tl.int64) * {{ call.layers }} + {{ call.layer }}) * 2 * {{ call.storage_rows * call.heads * call.width }}
@@ -83,13 +37,17 @@ from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_nvfp4 
         _values_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 1, 8], [1, {{ rows_per_warp }}, {{ columns_per_warp }}], [1, {{ num_warps }}, 1], [2, 1, 0])
         _q_fold = tle.gpu.set_layout(query, tle.gpu.SlicedEncoding(0, _fold_layout))
 {{ short_prefix_scores(call, "lo", 0) | indent(4, true) }}
+{% if stripes == 2 %}
 {{ short_prefix_scores(call, "hi", call.short_prefix_tile) | indent(4, true) }}
         scores = tl.reshape(tl.trans(tl.join(scorelo, scorehi)), (8, 32))
+{% else %}
+        scores = tl.reshape(scorelo, (4, 32))
+{% endif %}
         scores = tle.gpu.set_layout(scores, _tiles_layout)
-        chunk = tl.arange(0, 8)
+        chunk = tl.arange(0, {{ chunks }})
         tile_maxima = tl.max(scores, 1)
         running_maxima = tile_maxima
-        for stride in tl.static_range(3):
+        for stride in tl.static_range({{ 3 if stripes == 2 else 2 }}):
             prior_chunk = tl.maximum(chunk - (1 << stride), 0)
             running_maxima = tl.maximum(running_maxima, tl.gather(running_maxima, prior_chunk, 0))
         safe_maxima = tl.where(running_maxima == -float("inf"), 0.0, running_maxima)
@@ -98,32 +56,55 @@ from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_nvfp4 
         scale = tl.exp(prev_maxima - safe_maxima)
         mass = tl.sum(tl.exp(scores - safe_maxima[:, None]), 1)
         denominator = 0.0
-        for i in tl.static_range(8):
+        for i in tl.static_range({{ chunks }}):
             i_prefix = tl.full((1,), i, tl.int32)
             scale_value = tl.sum(tl.gather(scale, i_prefix, 0), 0)
             mass_value = tl.sum(tl.gather(mass, i_prefix, 0), 0)
             denominator = denominator * scale_value + mass_value
         maximum = tl.max(tile_maxima, 0)
         safe_denom = tl.where(denominator > 0.0, denominator, 1.0)
-        accumulator = tl.full(({{ call.tile_d }},), 0, tl.float32)
-{% for side in ("lo", "hi") %}
+        accumulator = tl.full(({{ call.value_tile | default(call.tile_d) }},), 0, tl.float32)
+{% for side in (("lo", "hi") if stripes == 2 else ("lo",)) %}
         p_{{ side }} = tl.where(live{{ side }}, tl.exp(score{{ side }} - maximum) / safe_denom, 0.0).to({{ call.query_dtype }}).to(tl.float32)
+{% if call.value_parts | default(1) > 1 %}
+        value_address_{{ side }} = (plane{{ side }} + row{{ side }} * {{ call.width }})[:, None] + value_dim[None, :]
+        v_ptr_{{ side }} = tle.gpu.set_layout({{ call.cache }} + value_address_{{ side }} + {{ call.storage_rows * call.heads * call.width }}, _fold_layout)
+        v_{{ side }} = tl.load(v_ptr_{{ side }}, live{{ side }}[:, None] & (value_dim[None, :] < {{ call.width }}), other=0).to(tl.float32)
+{% else %}
         v_ptr_{{ side }} = tle.gpu.set_layout({{ call.cache }} + addr{{ side }} + {{ call.storage_rows * call.heads * call.width }}, _fold_layout)
         v_{{ side }} = tl.load(v_ptr_{{ side }}, mask{{ side }}, other=0).to(tl.float32)
-        weighted_{{ side }} = tl.reshape(p_{{ side }}[:, None] * v_{{ side }}, (4, 32, {{ call.tile_d }}))
+{% endif %}
+        weighted_{{ side }} = tl.reshape(p_{{ side }}[:, None] * v_{{ side }}, (4, 32, {{ call.value_tile | default(call.tile_d) }}))
         weighted_{{ side }} = tle.gpu.set_layout(weighted_{{ side }}, _values_layout)
         sums_{{ side }} = tl.sum(weighted_{{ side }}, 1)
-        ordered_{{ side }} = tl.reshape(tl.trans(sums_{{ side }}), ({{ call.tile_d }}, 2, 2))
+        ordered_{{ side }} = tl.reshape(tl.trans(sums_{{ side }}), ({{ call.value_tile | default(call.tile_d) }}, 2, 2))
         even_{{ side }}, odd_{{ side }} = tl.split(ordered_{{ side }})
         pv0_{{ side }}, pv2_{{ side }} = tl.split(even_{{ side }})
         pv1_{{ side }}, pv3_{{ side }} = tl.split(odd_{{ side }})
         accumulator = (((accumulator + pv0_{{ side }}) + pv1_{{ side }}) + pv2_{{ side }}) + pv3_{{ side }}
 {% endfor %}
+{% endmacro %}
+{% macro attend_short(call) %}
+{% if call.width == 64 and not call.cooperative_single_token %}
+    if prefix <= {{ call.short_prefix_tile }}:
+{{ attend_short_stripes(call, 1) }}
+    elif prefix <= {{ 2 * call.short_prefix_tile }}:
+{% else %}
+    if prefix <= {{ 2 * call.short_prefix_tile }}:
+{% endif %}
+{{ attend_short_stripes(call, 2) }}
     else:
 {% endmacro %}
 {% macro attend(call) %}
-    token = task // {{ call.query_heads }}
-    head = task % {{ call.query_heads }}
+{% if call.value_parts | default(1) > 1 %}
+    head_task = task // {{ call.value_parts }}
+    value_dim = (task % {{ call.value_parts }}) * {{ call.value_tile }} + tl.arange(0, {{ call.value_tile }})
+    split_fold_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 8], [4, 8], [{{ num_warps }}, 1], [1, 0])
+{% else %}
+    head_task = task
+{% endif %}
+    token = head_task // {{ call.query_heads }}
+    head = head_task % {{ call.query_heads }}
     kv_head = head // {{ call.query_heads // call.heads }}
     lo = 0
 {% if call.sequences not in (1, "1") %}
@@ -188,7 +169,7 @@ from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_nvfp4 
     tl.device_assert(denominator > 0.0, "Sparse paged attention selected no visible key")
 {% endif %}
     # The normalized-probability contract rounds probabilities before PV.
-    accumulator = tl.full(({{ call.tile_d }},), 0, tl.float32)
+    accumulator = tl.full(({{ call.value_tile | default(call.tile_d) }},), 0, tl.float32)
     for begin in tl.range(0, kv_limit, {{ call.tile_kv }}):
 {{ coordinates(call) }}
         score = tl.sum(key * query[None, :], 1) * {{ call.scale }}
@@ -199,7 +180,7 @@ from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_nvfp4 
         accumulator += tl.sum(probability[:, None] * value, 0)
 {% endif %}
 {% endfilter %}
-    tl.store({{ call.output }} + ({{ call.output_offset }}), accumulator, dim < {{ call.width }})
+    tl.store({{ call.output }} + ({{ call.output_offset }}), accumulator, {{ "value_dim" if call.value_parts | default(1) > 1 else "dim" }} < {{ call.width }})
 {% endmacro %}
 {% for call in render_calls | default([]) %}
 {% if call.family == "ragged_paged_attention" and call.variant in ("portable", "indexed_bounded") %}
@@ -211,7 +192,7 @@ def {{ call.symbol }}({{ call.signature }}):
     for task in tl.range(block, {{ call.query_heads }}, blocks_xy * tl.num_programs(2)):
 {{ attend(call) | indent(4, true) }}
 {% elif tile_grid_stride | default(false) %}
-    for task in tl.range(tl.program_id(0), ({{ call.tokens }}) * {{ call.query_heads }}, tl.num_programs(0)):
+    for task in tl.range(tl.program_id(0), ({{ call.tokens }}) * {{ call.query_heads }} * {{ call.value_parts | default(1) }}, tl.num_programs(0)):
 {{ attend(call) | indent(4, true) }}
 {% else %}
     task = tl.program_id(0)

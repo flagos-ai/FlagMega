@@ -16,6 +16,7 @@ from flagmega.compiler.core.codegen.triton.families.selection.core import (
     register_triton_candidate_provider,
 )
 from flagmega.compiler.ops.attention.codegen.triton.decode_tasks import (
+    normalized_value_parts,
     prepare_cooperative_decode,
     propose_decode_tasks,
 )
@@ -117,7 +118,6 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
             (candidate,), candidate.id, selection_kind="semantic_tir"
         )
 
-
 def _propose_paged_attention(node, context):
     if context is None or not direct_paged_attention_supported(node, context.module):
         return None
@@ -141,7 +141,7 @@ def _propose_paged_attention(node, context):
         impl for impl in context.implementations("ragged_paged_attention", node=node)
         if impl.variant == "portable" or (impl.variant == "local" and config.kv_quant != "fp8_e4m3")
     )
-    params = {}
+    params = {"normalized_value_parts": normalized_value_parts(node, context, query, seq, candidates)}
     hardware = getattr(context.target, "hardware", None)
     if hardware is not None and candidates:
         from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
@@ -160,8 +160,8 @@ def _propose_paged_attention(node, context):
         if rule is not None and rule.candidate.tile_n > 0:
             params["tile_kv"] = int(rule.candidate.tile_n)
     return propose_decode_tasks(
-        node, context, "ragged_paged_attention", query.shape[seq], heads=query.shape[head].fixed_value,
-        implementations=candidates, parameters=params,
+        node, context, "ragged_paged_attention", query.shape[seq], implementations=candidates,
+        heads=query.shape[head].fixed_value * params["normalized_value_parts"], parameters=params,
     )
 
 

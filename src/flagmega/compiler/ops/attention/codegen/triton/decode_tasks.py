@@ -5,9 +5,9 @@
 from dataclasses import replace
 
 from flagmega.compiler.core.codegen.triton.families.selection.core import TritonCandidateProposal, propose_ragged
-from flagmega.ir import RefType, get_definition
+from flagmega.ir import DType, RefType, VectorType, get_definition
 from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh, with_execution_mesh
-from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
+from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, paged_attention_state_config_from_type
 from flagmega.ir.schemas.states.speculative_verify import is_transactional_verify
 from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.distributed_type import placement_from_data
@@ -67,6 +67,26 @@ def _has_uniform_entry_grid(context):
         node.metadata.get("cooperative_single_token") is True or effective_execution_mesh(module, node) is None
         for node in module.nodes
     )
+
+
+def normalized_value_parts(node, context, query, seq_axis, candidates):
+    """Select disjoint value tiles for ordinary normalized singleton decode."""
+    parts = int(candidates[0].parameters.get("normalized_value_parts", 1)) if candidates else 1
+    if (
+        parts not in (2, 4) or query.shape[seq_axis].value != 1 or len(node.inputs) != 3
+        or node.metadata.get("kernel_program_kind") != "ordinary"
+        or node.metadata.get("cooperative_single_token") is True
+        or node.attrs.get("probability_rounding") == "online_bf16"
+    ):
+        return 1
+    q_dtype = query.dtype.elem_type if isinstance(query.dtype, VectorType) else query.dtype
+    state = paged_attention_state_config_from_type(context.module.node_map[node.inputs[1]].type)
+    if (
+        q_dtype is DType.BFLOAT16 and state.is_singleton_ragged
+        and state.cache_dtype is DType.BFLOAT16 and state.head_dim == 64
+    ):
+        return parts
+    return 1
 
 
 def propose_decode_tasks(node, context, family, tokens, *, heads=1, implementations=None, parameters=None):

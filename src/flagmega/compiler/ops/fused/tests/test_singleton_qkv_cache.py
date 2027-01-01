@@ -87,11 +87,14 @@ def test_sm90_singleton_qkv_cache_regions_keep_ref_identity(advance, input_norm,
     attention_index = kernels.index(qkv[0]) + 1
     attention_kernel = kernels[attention_index]
     assert attention_kernel["launch_pdl"]
+    assert attention_kernel["grid"] == [4 * query_heads, 1, 1]
     attention_source = artifact / "program_sources" / f"{attention_kernel['entry_symbol']}.py"
     source_text = attention_source.read_text()
     assert "ragged_paged_attention/portable" in source_text
     assert "griddepcontrol.wait" in source_text
-    assert "if prefix <= 256:" in source_text
+    assert "if prefix <= 128:" in source_text
+    assert "elif prefix <= 256:" in source_text
+    assert "value_dim = (task % 4) * 16" in source_text
     assert "BlockEncoding([1, 8], [4, 8]" in source_text
     state_aliases = manifest["codegen"]["runtime_binding"]["call_abi"]["result_aliases"]
     assert {item["parameter"] for item in state_aliases} == {
