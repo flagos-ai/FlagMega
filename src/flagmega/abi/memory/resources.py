@@ -49,6 +49,9 @@ class ResourceContract:
     diagnostic_resources: BoundDiagnosticEntry | None = None
     # Some backends use a separate unified-buffer and launch ABI.
     uses_gpu_occupancy: bool = True
+    # Backends whose Triton build has no distributed runtime module may launch
+    # without DistributedRtContext; others still fail fast when it is missing.
+    allow_missing_distributed_runtime: bool = False
 
     def __post_init__(self) -> None:
         positive = (

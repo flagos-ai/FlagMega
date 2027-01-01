@@ -492,4 +492,5 @@ def gather_rows_call(raw):
     return {
         "source": _pointer(source), "indices": _pointer(indices), "result": _pointer(result),
         "width": width, "tile": min(256, _next_power_of_two(width)), "tokens": emit_active_extent(source["abi"], 0),
+        "rows": emit_active_extent(indices["abi"], 0),
     }

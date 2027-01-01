@@ -190,7 +190,7 @@ def _base_context(call: dict[str, object], **extra: object) -> dict[str, object]
             KernelTemplateSpec("gather_rows", "portable"),
             {
                 "family": "gather_rows", "variant": "portable", "symbol": "k_gr", "signature": "s, i, r",
-                "source": "s", "indices": "i", "result": "r", "tokens": "8", "width": 64, "tile": 64,
+                "source": "s", "indices": "i", "result": "r", "rows": "1", "tokens": "8", "width": 64, "tile": 64,
             },
             "gather_rows_kernel",
         ),
@@ -198,7 +198,7 @@ def _base_context(call: dict[str, object], **extra: object) -> dict[str, object]
             KernelTemplateSpec("rotary_positions", "portable"),
             {
                 "family": "rotary_positions", "variant": "portable", "symbol": "k_rp", "signature": "p, c, s",
-                "positions": "p", "cos": "c", "sin": "s", "table": None, "has_table": False,
+                "positions": "p", "cos": "c", "sin": "s", "rows": "4", "table": None, "has_table": False,
                 "positions_in_table": 0, "width": 64, "tile": 64, "theta": "10000.0",
                 "log2_theta": "13.287712", "scale": "1.0", "accurate": False, "frequencies_tuple": (),
             },
@@ -208,7 +208,7 @@ def _base_context(call: dict[str, object], **extra: object) -> dict[str, object]
             KernelTemplateSpec("rotary_positions", "portable", "listenai", "nebula"),
             {
                 "family": "rotary_positions", "variant": "portable", "symbol": "k_rp_ln", "signature": "p, c, s",
-                "positions": "p", "cos": "c", "sin": "s", "table": None, "has_table": False,
+                "positions": "p", "cos": "c", "sin": "s", "rows": "4", "table": None, "has_table": False,
                 "positions_in_table": 0, "width": 64, "tile": 64, "theta": "10000.0",
                 "log2_theta": "13.287712", "scale": "1.0", "accurate": True, "frequencies_tuple": (),
             },

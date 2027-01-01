@@ -75,7 +75,7 @@ alias = "_gather_rows_kernel"
 family = "gather_rows"
 variant = "portable"
 use_kernel_decorator = true
-operands = ["source", "indices", "result", "tokens"]
+operands = ["source", "indices", "result", "rows", "tokens"]
 kwargs = { WIDTH = "width", TILE = "tile" }
 
 [[shared_templates]]

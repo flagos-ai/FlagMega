@@ -16,6 +16,8 @@ def {{ call.symbol }}({{ call.signature }}):
 {% else %}
     embedding_row = _flagmega_task_index.to(tl.int32)
 {% endif %}
+{% elif tile_grid_stride | default(false) %}
+    for embedding_row in tl.range(tl.program_id(0), {{ call.active_rows | default(call.rows) }}, tl.num_programs(0)):
 {% else %}
     for embedding_row in range({{ call.active_rows | default(call.rows) }}):
 {% endif %}

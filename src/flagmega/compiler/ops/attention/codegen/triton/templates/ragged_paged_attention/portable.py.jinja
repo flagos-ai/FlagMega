@@ -54,7 +54,12 @@ from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_nvfp4 
 {% if call.family == "ragged_paged_attention" and call.variant == "portable" %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
+{% if tile_grid_stride | default(false) %}
+    for task in tl.range(tl.program_id(0), ({{ call.tokens }}) * {{ call.query_heads }}, tl.num_programs(0)):
+{% else %}
     task = tl.program_id(0)
+{% endif %}
+{% filter indent(4 if tile_grid_stride | default(false) else 0, true) %}
     token = task // {{ call.query_heads }}
     head = task % {{ call.query_heads }}
     kv_head = head // {{ call.query_heads // call.heads }}
@@ -122,6 +127,7 @@ def {{ call.symbol }}({{ call.signature }}):
         accumulator += tl.sum(probability[:, None] * value, 0)
 {% endif %}
     tl.store({{ call.output }} + ({{ call.output_offset }}), accumulator, dim < {{ call.width }})
+{% endfilter %}
 
 
 {% endif %}

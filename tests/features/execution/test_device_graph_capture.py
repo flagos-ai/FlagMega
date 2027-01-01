@@ -196,14 +196,18 @@ def test_runtime_hal_dispatches_without_vendor_hardcoding():
         AscendDeviceHal,
         EnflameDeviceHal,
         NvidiaDeviceHal,
+        TsingmicroDeviceHal,
         accelerator_device_types,
         device_hal_for_type,
     )
 
-    assert ACCELERATOR_TYPES == accelerator_device_types() == frozenset({"cuda", "npu", "gcu"})
+    assert ACCELERATOR_TYPES == accelerator_device_types() == frozenset(
+        {"cuda", "npu", "gcu", "txda"}
+    )
     assert isinstance(device_hal_for_type("cuda"), NvidiaDeviceHal)
     assert isinstance(device_hal_for_type("npu"), AscendDeviceHal)
     assert isinstance(device_hal_for_type("gcu"), EnflameDeviceHal)
+    assert isinstance(device_hal_for_type("txda"), TsingmicroDeviceHal)
     assert device_hal_for_type("cpu") is None
     assert not (Path(hal.__file__).resolve().parent.parent / "core" / "device_backend.py").exists()
 

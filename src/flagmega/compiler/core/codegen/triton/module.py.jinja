@@ -10,7 +10,7 @@ from triton.language.extra import libdevice
 {% if function_offset_tables | default(()) %}
 FLAGMEGA_FUNCTION_OFFSET_TABLES = {{ function_offset_tables }}
 {% endif %}
-{% if use_tle | default(false) %}
+{% if use_tle | default(false) or tile_grid_stride | default(false) %}
 import triton.experimental.tle.language as tle
 
 {% endif %}

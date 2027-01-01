@@ -89,7 +89,9 @@ for rms_apply_start in tl.range(
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-{% if call.row_tile_task | default(false) %}
+{% if tile_grid_stride | default(false) %}
+    for rms_outer_index in tl.range(tl.program_id(0), {{ call.active_outer | default(call.outer_capacity) }}, tl.num_programs(0)):
+{% elif call.row_tile_task | default(false) %}
     for rms_outer_index in tl.range(tl.program_id(0), tl.minimum(tl.program_id(0) + 1, {{ call.active_outer | default(call.outer_capacity) }})):
 {% elif call.task_partition is defined and tasks_per_owner | default(1) > 1 %}
     _rms_row_start = _flagmega_task_index.to(tl.int32) * {{ call.task_partition.task_extent }}
@@ -130,7 +132,9 @@ def {{ call.symbol }}({{ call.signature }}):
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-{% if call.task_partition is defined and tasks_per_owner | default(1) > 1 %}
+{% if tile_grid_stride | default(false) %}
+    for ln_outer_index in tl.range(tl.program_id(0), {{ call.active_outer | default(call.outer_capacity) }}, tl.num_programs(0)):
+{% elif call.task_partition is defined and tasks_per_owner | default(1) > 1 %}
     _ln_row_start = _flagmega_task_index.to(tl.int32) * {{ call.task_partition.task_extent }}
     for ln_outer_index in tl.range(_ln_row_start, tl.minimum(_ln_row_start + {{ call.task_partition.task_extent }}, {{ call.active_outer | default(call.outer_capacity) }})):
 {% else %}
