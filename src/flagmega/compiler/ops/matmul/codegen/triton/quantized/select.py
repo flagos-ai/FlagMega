@@ -318,20 +318,9 @@ def quantized_matmul_call(raw):
     if scheme in ("ascend_q4_vocab", "ascend_q4_narrow", "q6_k_projection", "iq4_xs_prepared", "q5_k_ds4_prepared"):
         return _encode_prepared_gemv(scheme, raw, source, result, width, k)
     if scheme == "native_packed_gemv":
-        codes = _buffer(raw, "inputs", "rhs")
-        return {
-            "width": width, "k": k, "tile": params["gemv_tile_n"],
-            "tokens": emit_active_extent(result["abi"], 0),
-            "active_columns": emit_active_extent(result["abi"], 1),
-            "encoding": params["encoding"],
-            "mode": raw["semantic_attrs"].get("activation_quantization", "none"),
-            "source_ptr": _pointer(source),
-            "source_row_stride": source["abi"]["scalar_storage_strides"][0],
-            "weight_ptr": _pointer(codes),
-            "weight_row_stride": codes["abi"]["scalar_storage_strides"][0],
-            "output_ptr": _pointer(result),
-            "output_row_stride": result["abi"]["scalar_storage_strides"][0],
-        }
+        from flagmega.compiler.ops.matmul.codegen.triton.quantized.q6_k_projection import encode_native_projection
+
+        return encode_native_projection(raw, params, source, result, width, k)
     if scheme == "dp4a":
         codes = _buffer(raw, "inputs", "rhs")
         tile = params.get("dp4a_tile_n", params.get("tile_n", 4))
@@ -344,11 +333,15 @@ def quantized_matmul_call(raw):
         if schedule in ("pipelined_cs", "pipelined_nc"):
             simt_k128_order = True
         exact_div = bool(params.get("exact_div", True))
+        source_row_stride = source["abi"]["scalar_storage_strides"][0]
+        weight_alignment = codes["abi"].get("alignment_bytes", 1)
         return {
             "width": width, "k": k, "tile": tile, "tiles": width // tile,
             "tokens": emit_active_extent(result["abi"], 0),
-            "num_warps": num_warps, "weight_alignment": 8,
-            "wide_source": source["abi"]["scalar_dtype"] == "float32",
+            "num_warps": num_warps, "weight_alignment": 8 if weight_alignment % 8 == 0 else 1,
+            "wide_source": (source["abi"]["scalar_dtype"] == "float32"
+                            and source["abi"].get("alignment_bytes", 1) % 16 == 0
+                            and source_row_stride % 4 == 0),
             "schedule": schedule,
             "simt_k128_order": simt_k128_order,
             "exact_div": exact_div,

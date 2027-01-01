@@ -175,10 +175,10 @@ def test_sm90_q6_k_projection_prepares_only_explicit_q8_1(tmp_path, mode):
 
 @pytest.mark.parametrize(("k", "n", "mode", "tile"), [
     (2048, 32, "ggml_q8_1_fp32", 1),
-    (8192, 260, "ggml_q8_1_fp32", 1),
-    (4096, 2048, "ggml_q8_1_fp32", 4),
+    (8192, 260, "ggml_q8_1_fp32", "dp4a"),
+    (4096, 2048, "ggml_q8_1_fp32", "dp4a"),
     (2048, 512, "ggml_q8_1_fp32", 2),
-    (2048, 8192, "ggml_q8_1_fp32", 16),
+    (2048, 8192, "ggml_q8_1_fp32", "dp4a"),
     (2048, 8192, "none", None),
     (8192, 260, "none", None),
     (2048, 32, "none", None),
@@ -201,7 +201,11 @@ def test_sm90_iq4_xs_prepares_activations_for_scheduled_projections(tmp_path, k,
 
     module = Projection(dialect="high_level", stage="imported", entry="main").build()
     source = _compile_source(module, "nvidia-sm90", tmp_path)
-    if tile is not None:
+    if tile == "dp4a":
+        assert "# flagmega-kernel: quantized_matmul/nvidia_dp4a" in source
+        assert '"pipelined_cs"' in source
+        assert "PHASE='prepare'" not in source
+    elif tile is not None:
         assert "# flagmega-kernel: quantized_matmul/sm90_iq4_xs_prepared" in source
         assert "PHASE='prepare'" in source and "PHASE='gemv'" in source
         assert f"TILE_N={tile}, WEIGHT_ROW_STRIDE=" in source
@@ -213,7 +217,8 @@ def test_sm90_iq4_xs_prepares_activations_for_scheduled_projections(tmp_path, k,
     (8193, 2048, "ggml_q8_1_ds4", 16),
     (8193, 2048, "ggml_q8_1_fp32", None),
     (4096, 2048, "ggml_q8_1_ds4", None),
-    (260, 8192, "ggml_q8_1_ds4", 8),
+    (260, 8192, "ggml_q8_1_ds4", "dp4a"),
+    (12288, 2048, "ggml_q8_1_ds4", "dp4a"),
     (261, 8192, "ggml_q8_1_ds4", None),
     (260, 8192, "ggml_q8_1_fp32", None),
 ))
@@ -230,7 +235,10 @@ def test_sm90_q5_k_shares_ds4_preparation_for_scheduled_projections(tmp_path, n,
 
     module = Projection(dialect="high_level", stage="imported", entry="main").build()
     source = _compile_source(module, "nvidia-sm90", tmp_path)
-    if tile is not None:
+    if tile == "dp4a":
+        assert "# flagmega-kernel: quantized_matmul/sm90_q5_k_ds4_dp4a" in source
+        assert "PHASE='prepare'" not in source
+    elif tile is not None:
         assert "# flagmega-kernel: quantized_matmul/sm90_q5_k_ds4_prepared" in source
         assert "PHASE='prepare'" in source and "PHASE='gemv'" in source
         assert f"TILE_N={tile}, WEIGHT_ROW_STRIDE=" in source

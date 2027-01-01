@@ -101,7 +101,40 @@ def test_native_projection(tmp_path, encoding, quantization, gated, tasks):
     assert_no_layout_changes(ttgir)
 
 
-def test_q6_k_projection_preserves_q8_rounding_and_output_tail(tmp_path):
+@pytest.mark.parametrize("aligned", [False, True])
+def test_q5_k_dp4a_matches_ds4_rounding(tmp_path, aligned):
+    rows, k = 8, 512
+    generator = torch.Generator().manual_seed(530)
+    source = torch.randn((1, k), generator=generator).cuda()
+    source[:, :32] = 0
+    source[:, 32:64] = torch.tensor([0.5, -0.5, 2.5, -2.5, 127, -127, 63, -63], device="cuda").repeat(4)
+    blocks, _ = packed_rows("Q5_K", rows, k // 256)
+    q4 = torch.from_numpy(blocks).cuda().reshape(rows, k // 256, 144)
+    high = torch.randint(0, 256, (rows, k // 256, 32), dtype=torch.uint8, generator=generator).cuda()
+    packed = torch.cat((q4[..., :16], high, q4[..., 16:]), dim=-1).reshape(rows, -1)
+    row_stride = packed.shape[-1] + (16 if aligned else 3)
+    weight = torch.empty((rows, row_stride), dtype=torch.uint8, device="cuda")
+    weight[:, :packed.shape[-1]] = packed
+    result = torch.full((rows + 3,), float("nan"), device="cuda")
+    call = dict(
+        family="quantized_matmul", variant="sm90_q5_k_ds4_dp4a", signature="source, weight, result",
+        tokens=1, width=rows, k=k, tile=4, local_n_capacity=rows, num_warps=4,
+        source_ptr="source", weight_ptr="weight", output_ptr="result",
+        source_row_stride=k, weight_row_stride=row_stride, output_row_stride=rows,
+        aligned_packed_rows=aligned, wide_source=aligned, schedule="pipelined_cs",
+    )
+    launch(tmp_path, "matmul/quantized_matmul/platforms/nvidia/sm90/q5_k_ds4_dp4a",
+           call, (source, weight, result), tasks=2)
+    expected = block_scaled_linear(
+        source, packed, torch.ones((rows, k // 256), device="cuda"), block_n=1, block_k=256,
+        activation_quantization="ggml_q8_1_ds4", weight_encoding="Q5_K",
+    ).flatten()
+    torch.testing.assert_close(result[:rows], expected, rtol=2e-5, atol=2e-5)
+    assert result[rows:].isnan().all()
+
+
+@pytest.mark.parametrize("aligned_words", [False, True])
+def test_q6_k_projection_preserves_q8_rounding_and_output_tail(tmp_path, aligned_words):
     rows, k = 33, 2048
     generator = torch.Generator().manual_seed(406)
     packed = torch.randint(0, 256, (rows, k // 256, 210), dtype=torch.uint8, generator=generator)
@@ -116,7 +149,7 @@ def test_q6_k_projection_preserves_q8_rounding_and_output_tail(tmp_path):
     call = dict(
         family="quantized_matmul", variant="sm90_q6_k_projection", signature="source, weight, result, prepared",
         width=rows, k=k, tile=16, source_ptr="source", weight_ptr="weight", prepared_ptr="prepared",
-        output_ptr="result", weight_row_stride=weight.shape[-1],
+        output_ptr="result", weight_row_stride=weight.shape[-1], aligned_words=aligned_words,
     )
     layout_checks = []
     for phase, tasks in (("prepare", k // 128), ("gemv", -(-rows // 16))):
@@ -132,7 +165,13 @@ def test_q6_k_projection_preserves_q8_rounding_and_output_tail(tmp_path):
     magnitude = units.abs()
     codes = units.sign() * (magnitude.floor() + (magnitude - magnitude.floor() >= 0.5))
     expected_activation = codes.clamp(-127, 127) * scale.half().float()
-    torch.testing.assert_close(prepared, expected_activation.flatten(), rtol=0, atol=0)
+    if aligned_words:
+        packed_codes = prepared.view(torch.int8)[:k]
+        scales = prepared[k // 4:k // 4 + k // 32]
+        torch.testing.assert_close(packed_codes, codes.clamp(-127, 127).flatten().to(torch.int8), rtol=0, atol=0)
+        torch.testing.assert_close(scales, scale.half().float().flatten(), rtol=0, atol=0)
+    else:
+        torch.testing.assert_close(prepared, expected_activation.flatten(), rtol=0, atol=0)
     values = decode_native_rows(weight, "Q6_K").reshape(rows, -1, 32)
     lanes = torch.zeros_like(values[:, 0])
     for group, activation in enumerate(expected_activation):

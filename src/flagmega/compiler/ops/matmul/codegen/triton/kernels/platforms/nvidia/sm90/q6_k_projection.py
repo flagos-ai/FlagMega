@@ -7,9 +7,11 @@ import triton
 import triton.experimental.tle.language as tle
 import triton.language as tl
 
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm90.q6_k_dot import q6_k_paired_gemv
+
 
 @triton.jit
-def _prepare_q8_1(source, prepared, K: tl.constexpr):
+def _prepare_q8_1(source, prepared, K: tl.constexpr, PACKED: tl.constexpr):
     layout: tl.constexpr = tle.gpu.BlockEncoding([1, 1], [1, 32], [4, 1], [1, 0])
     group_layout: tl.constexpr = tle.gpu.SlicedEncoding(1, layout)
     lane_layout: tl.constexpr = tle.gpu.SlicedEncoding(0, layout)
@@ -22,14 +24,19 @@ def _prepare_q8_1(source, prepared, K: tl.constexpr):
     absolute = tl.abs(units)
     integral = tl.floor(absolute)
     code = tl.where(units < 0, -1.0, 1.0) * (integral + (absolute - integral >= 0.5))
-    value = tl.clamp(code, -127.0, 127.0) * scale.to(tl.float16).to(tl.float32)[:, None]
-    tl.store(prepared + offset, value, offset < K)
+    code = tl.clamp(code, -127.0, 127.0)
+    scale = scale.to(tl.float16).to(tl.float32)
+    if PACKED:
+        tl.store(prepared.to(tl.pointer_type(tl.int8)) + offset, code.to(tl.int8), offset < K)
+        tl.store(prepared + K // 4 + group, scale, group < K // 32)
+    else:
+        tl.store(prepared + offset, code * scale[:, None], offset < K)
 
 
 @triton.jit
 def _gemv(prepared, weight, output, WIDTH: tl.constexpr, K: tl.constexpr, TILE_N: tl.constexpr,
-          WEIGHT_ROW_STRIDE: tl.constexpr):
-    layout: tl.constexpr = tle.gpu.BlockEncoding([1, 1], [1, 32], [4, 1], [1, 0])
+          WEIGHT_ROW_STRIDE: tl.constexpr, WARPS: tl.constexpr):
+    layout: tl.constexpr = tle.gpu.BlockEncoding([1, 1], [1, 32], [WARPS, 1], [1, 0])
     row_layout: tl.constexpr = tle.gpu.SlicedEncoding(1, layout)
     lane_layout: tl.constexpr = tle.gpu.SlicedEncoding(0, layout)
     row = tl.program_id(0) * TILE_N + tle.gpu.set_layout(tl.arange(0, TILE_N), row_layout)
@@ -63,8 +70,12 @@ def _gemv(prepared, weight, output, WIDTH: tl.constexpr, K: tl.constexpr, TILE_N
 
 @triton.jit
 def q6_k_projection(source, weight, output, prepared, WIDTH: tl.constexpr, K: tl.constexpr, TILE_N: tl.constexpr,
-                    WEIGHT_ROW_STRIDE: tl.constexpr, PHASE: tl.constexpr):
+                    WEIGHT_ROW_STRIDE: tl.constexpr, PHASE: tl.constexpr,
+                    ALIGNED_WORDS: tl.constexpr = False, WARPS: tl.constexpr = 4):
+    paired: tl.constexpr = ALIGNED_WORDS and K % 512 == 0
     if PHASE == "prepare":
-        _prepare_q8_1(source, prepared, K)
+        _prepare_q8_1(source, prepared, K, paired)
+    elif paired:
+        q6_k_paired_gemv(prepared, weight, output, WIDTH, K, TILE_N, WEIGHT_ROW_STRIDE, WARPS)
     else:
-        _gemv(prepared, weight, output, WIDTH, K, TILE_N, WEIGHT_ROW_STRIDE)
+        _gemv(prepared, weight, output, WIDTH, K, TILE_N, WEIGHT_ROW_STRIDE, WARPS)

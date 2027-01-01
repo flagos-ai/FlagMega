@@ -20,7 +20,8 @@ from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.common
 
 
 @triton.jit
-def _flagmega_q5_v4_quantize(source, group, u8, active, VECTOR_SOURCE: tl.constexpr):
+def _flagmega_q5_v4_quantize(source, group, u8, active, VECTOR_SOURCE: tl.constexpr,
+                             EXACT_DIV: tl.constexpr):
     ptr = source + group * 32 + u8 * 4
     if VECTOR_SOURCE:
         x0, x1, x2, x3 = tl.inline_asm_elementwise(
@@ -41,29 +42,33 @@ def _flagmega_q5_v4_quantize(source, group, u8, active, VECTOR_SOURCE: tl.conste
     maximum = tl.maximum(tl.maximum(tl.abs(x0), tl.abs(x1)), tl.maximum(tl.abs(x2), tl.abs(x3)))
     for step in tl.static_range(3):
         maximum = tl.maximum(maximum, _flagmega_q5_warp_xor(maximum, 4 >> step))
-    # Correct the reciprocal against amax itself so the rounded seed does not
-    # change half-integer Q8 codes. Both DS4 fields vanish below 2**-31.
-    scale, inv = tl.inline_asm_elementwise(
-        """{
-        .reg .f32 d, reciprocal, neg_max, neg_inv, error;
-        .reg .pred zero;
-        mul.rn.f32 d, $2, 0f3c010204;
-        setp.le.f32 zero, $2, 0f30000000;
-        rcp.approx.ftz.f32 reciprocal, d;
-        neg.f32 neg_max, $2;
-        fma.rn.f32 error, neg_max, reciprocal, 0f42fe0000;
-        mul.rn.f32 error, error, 0f3c010204;
-        fma.rn.f32 reciprocal, reciprocal, error, reciprocal;
-        neg.f32 neg_inv, reciprocal;
-        fma.rn.f32 error, neg_inv, d, 0f3f800000;
-        fma.rn.f32 d, d, error, d;
-        @zero mov.f32 d, 0f00000000;
-        @zero mov.f32 reciprocal, 0f00000000;
-        mov.f32 $0, d;
-        mov.f32 $1, reciprocal;
-        }""",
-        "=f,=f,f", [maximum], dtype=(tl.float32, tl.float32), is_pure=True, pack=1,
-    )
+    if EXACT_DIV:
+        inv = tl.div_rn(127.0, tl.where(maximum > 0.0, maximum, 1.0))
+        scale = tl.where(maximum > 0.0, tl.div_rn(1.0, inv), 0.0)
+    else:
+        # Correct the reciprocal against amax itself so the rounded seed does not
+        # change half-integer Q8 codes. Both DS4 fields vanish below 2**-31.
+        scale, inv = tl.inline_asm_elementwise(
+            """{
+            .reg .f32 d, reciprocal, neg_max, neg_inv, error;
+            .reg .pred zero;
+            mul.rn.f32 d, $2, 0f3c010204;
+            setp.le.f32 zero, $2, 0f30000000;
+            rcp.approx.ftz.f32 reciprocal, d;
+            neg.f32 neg_max, $2;
+            fma.rn.f32 error, neg_max, reciprocal, 0f42fe0000;
+            mul.rn.f32 error, error, 0f3c010204;
+            fma.rn.f32 reciprocal, reciprocal, error, reciprocal;
+            neg.f32 neg_inv, reciprocal;
+            fma.rn.f32 error, neg_inv, d, 0f3f800000;
+            fma.rn.f32 d, d, error, d;
+            @zero mov.f32 d, 0f00000000;
+            @zero mov.f32 reciprocal, 0f00000000;
+            mov.f32 $0, d;
+            mov.f32 $1, reciprocal;
+            }""",
+            "=f,=f,f", [maximum], dtype=(tl.float32, tl.float32), is_pure=True, pack=1,
+        )
     qs = ()
     values = (x0, x1, x2, x3)
     for i in tl.static_range(4):
@@ -107,10 +112,11 @@ def _flagmega_q5_v4_store(ptr, value, mask):
 
 @triton.jit
 def _flagmega_q5_v4_prepare(source, codes, sums, warp, lane, STEP: tl.constexpr,
-                            WARPS: tl.constexpr, VECTOR_SOURCE: tl.constexpr, active):
+                            WARPS: tl.constexpr, VECTOR_SOURCE: tl.constexpr, active,
+                            EXACT_DIV: tl.constexpr):
     u8 = lane & 7
     group = (STEP * WARPS + warp) * 4 + (lane >> 3)
-    packed, ds = _flagmega_q5_v4_quantize(source, group, u8, active, VECTOR_SOURCE)
+    packed, ds = _flagmega_q5_v4_quantize(source, group, u8, active, VECTOR_SOURCE, EXACT_DIV)
     pair, block, part, parity = group >> 4, (group >> 3) & 1, (group >> 1) & 3, group & 1
     # The parity XOR gives the four 8-lane producers different banks while
     # retaining consecutive uint64 addresses in each consumer half-warp.
@@ -258,6 +264,7 @@ def _flagmega_q5_k_dp4a_v4_tile(
 
     inject_result=None, UP_RANK: tl.constexpr = 0, DOWN_SCALE: tl.constexpr = 1.,
     INJECT_IN_SCALE: tl.constexpr = 1., INJECT_OUT_SCALE: tl.constexpr = 1.,
+    EXACT_DIV: tl.constexpr = False, WEIGHT_ROW_STRIDE: tl.constexpr = 0,
 ):
     tl.static_assert(K > 0 and K % 512 == 0)
     SPLIT_K: tl.constexpr = max(1, WARPS // TILE_N)
@@ -265,6 +272,7 @@ def _flagmega_q5_k_dp4a_v4_tile(
     tl.static_assert(WARPS * ROWS == TILE_N * SPLIT_K and (K // 512) % SPLIT_K == 0)
     BLOCKS: tl.constexpr = K // 256
     LOCAL_PAIRS: tl.constexpr = (K // 512) // SPLIT_K
+    STRIDE: tl.constexpr = WEIGHT_ROW_STRIDE or BLOCKS * 176
     layout: tl.constexpr = tle.gpu.BlockEncoding([1, 1], [1, 32], [WARPS, 1], [1, 0])
     warp = tle.gpu.set_layout(tl.arange(0, WARPS), tle.gpu.SlicedEncoding(1, layout))[:, None]
     lane = tle.gpu.set_layout(tl.arange(0, 32), tle.gpu.SlicedEncoding(0, layout))[None, :]
@@ -279,20 +287,20 @@ def _flagmega_q5_k_dp4a_v4_tile(
     results = tle.gpu.local_ptr(output, (0,))
     row_start = (warp // SPLIT_K) * ROWS
     first_pair = (warp % SPLIT_K) * LOCAL_PAIRS
-    blk = weight + weight_row + (row_start * BLOCKS + 2 * first_pair + (lane >> 4)) * 176
+    blk = weight + weight_row + row_start * STRIDE + (2 * first_pair + (lane >> 4)) * 176
     hi = blk + 16 + (lane & 3) * 8
     lo = blk + 48 + (lane & 15) * 8
     bases = (blk, hi, lo)
     weights = ()
     for row in tl.static_range(ROWS):
         if ALIGNED and PREFETCH == "l1":
-            _flagmega_q5_v4_prefetch(blk, active, row * BLOCKS * 176)
-            _flagmega_q5_v4_prefetch(lo, active, row * BLOCKS * 176)
+            _flagmega_q5_v4_prefetch(blk, active, row * STRIDE)
+            _flagmega_q5_v4_prefetch(lo, active, row * STRIDE)
         if ALIGNED and PREFETCH == "register":
-            weights += (_flagmega_q5_v4_load(bases, active, row * BLOCKS * 176, ALIGNED, CACHE, HEADER_V4, False),)
+            weights += (_flagmega_q5_v4_load(bases, active, row * STRIDE, ALIGNED, CACHE, HEADER_V4, False),)
     for step in tl.static_range(triton.cdiv(K // 128, WARPS)):
         _flagmega_q5_v4_prepare(source, packed_u32, sums, warp, lane, step, WARPS, VECTOR_SOURCE,
-                                step * WARPS + warp < K // 128)
+                                step * WARPS + warp < K // 128, EXACT_DIV)
     tl.debug_barrier()
 
     part = (lane >> 2) & 3
@@ -304,7 +312,7 @@ def _flagmega_q5_k_dp4a_v4_tile(
         if (pair == 0 and (not ALIGNED or PREFETCH != "register")) or (pair > 0 and not PIPELINE):
             weights = ()
             for row in tl.static_range(ROWS):
-                weights += (_flagmega_q5_v4_load(bases, active, (row * BLOCKS + 2 * pair) * 176,
+                weights += (_flagmega_q5_v4_load(bases, active, row * STRIDE + 2 * pair * 176,
                                                   ALIGNED, CACHE, HEADER_V4),)
         xe = tl.load(packed + pair_id * 64 + lane)
         xo = tl.load(packed + pair_id * 64 + 32 + (lane ^ 8))
@@ -316,13 +324,13 @@ def _flagmega_q5_k_dp4a_v4_tile(
         following = ()
         if PIPELINE and ROWS <= 2 and pair + 1 < LOCAL_PAIRS:
             for row in tl.static_range(ROWS):
-                following += (_flagmega_q5_v4_load(bases, active, (row * BLOCKS + 2 * (pair + 1)) * 176,
+                following += (_flagmega_q5_v4_load(bases, active, row * STRIDE + 2 * (pair + 1) * 176,
                                                     ALIGNED, CACHE, HEADER_V4, False),)
         updated = ()
         for row in tl.static_range(ROWS):
             updated += (_flagmega_q5_v4_dot(weights[row], part, q8, ds, acc[row]),)
             if PIPELINE and ROWS > 2 and pair + 1 < LOCAL_PAIRS:
-                following += (_flagmega_q5_v4_load(bases, active, (row * BLOCKS + 2 * (pair + 1)) * 176,
+                following += (_flagmega_q5_v4_load(bases, active, row * STRIDE + 2 * (pair + 1) * 176,
                                                     ALIGNED, CACHE, HEADER_V4, False),)
         acc = updated
         weights = following

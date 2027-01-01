@@ -398,6 +398,17 @@ operands = ["source_ptr", "weight_ptr", "output_ptr", "prepared_ptr"]
 kwargs = { WIDTH = "width", K = "k", TILE_N = "tile", WEIGHT_ROW_STRIDE = "weight_row_stride", PHASE = "$native_phase", ALIGNED_WORDS = "aligned_words" }
 
 [[template_recipes]]
+path = "kernels/matmul/quantized_matmul/platforms/nvidia/sm90/q5_k_ds4_dp4a.py.jinja"
+kind = "native_call"
+header = "quantized_matmul/sm90_q5_k_ds4_dp4a platform=nvidia architecture=sm90"
+module = "flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm90.q5_k_ds4_dp4a"
+symbol = "q5_k_ds4_dp4a"
+family = "quantized_matmul"
+variant = "sm90_q5_k_ds4_dp4a"
+operands = ["source_ptr", "weight_ptr", "output_ptr", "tokens"]
+kwargs = { WIDTH = "width", K = "k", TILE_N = "tile", WARPS = "num_warps", SOURCE_ROW_STRIDE = "source_row_stride", WEIGHT_ROW_STRIDE = "weight_row_stride", OUTPUT_ROW_STRIDE = "output_row_stride", ALIGNED = "aligned_packed_rows", VECTOR_SOURCE = "wide_source", SCHEDULE = "$schedule" }
+
+[[template_recipes]]
 path = "kernels/matmul/quantized_matmul/platforms/nvidia/sm90/q5_k_ds4_prepared.py.jinja"
 kind = "native_call"
 header = "quantized_matmul/sm90_q5_k_ds4_prepared platform=nvidia architecture=sm90"
@@ -417,7 +428,7 @@ symbol = "q6_k_projection"
 family = "quantized_matmul"
 variant = "sm90_q6_k_projection"
 operands = ["source_ptr", "weight_ptr", "output_ptr", "prepared_ptr"]
-kwargs = { WIDTH = "width", K = "k", TILE_N = "tile", WEIGHT_ROW_STRIDE = "weight_row_stride", PHASE = "$native_phase" }
+kwargs = { WIDTH = "width", K = "k", TILE_N = "tile", WEIGHT_ROW_STRIDE = "weight_row_stride", PHASE = "$native_phase", ALIGNED_WORDS = "aligned_words?False", WARPS = "num_warps?4" }
 
 [[template_recipes]]
 path = "kernels/matmul/quantized_matmul/q6_k_mma.py.jinja"

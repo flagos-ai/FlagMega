@@ -152,6 +152,9 @@ def bind_gemv_schedule(
         "gemv_tile_k": tile_k,
         "compute_num_warps": rule.candidate.num_warps,
     }
+    for key in contract.get("bind_extra_params", ()):
+        if (value := rule.extra_param(key)) is not None:
+            bound[key] = value
     apply_rule_launch_options(rule, bound)
     _record_schedule_signature(
         bound,
