@@ -1,29 +1,64 @@
 # flagmega-kernel: dense_matmul/split_n_gemv platform=ascend architecture=c220
 {% import "entrypoints/_common.py.jinja" as entry with context %}
-{% macro accumulate(call, indent) %}
+{% macro accumulate(call, indent, weight_ptr, weight_off) %}
+{% set x_cast = ".to(tl.float32)" if call.low_precision else "" %}
+{% set w_cast = ".to(tl.float32)" if (call.low_precision or (call.rhs_low_precision | default(false))) else "" %}
 {{ indent }}_fm_k_mask = (_fm_k < {{ call.k }}) & ({{ call.source_active }})
-{{ indent }}_fm_x = tl.load({{ call.source }} + ({{ call.source_offset }}), mask=_fm_k_mask, other=0.0)
-{{ indent }}_fm_w = tl.load({{ call.weight }} + ({{ call.weight_offset_2d }}),
-{{ indent }}                   mask=_fm_n_mask[:, None] & _fm_k_mask[None, :], other=0.0)
+{{ indent }}_fm_x = tl.load({{ call.source }} + ({{ call.source_offset }}), mask=_fm_k_mask, other=0.0){{ x_cast }}
+{{ indent }}_fm_w = tl.load({{ weight_ptr }} + ({{ weight_off }}),
+{{ indent }}                   mask=_fm_n_mask[:, None] & _fm_k_mask[None, :], other=0.0){{ w_cast }}
 {{ indent }}_fm_acc = tl.fma(_fm_w, _fm_x[None, :], _fm_acc)
 {% endmacro %}
 {% for call in render_calls if call.family == "dense_matmul" and call.variant == "split_n_gemv" %}
+{% set rebase_w = call.weight_base_n_stride is defined and call.weight_base_n_stride is not none %}
+{% if rebase_w %}
+{% set wide_idx = false %}
+{% elif call.wide_weight_index is defined %}
+{% set wide_idx = call.wide_weight_index %}
+{% else %}
+{% set padded_n = ((call.n + call.tile_n - 1) // call.tile_n) * call.tile_n %}
+{% set padded_k = ((call.k + call.block_k - 1) // call.block_k) * call.block_k %}
+{% set wide_idx = padded_n * padded_k >= 2147483648 %}
+{% endif %}
+{% set weight_ptr = "_fm_w_ptr" if rebase_w else call.weight %}
+{% set weight_off = call.weight_tile_offset_2d if rebase_w else call.weight_offset_2d %}
 {{ entry.kernel_decorator(call, prefer_inline=true) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
     _fm_base_n = tl.program_id(0) * {{ call.tile_n }}
+{% if rebase_w %}
+    _fm_tile_n = tl.arange(0, {{ call.tile_n }})
+    _fm_n = _fm_base_n + _fm_tile_n
+    _fm_w_ptr = {{ call.weight }} + _fm_base_n.to(tl.int64) * ({{ call.weight_base_n_stride }})
+{% elif wide_idx %}
+    _fm_n = (_fm_base_n + tl.arange(0, {{ call.tile_n }})).to(tl.int64)
+{% else %}
     _fm_n = _fm_base_n + tl.arange(0, {{ call.tile_n }})
+{% endif %}
     _fm_n_mask = (_fm_n < {{ call.n }}) & ({{ call.result_active }})
     _fm_acc = tl.full(({{ call.tile_n }}, {{ call.block_k }}), 0.0, tl.float32)
 {% if call.k <= call.block_k %}
+{% if wide_idx %}
+    _fm_k = tl.arange(0, {{ call.block_k }}).to(tl.int64)
+{% else %}
     _fm_k = tl.arange(0, {{ call.block_k }})
-{{ accumulate(call, "    ") }}
+{% endif %}
+{{ accumulate(call, "    ", weight_ptr, weight_off) }}
 {% else %}
     for _fm_block in tl.range(0, {{ (call.k + call.block_k - 1) // call.block_k }}):
+{% if wide_idx %}
+        _fm_k = (_fm_block * {{ call.block_k }} + tl.arange(0, {{ call.block_k }})).to(tl.int64)
+{% else %}
         _fm_k = _fm_block * {{ call.block_k }} + tl.arange(0, {{ call.block_k }})
-{{ accumulate(call, "        ") }}
+{% endif %}
+{{ accumulate(call, "        ", weight_ptr, weight_off) }}
 {% endif %}
     _fm_result = tl.sum(_fm_acc, axis=1)
+{% if call.output_type != "tl.float32" %}
+    tl.store({{ call.result }} + ({{ call.result_offset }}), _fm_result.to({{ call.output_type }}),
+             mask=_fm_n_mask & ({{ call.writer_active }}))
+{% else %}
     tl.store({{ call.result }} + ({{ call.result_offset }}), _fm_result,
              mask=_fm_n_mask & ({{ call.writer_active }}))
+{% endif %}
 {% endfor %}
