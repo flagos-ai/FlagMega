@@ -153,7 +153,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endif %}
 {% endmacro %}
 {% for call in render_calls | default(()) %}
-{% if call.family == split_n_family | default("dense_matmul") and call.variant == split_n_variant | default("split_n_gemv") %}
+{% if call.family == split_n_family | default("dense_matmul") and call.variant == "split_n_gemv" %}
 {{ kernel(call) }}
 {% endif %}
 {% endfor %}

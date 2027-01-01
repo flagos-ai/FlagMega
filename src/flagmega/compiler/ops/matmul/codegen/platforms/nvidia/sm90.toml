@@ -333,12 +333,3 @@ requires = ["ptx"]
 parameters = { pdl_weight_preload = 1 }
 contract = { fusion_kinds = ["dense_projection_residual"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
 facts = { required_codegen_backend = "triton", isolated_launch = true }
-
-[[implementations]]
-id = "tir.dense_matmul_residual.sm90_split_n_pdl"
-family = "dense_matmul_residual"
-variant = "split_n_pdl"
-requires = ["ptx"]
-parameters = { tile_n = 2, block_k = 1024, compute_num_warps = 4, pdl_weight_preload = 3 }
-contract = { fusion_kinds = ["dense_projection_residual"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
-facts = { required_codegen_backend = "triton", isolated_launch = true }
