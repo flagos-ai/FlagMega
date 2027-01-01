@@ -395,7 +395,7 @@ symbol = "iq4_xs_prepared"
 family = "quantized_matmul"
 variant = "sm90_iq4_xs_prepared"
 operands = ["source_ptr", "weight_ptr", "output_ptr", "prepared_ptr"]
-kwargs = { WIDTH = "width", K = "k", TILE_N = "tile", WEIGHT_ROW_STRIDE = "weight_row_stride", PHASE = "$native_phase" }
+kwargs = { WIDTH = "width", K = "k", TILE_N = "tile", WEIGHT_ROW_STRIDE = "weight_row_stride", PHASE = "$native_phase", ALIGNED_WORDS = "aligned_words" }
 
 [[template_recipes]]
 path = "kernels/matmul/quantized_matmul/platforms/nvidia/sm90/q5_k_ds4_prepared.py.jinja"

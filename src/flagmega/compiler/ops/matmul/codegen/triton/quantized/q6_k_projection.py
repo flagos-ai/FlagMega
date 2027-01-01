@@ -35,6 +35,7 @@ def encode_prepared_projection(raw, source, result, width, k):
         "width": width, "k": k, "tile": tile,
         "source_ptr": _pointer(source), "weight_ptr": _pointer(codes),
         "weight_row_stride": weight_row_stride,
+        "aligned_words": codes["abi"].get("alignment_bytes", 1) % 4 == 0 and weight_row_stride % 4 == 0,
         "prepared_ptr": _pointer(prepared), "output_ptr": _pointer(result),
         "native_phases": (
             ("prepare", (k // 128, 1, 1), 4, None),
