@@ -20,13 +20,14 @@ from flagmega.runtime.offload.plan import MAX_STAGE_SLOTS as MAX_STAGE_SLOTS
 from flagmega.runtime.offload.plan import PREFILL_ADMIT_MAX_TOKENS as PREFILL_ADMIT_MAX_TOKENS
 from flagmega.runtime.offload.plan import QUANTIZE_STRIPES as QUANTIZE_STRIPES
 from flagmega.runtime.offload.plan import STAGE_SLOTS as STAGE_SLOTS
-from flagmega.runtime.offload.plan import _active_cold, _admit_token_limit
+from flagmega.runtime.offload.plan import _active_cold, prefill_final_clock_admit
 from flagmega.runtime.offload.plan import cold_chunks as cold_chunks
 from flagmega.runtime.offload.plan import cold_stage_enabled as cold_stage_enabled
 from flagmega.runtime.offload.plan import cold_stage_groups as cold_stage_groups
 from flagmega.runtime.offload.plan import dense_cold_chunks as dense_cold_chunks
 from flagmega.runtime.offload.plan import lookahead_threshold as lookahead_threshold
 from flagmega.runtime.offload.plan import prefill_expert_admit as prefill_expert_admit
+from flagmega.runtime.offload.route_profile import route_launch_observer
 
 
 class ColdExpertPrefillStager(HostOffloadAdmission, HostOffloadLookahead):
@@ -123,6 +124,13 @@ class ColdExpertPrefillStager(HostOffloadAdmission, HostOffloadLookahead):
         self._reclaim_shadow_start = getattr(mapped_bank, "reclaim_shadow_start", self._original_cold_bytes)
         self._reclaim_shadow_end = getattr(mapped_bank, "reclaim_shadow_end", self._reclaim_shadow_start)
         self._init_sparse_admit(torch, layout, resident_base, layer_desc, expert_offsets, original_cold_bytes)
+        self._clock_prefix = None
+        if self._clock_scratch is not None and self._reclaim_shadow_end > self._reclaim_shadow_start:
+            sources = expert_offsets[..., 1]
+            self._clock_shadowed = (sources >= self._reclaim_shadow_start) & (sources < self._reclaim_shadow_end)
+            self._clock_prefix = torch.empty_like(self.snapshot)
+            self.allocation_ready.record(self._hal.current_stream(device))
+
 
 
     def entry_variants(self):
@@ -154,8 +162,7 @@ class ColdExpertPrefillStager(HostOffloadAdmission, HostOffloadLookahead):
         self.final_route_counts = None
         self._warm_clock = (
             bool(getattr(self, "_clock_scratch", None))
-            and warmup_prompt_tokens > _admit_token_limit()
-            and os.environ.get("FLAGMEGA_PREFILL_FINAL_CLOCK_ADMIT", "1") != "0"
+            and prefill_final_clock_admit(warmup_prompt_tokens)
         )
         if self._warm_clock:
             self.final_route_counts = self._route_counts
@@ -248,6 +255,27 @@ class ColdExpertPrefillStager(HostOffloadAdmission, HostOffloadLookahead):
         self.drain_prefill()
 
 
+    def _plan_clock_warmup(self, layer):
+        if getattr(self, "_clock_prefix", None) is None:
+            return super()._plan_clock_warmup(layer)
+
+        import torch
+
+        snapshot = self.snapshot
+        prefix = self._clock_prefix
+        # The prefix encodes cold experts by complementing their offsets.
+        # Remove temporary borrowers from admission without changing route
+        # counts. Workspace restoration already returns these experts.
+        starts = snapshot[:-1]
+        shadowed = self._clock_shadowed[layer] & (starts < 0)
+        torch.where(shadowed, ~starts, starts, out=prefix[:-1])
+        prefix[-1:].copy_(snapshot[-1:])
+        self.snapshot = prefix
+        try:
+            return super()._plan_clock_warmup(layer)
+        finally:
+            self.snapshot = snapshot
+
     def _launch_sparse(self, index, compute, launch):
         layer, prefix, resident, cold = self.groups[index]
         copy = self.copy_stream
@@ -277,6 +305,8 @@ class ColdExpertPrefillStager(HostOffloadAdmission, HostOffloadLookahead):
 
 
     def launch(self, index, compute, launch):
+        layer, prefix, *_ = self.groups[index]
+        launch = route_launch_observer(launch, prefix, layer, self.snapshot)
         state = getattr(self, "_lookahead", None)
         if state is not None:
             self._launch_lookahead(index, compute, launch, state)

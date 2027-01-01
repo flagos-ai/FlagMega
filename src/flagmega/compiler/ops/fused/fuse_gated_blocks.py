@@ -95,6 +95,12 @@ def _last_axis_half_slice(slice_node: Node, source_type) -> tuple[int, int] | No
     return None
 
 
+def _swiglu_inputs(src, node_map, uses, protected):
+    from flagmega.compiler.ops.fused.fuse_swiglu_scale import scaled_swiglu_inputs
+
+    return scaled_swiglu_inputs(src, node_map, uses, protected) or ((src,), (), "swiglu")
+
+
 @register_fusion_matcher(name="FuseSwiGLU", pattern="elementwise_chain", root_op="math.mul", order=60)
 def _match_swiglu(node: Node, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str]):
     if not _is_single_owner_float(node.type):
@@ -117,15 +123,17 @@ def _match_swiglu(node: Node, node_map: Mapping[str, Node], uses: Counter[str], 
         return None
     silu_node = Node(f"{gate_s.id}_silu", "math.silu", (gate_s.id,), gate_s.type)
     mul_node = Node(node.id, "math.mul", (silu_node.id, up_s.id), node.type)
+    inputs, scale_nodes, kind = _swiglu_inputs(src, node_map, uses, protected)
     fused = _build_region_node(
-        node.id, (src,),
-        (replace(gate_s, metadata={}), replace(up_s, metadata={}), silu_node, mul_node),
+        node.id, inputs,
+        tuple(replace(item, metadata={}) for item in (*scale_nodes, gate_s, up_s)) + (silu_node, mul_node),
         (mul_node.id,),
         pattern="elementwise_chain",
-        schedule_hint={"fusion_kind": "swiglu", "gate_first": g_info[0] == 0},
+        schedule_hint={"fusion_kind": kind, "gate_first": g_info[0] == 0},
         metadata=node.metadata,
     )
-    return fused, (gate_s.id, up_s.id, *extra), (gate_s, up_s, node), "elementwise_chain", "swiglu"
+    dead = (*(item.id for item in scale_nodes), gate_s.id, up_s.id, *extra)
+    return fused, dead, (*scale_nodes, gate_s, up_s, node), "elementwise_chain", kind
 
 
 @register_fusion_matcher(name="FusePairedGLU", pattern="matmul_epilogue", root_op="math.mul", order=70)

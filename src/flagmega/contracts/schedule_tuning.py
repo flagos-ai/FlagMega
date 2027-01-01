@@ -28,6 +28,8 @@ EXTRA_PARAM_SCHEMA: Mapping[str, tuple[type, ...]] = {
     "planar_q4_loop_stages": (int,),
     "dsm_budget_bytes": (int,),
     "quant_rows_per_cta": (int,),
+    "quant_grid": (int,),
+    "ctas_per_sm": (int,),
     "quant_groups_per_tile": (int,),
     "quant_num_warps": (int,),
     "quant_per_tensor_scale": (bool,),

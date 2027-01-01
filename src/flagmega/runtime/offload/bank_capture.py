@@ -8,7 +8,7 @@ from contextlib import contextmanager, nullcontext
 
 from flagmega.errors import RuntimeContractError
 from flagmega.runtime.core.tensor_abi import _torch
-from flagmega.runtime.hal import device_namespace, is_capturing, stream_handle, torch_stream
+from flagmega.runtime.hal import device_context, device_namespace, is_capturing, stream_handle, torch_stream
 from flagmega.runtime.programs.execution.call_graph_capture import _CapturedCallGraph
 
 
@@ -129,6 +129,7 @@ def replay_bank_step_graph(runtime, arguments) -> bool:
         pool = getattr(runtime, "_graph_pool", None)
         capture_options = {} if pool is None else {"pool": pool}
         split_plan = getattr(runtime, "_bank_graph_split_plan", None)
+        native = getattr(runtime, "_bank_native_graphs", False)
         if split_plan is not None:
             pre_indices, post_indices = split_plan
             pre_graph = graph_cls()
@@ -145,13 +146,16 @@ def replay_bank_step_graph(runtime, arguments) -> bool:
                 )
             graph = None
         else:
-            keep_graph = bool(getattr(runtime, "_keep_captured_graph", False))
+            keep_graph = native or getattr(runtime, "_keep_captured_graph", False)
             graph = graph_cls(keep_graph=True) if keep_graph else graph_cls()
             with runtime._workspace_capture_guard(), graph_ctx(graph, stream=stream, **capture_options):
                 runtime._enqueue_external(arguments, stream=handle, dynamic_descriptors=descriptors)
+            if native:
+                graph = _instantiate_bank_graph(runtime, graph)
             pre_graph = post_graph = None
         entry = _CapturedCallGraph(
             graph, (*arguments, *descriptors), stream, pre_graph=pre_graph, post_graph=post_graph,
+            native_graph=graph if graph is not None and native else None,
         )
         runtime._step_graphs[key] = entry
         del runtime._seen_step_graph_keys[key]
@@ -197,13 +201,18 @@ def prebound_native_verify_graph(runtime, key):
             yield None
             return
         if entry.native_graph is None:
-            from flagmega.runtime.hal.nvidia.async_submit import cuda_async_submit
-
-            entry = entry._replace(native_graph=cuda_async_submit().instantiate(entry.graph))
+            entry = entry._replace(native_graph=_instantiate_bank_graph(runtime, entry.graph))
             runtime._step_graphs[key] = entry
         runtime._sync_function_offset_tables(dict(key[0]))
         runtime._step_graphs.move_to_end(key)
         yield entry.native_graph
+
+
+def _instantiate_bank_graph(runtime, graph):
+    from flagmega.runtime.hal.nvidia.async_submit import cuda_async_submit
+
+    with device_context(_torch(), runtime._device):
+        return cuda_async_submit().instantiate(graph, stream=stream_handle(runtime._bank_stream))
 
 
 def capture_expert_bank(runtime, *external_arguments):

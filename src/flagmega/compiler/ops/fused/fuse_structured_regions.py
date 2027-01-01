@@ -76,60 +76,17 @@ def _match_conv_epilogue(node: Node, node_map: Mapping[str, Node], uses: Counter
     return None
 
 
-@register_fusion_matcher(name="FuseCastRmsNormCast", pattern="norm_epilogue", root_op="tensors.cast", order=20)
-def _match_cast_rms_norm_cast(node: Node, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str]):
-    if node.op != "tensors.cast" or has_ops(node.attrs) or not _is_single_owner_float(node.type):
-        return None
-    out_t = logical_type(node.type)
-    if out_t.dtype not in (DType.BFLOAT16, DType.FLOAT16):
-        return None
-    norm = node_map.get(node.inputs[0])
+def _widened_norm_source(norm_input, node_map, uses, protected):
     if (
-        norm is None or norm.op != "nn.rms_norm" or has_ops(norm.attrs)
-        or uses[norm.id] != 1 or norm.id in protected or logical_type(norm.type).dtype != DType.FLOAT32
+        norm_input.op != "tensors.cast" or has_ops(norm_input.attrs)
+        or uses[norm_input.id] != 1 or norm_input.id in protected
+        or logical_type(norm_input.type).dtype != DType.FLOAT32
     ):
         return None
-    c_in, w = node_map.get(norm.inputs[0]), node_map.get(norm.inputs[1])
-    if c_in is None or w is None or logical_type(w.type).dtype != DType.FLOAT32:
-        return None
-    if (
-        c_in.op == "tensors.cast" and not has_ops(c_in.attrs)
-        and uses[c_in.id] == 1 and c_in.id not in protected
-    ):
-        x = node_map.get(c_in.inputs[0])
-        if x is None or x.id == w.id or not _is_single_owner_float(x.type) or logical_type(x.type) != out_t:
-            return None
-        body_ops = (replace(c_in, metadata={}), replace(norm, metadata={}), replace(node, metadata={}))
-        dead_ids: tuple[str, ...] = (c_in.id, norm.id)
-        chain_ops: tuple[Node, ...] = (c_in, norm, node)
-    elif (
-        _is_single_owner_float(c_in.type)
-        and logical_type(c_in.type).dtype == DType.FLOAT32
-        and logical_type(c_in.type).shape == out_t.shape
-        and c_in.id != w.id
-    ):
-        x = c_in
-        body_ops = (replace(norm, metadata={}), replace(node, metadata={}))
-        dead_ids = (norm.id,)
-        chain_ops = (norm, node)
-    else:
-        return None
-    if not out_t.shape or not out_t.shape[-1].is_fixed or out_t.shape[-1].fixed_value > _MAX_SINGLE_PASS_NORM_DIM:
-        return None
-    fused = _build_region_node(
-        node.id, (x, w),
-        body_ops,
-        (node.id,),
-        pattern="norm_epilogue",
-        schedule_hint={
-            "fusion_kind": "rms_norm_cast",
-            "epsilon": float(norm.attrs.get("epsilon", 0.0)),
-            "weight_bias": float(norm.attrs.get("weight_bias", 0.0)),
-            "fp32_scale_mul": True,
-        },
-        metadata=norm.metadata,
-    )
-    return fused, dead_ids, chain_ops, "norm_epilogue", "rms_norm_cast"
+    source = node_map[norm_input.inputs[0]]
+    if _is_single_owner_float(source.type) and logical_type(source.type).dtype in (DType.BFLOAT16, DType.FLOAT16):
+        return source
+    return None
 
 
 def _single_scale_value(body) -> float | None:
@@ -328,9 +285,14 @@ def _match_norm_rope(node: Node, node_map: Mapping[str, Node], uses: Counter[str
     if rotary_dim <= 0 or rotary_dim > head_dim or (interleaved and rotary_dim != head_dim):
         return None
     val, w = node_map[norm.inputs[0]], node_map[norm.inputs[1]]
+    chain = []
+    widened_source = _widened_norm_source(val, node_map, uses, protected)
+    if widened_source is not None:
+        chain.append(val)
+        val = widened_source
     if len({val.id, w.id, table.id}) != 3:
         return None
-    chain = [norm]
+    chain.append(norm)
     if pre_cast is not None:
         chain.append(pre_cast)
     chain.append(rope)
@@ -476,7 +438,13 @@ def form_structured_fused_regions(
         changed1 = changed1 or changed1b
     cur_mod2 = replace(module, nodes=tuple(nodes)) if changed1 else module
     nodes, changed2 = _apply_single_output_regions(nodes, protected, _make_allow(cur_mod2))
-    if not (changed1 or changed2):
+    changed3 = False
+    if hardware is not None and kinds is not None and "nvfp4_projection_epilogue" in kinds:
+        from flagmega.compiler.ops.fused.fuse_projection_regions import fuse_nvfp4_projection_epilogues
+
+        current = replace(module, nodes=tuple(nodes))
+        nodes, changed3 = fuse_nvfp4_projection_epilogues(current, hardware, protected, _make_allow(current))
+    if not (changed1 or changed2 or changed3):
         return module
     kept_ids = {n.id for n in nodes}
     points = tuple(p for p in module.selection_points if p.owner in kept_ids)

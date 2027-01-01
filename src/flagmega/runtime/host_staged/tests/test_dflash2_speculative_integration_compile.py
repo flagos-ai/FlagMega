@@ -29,7 +29,7 @@ def test_verify_commit_publishes_prefix_on_dedicated_stream(monkeypatch):
                               block_table=object(), slot_mapping=torch.zeros(1)),
         vmm_paged=None, vmm_index=None,
         history=(torch.zeros((9, 4)),), next_history=(torch.ones((9, 4)),),
-        verify_buffers=transaction, verify_trace=SimpleNamespace(),
+        verify_buffers=transaction, verify_trace=SimpleNamespace(tree_meta=torch.ones(8, dtype=torch.int32)),
     )
     runtime = object.__new__(HostStagedMultiBucketRuntime)
     runtime._unified_small_t = False
@@ -63,6 +63,7 @@ def test_verify_commit_publishes_prefix_on_dedicated_stream(monkeypatch):
     HostStagedDecodeEntry.reset_state(decode, state, preserve_graphs=True)
     assert state.history[0] is history
     assert state.length == 0
+    assert not state.verify_trace.tree_meta.any()
 
 def test_imported_taps_come_from_zero_based_recurrent_layers(monkeypatch):
     from flagmega import ir
@@ -161,6 +162,7 @@ def test_verify_reuses_seed_storage_and_keeps_prefill_logits(monkeypatch, width)
     restores = []
     runtime._decode._tail_borrow = SimpleNamespace(
         workspace_restore_pending=False, poll_workspace_restore=lambda **kwargs: restores.append(kwargs),
+        decode_restore_pause=nullcontext,
     )
     runtime.verify_into(logits, verified, taps, list(range(width)), state)
     assert not restores

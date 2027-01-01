@@ -21,6 +21,18 @@ contract = { schedule = "local", fuse_consumer = false, fusion_kinds = ["rms_nor
 facts = { portable_triton = true }
 
 [[implementations]]
+family = "rms_norm"
+variant = "portable_tap_pack"
+parameters = { block_size = 128 }
+contract = { schedule = "local", fuse_consumer = false, fusion_kinds = ["rms_norm_concat"] }
+facts = { portable_triton = true }
+
+[[shared_templates]]
+family = "rms_norm"
+variant = "portable_tap_pack"
+template = "kernels/norm/rms_norm/portable.py.jinja"
+
+[[implementations]]
 family = "layer_norm"
 variant = "portable"
 parameters = { block_size = 128 }

@@ -96,7 +96,7 @@ def ordinary_paged_attention_supported(node, module):
         cache = paged_attention_state_config_from_type(state)
     except IRSchemaError:
         return False
-    if cache.is_ragged:
+    if cache.is_ragged or cache.kv_quant == "fp8_e4m3":
         return False
     lanes = query.dtype.lane_count if isinstance(query.dtype, VectorType) else 1
     return heads.fixed_value % cache.num_kv_heads == 0 and dim.fixed_value * lanes == cache.head_dim
@@ -116,9 +116,11 @@ def direct_paged_attention_supported(node, module):
     query, state = (logical_type(module.node_map[value].type) for value in node.inputs[:2])
     cache = paged_attention_state_config_from_type(state)
     seq, head, dim = (query.shape[node.attrs["layout"].index(axis)] for axis in ("seq", "head", "dim"))
+    dense_quantized = (cache.kv_quant is not None
+                       and node.attrs.get("probability_rounding", "normalized") == "normalized")
     return (
-        cache.pooled_ratio is None and (cache.kv_quant is None or len(node.inputs) == 4)
-        and (cache.is_ragged or len(node.inputs) == 4 or (seq.is_fixed and seq.fixed_value >= 1))
+        cache.pooled_ratio is None and (cache.kv_quant is None or len(node.inputs) == 4 or dense_quantized)
+        and (cache.is_ragged or len(node.inputs) == 4 or dense_quantized or (seq.is_fixed and seq.fixed_value >= 1))
         and head.is_fixed and head.fixed_value % cache.num_kv_heads == 0
         and dim.is_fixed and dim.fixed_value * vector_lane_count(query.dtype) == cache.head_dim
         and (len(node.inputs) == 4 or node.attrs.get("probability_rounding") != "online_fp16")

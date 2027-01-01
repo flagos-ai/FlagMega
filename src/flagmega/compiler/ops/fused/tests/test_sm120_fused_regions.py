@@ -137,13 +137,17 @@ def test_gdn_prefill_work_accepts_bf16_and_fp32_conv_state(activation_dtype: DTy
 
 
 @pytest.mark.parametrize(
-    ("lo", "hi", "expected_attn"),
+    ("lo", "hi", "indexed", "expected_attn"),
     [
-        (1, 16, "tir.ragged_paged_attention.sm120_gqa_decode"),
-        (17, 2048, "tir.ragged_paged_attention.sm120_flash"),
+        (1, 16, True, "tir.ragged_paged_attention.sm120_gqa_decode"),
+        (17, 2048, True, "tir.ragged_paged_attention.sm120_flash"),
+        (1, 16, False, "tir.ragged_paged_attention.sm120_gqa_decode_packed"),
+        (17, 2048, False, "tir.ragged_paged_attention.sm120_flash_int8_g64"),
     ],
 )
-def test_sm120_gqa_decode_and_kv_prefill_and_slice_selection(lo: int, hi: int, expected_attn: str, tmp_path) -> None:
+def test_sm120_gqa_decode_and_kv_prefill_and_slice_selection(
+    lo: int, hi: int, indexed: bool, expected_attn: str, tmp_path,
+) -> None:
     import subprocess
     import sys
 
@@ -167,7 +171,7 @@ def test_sm120_gqa_decode_and_kv_prefill_and_slice_selection(lo: int, hi: int, e
             state_in = self.input("state", kv_cfg.ref_type)
             layer_id = self.input("layer_id", tensor_type(DType.INT32, ()))
             advance = self.input("advance", tensor_type(DType.BOOL, ()))
-            indices = self.input("indices", tensor_type(DType.INT32, (tokens, 2051)))
+            indices = (self.input("indices", tensor_type(DType.INT32, (tokens, 2051))),) if indexed else ()
             q_sl = F.tensors.slice(qkv, starts=(0,), ends=(4096,), axes=(1,))
             k_sl = F.tensors.slice(qkv, starts=(4096,), ends=(4608,), axes=(1,))
             v_sl = F.tensors.slice(qkv, starts=(4608,), ends=(5120,), axes=(1,))
@@ -182,9 +186,9 @@ def test_sm120_gqa_decode_and_kv_prefill_and_slice_selection(lo: int, hi: int, e
                 v, state1, layer_id, advance, cache_kind="value", layout=("seq", "head", "dim"),
             )
             out = F.nn.paged_attention(
-                q, state2, layer_id, indices, scale=256**-0.5, layout=("seq", "head", "dim"), hidden_size=4096,
+                q, state2, layer_id, *indices, scale=256**-0.5, layout=("seq", "head", "dim"), hidden_size=4096,
             )
-            self.function("main", (qkv, state_in, layer_id, advance, indices), (out, state2))
+            self.function("main", (qkv, state_in, layer_id, advance, *indices), (out, state2))
 
     mod = _AttnDecodeModule(dialect="high", stage="imported", entry="main").build()
     ir_path = tmp_path / "attn_decode.py"
@@ -298,7 +302,7 @@ def test_sm120_q6_k_split_selection(lo: int, hi: int, expected_split: str, tmp_p
             mm2 = F.math.matmul(x, qw2, transpose_b=True)
             qkv = F.tensors.slice(mm2, starts=(0,), ends=(8192,), axes=(-1,))
             z = F.tensors.slice(mm2, starts=(8192,), ends=(None,), axes=(-1,))
-            w4 = self.input("w4", tensor_type(DType.UINT8, (9216, 2048 // 256 * 210)))
+            w4 = self.input("w4", tensor_type(DType.UINT8, (8256, 2048 // 256 * 210)))
             qw4 = F.tensors.quantize(
                 w4, encoding="q6_k", native_encoding="Q6_K",
                 logical_dtype=DType.FLOAT32, logical_width=2048,
@@ -306,8 +310,8 @@ def test_sm120_q6_k_split_selection(lo: int, hi: int, expected_split: str, tmp_p
             mm4 = F.math.matmul(x, qw4, transpose_b=True)
             q = F.tensors.slice(mm4, starts=(0,), ends=(4096,), axes=(-1,))
             g = F.tensors.slice(mm4, starts=(4096,), ends=(8192,), axes=(-1,))
-            k = F.tensors.slice(mm4, starts=(8192,), ends=(8704,), axes=(-1,))
-            v = F.tensors.slice(mm4, starts=(8704,), ends=(9216,), axes=(-1,))
+            k = F.tensors.slice(mm4, starts=(8192,), ends=(8224,), axes=(-1,))
+            v = F.tensors.slice(mm4, starts=(8224,), ends=(8256,), axes=(-1,))
             self.function("main", (x, w2, w4), (qkv, z, q, g, k, v))
 
     mod = _Q6KSplitModule(dialect="high", stage="imported", entry="main").build()
@@ -377,3 +381,84 @@ def test_partial_rotary_fuse_norm_rope_compiles_for_qsa(tmp_path) -> None:
     assert "tir.rms_norm." not in final_ir
     assert "tir.rope." not in final_ir
 
+
+
+def test_fuse_scaled_swiglu_into_nvfp4_activation_quantization(tmp_path):
+    import subprocess
+    import sys
+
+    from flagmega.ir import emit_module
+
+    rows = DimVar("tokens", 1, 16)
+
+    class ScaledSharedProjection(Module):
+        def forward(self):
+            projected = self.input("projected", tensor_type("float32", (rows, 1024)))
+            scale = self.input("scale", tensor_type("float32", (1024,)))
+            w = self.input("w", tensor_type("uint8", (2048, 256)))
+            ws = self.input("ws", tensor_type("uint8", (2048, 32)))
+            wg = self.input("wg", tensor_type("float32", (1, 1)))
+            scaled = F.tensors.cast(
+                F.math.mul(projected, F.tensors.broadcast_to(scale, shape=(rows, 1024))), "bfloat16",
+            )
+            gate = F.tensors.slice(scaled, starts=(0,), ends=(512,), axes=(1,))
+            up = F.tensors.slice(scaled, starts=(512,), ends=(None,), axes=(1,))
+            x = F.math.mul(F.math.silu(gate), up, name="scaled_activation")
+            weight = F.tensors.quantize(w, ws, wg, encoding="nvfp4", logical_dtype="bfloat16", logical_width=512,
+                                        scale_block=(1, 16))
+            result = F.math.matmul(x, weight, transpose_b=True)
+            self.function("main", (projected, scale, w, ws, wg), (result,))
+
+    imported, output = tmp_path / "input.py", tmp_path / "artifact"
+    emit_module(ScaledSharedProjection(dialect="high_level", stage="imported", entry="main").build(), imported)
+    subprocess.run(
+        [sys.executable, "-m", "flagmega", "compile", "--input", str(imported), "--target", "nvidia-sm120",
+         "--topology", "nvidia-rtx5060ti", "--placement", "x=1/b", "--emit-executable", "--output", str(output),
+         "--json"],
+        check=True, capture_output=True, text=True,
+    )
+    final = (output / "ir" / "final.py").read_text()
+    assert "'scaled_swiglu': True" in final
+    assert "kernel_broadcast_to" not in final
+    assert "kernel_elementwise_mul" not in final
+
+
+def test_sm120_decode_norm_and_residual_projection_fusions(tmp_path):
+    import subprocess
+    import sys
+
+    from flagmega.compiler.core.importer.blocks.norm import wide_rms_norm
+    from flagmega.ir import emit_module
+
+    tokens = DimVar("tokens", 1, 16)
+
+    class _ProjectionModule(Module):
+        def forward(self):
+            hidden = self.input("hidden", tensor_type(DType.BFLOAT16, (tokens, 2048)))
+            gamma = self.input("gamma", tensor_type(DType.FLOAT32, (2048,)))
+            dense = self.input("dense", tensor_type(DType.BFLOAT16, (256, 2048)))
+            packed = self.input("packed", tensor_type(DType.UINT8, (2048, 2048 // 256 * 210)))
+            weight = F.tensors.quantize(
+                packed, encoding="q6_k", native_encoding="Q6_K", logical_dtype=DType.BFLOAT16, logical_width=2048,
+            )
+            normalized = wide_rms_norm(hidden, gamma, 1e-6, name="router_norm", add_one=False)
+            logits = F.math.matmul(normalized, dense, transpose_b=True, output_data_type=DType.FLOAT32)
+            routes = F.nn.moe_route(logits, topk=8)
+            residual_input = F.math.add(normalized, hidden)
+            projection = F.math.matmul(hidden, weight, transpose_b=True)
+            residual = F.math.add(projection, residual_input)
+            self.function("main", (hidden, gamma, dense, packed), (routes, residual))
+
+    source = tmp_path / "projection.py"
+    out = tmp_path / "artifact"
+    emit_module(_ProjectionModule(dialect="high", stage="imported", entry="main").build(), source)
+    command = [
+        sys.executable, "-m", "flagmega", "compile", "--input", str(source),
+        "--target", "nvidia-sm120", "--topology", "nvidia-rtx5060ti", "--placement", "x=1/b",
+        "--emit-executable", "--output", str(out), "--json",
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    ir = (out / "ir" / "final.py").read_text()
+    assert "tir.norm_router.sm120_warp_fma" in ir
+    assert "tir.q6_k_residual.sm120_q6_k_dp4a" in ir

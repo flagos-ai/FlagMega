@@ -26,8 +26,10 @@ def test_speculative_bucket_is_explicit_only():
     assert bucket_index_for(specs, values={"tokens": 8}) == 2
     assert bucket_index_for(specs, 8192) == 3
 
-@pytest.mark.parametrize("prompt_size,with_taps", [(1024, True), (2048, True), (2048, False), (3072, True)])
-def test_prefill_auxiliaries_reuse_borrowed_workspace(prompt_size, with_taps, monkeypatch):
+@pytest.mark.parametrize("prompt_size,tap_rows", [
+    (1024, 1024), (2048, 2048), (2048, 0), (3072, 2048), (4096, 4096),
+])
+def test_prefill_auxiliaries_reuse_borrowed_workspace(prompt_size, tap_rows, monkeypatch):
     from flagmega.runtime.host_staged import HostStagedMultiBucketRuntime
 
     runtime = object.__new__(HostStagedMultiBucketRuntime)
@@ -74,7 +76,10 @@ def test_prefill_auxiliaries_reuse_borrowed_workspace(prompt_size, with_taps, mo
         _prefill_arguments=lambda *args, dflash_outputs: dflash_outputs,
     )
     runtime._decode = decode
-    runtime._runtimes = {bucket: SimpleNamespace(_pool_values={}) for bucket in runtime._prefill_bucket_ids}
+    workspaces = {bucket: slab[:runtime._descriptors[bucket]["workspace_nbytes"]]
+                  for bucket in runtime._prefill_bucket_ids}
+    runtime._runtimes = {bucket: SimpleNamespace(_pool_values={"workspace": workspace})
+                         for bucket, workspace in workspaces.items()}
     runtime._runtimes["decode"] = decode
     runtime._prefill_borrow_plans = runtime._build_prefill_borrow_plans()
     runtime.select_bucket = lambda dims: "prefill_short" if dims["tokens"] <= 1024 else "prefill"
@@ -87,7 +92,7 @@ def test_prefill_auxiliaries_reuse_borrowed_workspace(prompt_size, with_taps, mo
 
     runtime._submit = submit
     state = SimpleNamespace(length=0, context=[], history=[], next_history=[])
-    taps = torch.empty((min(prompt_size, 2048), 10240), dtype=torch.bfloat16) if with_taps else None
+    taps = torch.empty((tap_rows, 10240), dtype=torch.bfloat16) if tap_rows else None
     prompt = torch.zeros(prompt_size, dtype=torch.int64)
 
     def unexpected_allocation(*args, **kwargs):
@@ -103,19 +108,21 @@ def test_prefill_auxiliaries_reuse_borrowed_workspace(prompt_size, with_taps, mo
         prefill = runtime.bucket_runtime(bucket)
         cold, *_ = prefill._active_cold_staging
         workspace = prefill._pool_values["workspace"]
+        assert workspace is workspaces[bucket]
         assert head.dtype == torch.float32 and head.shape == (chunk_taps.shape[0], 2048)
         assert head.data_ptr() >= staging_end >= cold.data_ptr() + cold.nbytes
         assert cold.data_ptr() >= workspace.data_ptr() + workspace.nbytes
         assert head.data_ptr() + head.nbytes <= borrowed_end
         if chunk_taps.shape[0] == min(prompt_size, 2048):
             assert head.data_ptr() + head.nbytes == borrowed_end
-        if with_taps and prompt_size <= 2048:
+        if tap_rows and prompt_size == tap_rows and prompt_size <= 2048:
             assert chunk_taps is taps
         else:
             assert staging_end <= chunk_taps.data_ptr() < head.data_ptr()
-    if with_taps:
+    if tap_rows:
         if prompt_size > 2048:
-            assert torch.all(taps[:1024] == 1) and torch.all(taps[1024:] == 2)
+            boundary = tap_rows - (prompt_size - 2048)
+            assert torch.all(taps[:boundary] == 1) and torch.all(taps[boundary:] == 2)
         else:
             assert torch.all(taps == 1)
 
@@ -142,7 +149,7 @@ def test_windowed_prefill_uses_external_tail_for_one_chunk():
         ((4096, 2048), torch.float32),
     )
 
-def test_prefill_chunks_fit_remaining_tail_space():
+def test_prefill_chunks_fit_remaining_tail_space(monkeypatch):
     from flagmega.runtime.host_staged import HostStagedMultiBucketRuntime
 
     runtime = object.__new__(HostStagedMultiBucketRuntime)
@@ -154,6 +161,9 @@ def test_prefill_chunks_fit_remaining_tail_space():
         "total_bytes": tokens * (8 if external_taps else 16),
     }
     tail = SimpleNamespace(available_workspace_bytes=180000)
+    monkeypatch.delenv("FLAGMEGA_PREFILL_MAX_CHUNK_TOKENS", raising=False)
+    assert runtime._prefill_chunk_size(16384, tail, direct_taps=True) == 8192
+    monkeypatch.setenv("FLAGMEGA_PREFILL_MAX_CHUNK_TOKENS", "16384")
     assert runtime._prefill_chunk_size(16384, tail, direct_taps=True) == 16384
     assert runtime._prefill_chunk_size(16384, tail, direct_taps=False) == 8192
     assert runtime._prefill_chunk_size(262144, tail, direct_taps=False) == 8192
@@ -211,6 +221,7 @@ def test_short_prefill_verify(size, limit, capacity, require_logits, with_taps, 
         _tail_borrow=SimpleNamespace(
             workspace_restore_pending=True,
             poll_workspace_restore=lambda **kwargs: calls.append(("restore", kwargs)),
+            decode_restore_pause=nullcontext,
         ),
         ensure_kv_capacity=lambda state, needed: calls.append(("capacity", needed)),
         _prefill_rows=stage, _ensure_prefill_staging=lambda *args, **kwargs: None,
@@ -272,12 +283,13 @@ def test_short_prefill_verify(size, limit, capacity, require_logits, with_taps, 
         assert torch.equal(taps, prompt[:, None].expand_as(taps))
     if replay:
         padded = (size + 7) // 8 * 8
-        expected = [("capacity", 4 + padded), ("restore", {"stream": runtime._cuda_stream})]
+        expected = [("capacity", 4 + padded)]
         history = [89, 90, *prompt.tolist()]
         for offset in range(0, size, 8):
             kept = min(8, size - offset)
             batch = prompt[offset:offset + kept].tolist() + [size - 1] * (8 - kept)
             assert batches[offset // 8] == (batch, history[offset:offset + 2], (offset // 8) % 2)
+            expected.append(("restore", {"stream": runtime._cuda_stream}))
             expected.append(("submit_verify", 4 + offset))
             expected.append(("verify", True, 4 + offset))
             if offset + kept == size:

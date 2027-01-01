@@ -1,0 +1,76 @@
+{
+  "python": {
+    "category": "code",
+    "tokens_per_excerpt": 970,
+    "paths": [
+      "src/flagmega/serving/speculative/dflash2_speculative.py",
+      "src/flagmega/runtime/host_staged/prefill.py",
+      "src/flagmega/compiler/models/qwen4_moe/modelopt.py"
+    ]
+  },
+  "cpp": {
+    "category": "code",
+    "tokens_per_excerpt": 920,
+    "paths": [
+      "src/ftt/include/ftt/vector_mma.h",
+      "src/ftt/tests/test_tensor_shape.cpp",
+      "src/ftt/include/ftt/tensor_ops.h"
+    ]
+  },
+  "json": {
+    "category": "structured_data",
+    "tokens_per_excerpt": 1100,
+    "paths": [
+      "examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/models/qwen4-35b-a3b-q4_k_m.json",
+      "examples/02-qwen3-1.7b/benchmark/performance_baseline.json",
+      "examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/benchmark/w8a16.json"
+    ]
+  },
+  "technical_prose": {
+    "category": "prose",
+    "tokens_per_excerpt": 900,
+    "paths": [
+      "docs/guides/benchmarking.md",
+      "docs/design/00-architecture.md",
+      "docs/troubleshooting.md",
+      "docs/guides/edit-and-resume.md"
+    ]
+  },
+  "fiction_and_nonfiction": {
+    "category": "general_prose",
+    "tokens_per_excerpt": 900,
+    "texts": [
+      "The ferry left at seven whether there were passengers or not. Every Thursday, Mara bought a coffee from the kiosk with the blue awning and watched the deckhands release the ropes. The crossing took twenty minutes in summer and almost an hour in winter, when driftwood collected in the channel. She carried a roll of drawing paper under her coat. On the other side lay the abandoned salt works, where she had promised to measure a wall before the council sold the land. Her aunt had worked there as a teenager and remembered the courtyard as a rectangle. The building plans showed a triangle. By noon Mara had found the missing corner under a layer of slate and grass. The mystery turned out to be a drain. Six stones formed a narrow channel, and the wall stopped half a meter short to let the spring tide through. She drew the stones in order, leaving a blank for the one with the broken edge.",
+      "When a city plants street trees, the work starts with the pavement. A broad crown needs room below ground as well as above it. Compacted soil holds less air and takes longer to absorb rain. On some blocks, crews join individual pits into a continuous trench under the sidewalk. Roots can spread through the trench while a separate structural frame supports the paving. The first few summers are the hardest for newly planted trees because the roots still occupy a small area. A watering schedule based on recent rainfall and soil moisture beats a fixed schedule in either direction. In a heat wave, young trees may need frequent watering. During wet weeks, saturated soil can harm roots. A diverse planting plan also limits the damage that one insect or disease can do. That diversity can include different species, ages, and planting sites.",
+      "The recipe is for two loaves, but it also works with a single large tin. Start by weighing the flour and water. A wet dough will stick to dry hands, so keep a small bowl of water beside the counter. Mix until there are no dry pockets, then give the flour time to absorb the water. Fold the dough by drawing one side across the middle. Turn the bowl and repeat. During the final rise, cover the tin with a clean cloth. If the kitchen is cool, leave the dough until the surface springs back slowly when pressed. The crust will be softer if you let the loaves cool under a towel. For a crisp crust, turn them out onto a wire rack as soon as they come out of the oven.",
+      "The museum catalog describes the jacket as a school uniform, although a photograph from 1962 shows a group of factory apprentices wearing the same cloth. The labels do not settle the matter. One says that the jacket belonged to a boy who lived near the tram depot, and another says it was donated by the sister of a toolmaker. Both may be true. A conservator checks the inside of the cuffs for repairs. The stitching on the left side is much coarser than the stitching on the right. Two buttons have been replaced and a narrow piece of cloth sewn into the lining. Repairs like these can help establish how long an item stayed in use. The new catalog entry will cite the photograph and list both accounts."
+    ]
+  },
+  "questions_and_answers": {
+    "category": "qa",
+    "tokens_per_excerpt": 600,
+    "texts": [
+      "Q: How can a library lend digital books to a reader without reliable home internet? A: If its lending platform supports offline reading, the reader can download the loan over the library's Wi-Fi and open it later in the reading app. Library staff can confirm which devices support downloads and whether a periodic connection is required. Q: Why does my bicycle rattle only when I pedal? A: Compare the noise while pedaling hard, pedaling lightly, and coasting. Inspect the chain guard, pedals, crank bolts, and any loose accessories. If the pedals feel unstable, stop riding until a mechanic checks the bike. Q: What information belongs in a meeting agenda? A: State the purpose, list decisions to make, name the owner for each item, and give participants any material they need to review in advance.",
+      "Q: Why does autumn arrive at different times in different hemispheres? A: Earth's axis is tilted. As Earth travels around the Sun, each hemisphere alternately tilts toward and away from the Sun. Autumn in one hemisphere corresponds to spring in the other. Q: How would you check whether a town's recycling rules have changed? A: Check the current collection guide from the town or its contractor and note the effective date. For a specific item, search the guide by item name and check whether it requires a drop-off location. Q: Why might two translations of a technical manual use different words for the same part? A: They may follow different regional conventions or editions. If you are maintaining the equipment, cross-check the diagram and part number before ordering parts."
+    ]
+  },
+  "worked_math": {
+    "category": "math",
+    "tokens_per_excerpt": 800,
+    "texts": [
+      "Problem. A reservoir contains 240 liters. A first pipe adds 18 L/min, and after a four-minute delay a second pipe drains 10 L/min. When will it contain 400 liters? At four minutes it holds 240 + 4(18) = 312 liters. For t >= 4 the rate is 18 - 10 = 8 L/min. The missing 88 liters take 11 more minutes, so the time measured from the start is 15 minutes. As a check, the total inflow is 270 liters and the outflow is 110 liters.",
+      "Problem. Draw two cards from a box containing 5 red and 3 blue cards. Find the probability of exactly one red card without replacement. Multiplying along the two disjoint paths gives (5/8)(3/7) + (3/8)(5/7) = 30/56 = 15/28. With unordered pairs, there are 5 times 3 mixed pairs out of 8 choose 2. Both calculations give the same result.",
+      "To solve the recurrence a[n+1] = 0.75 a[n] + 10 with a[0] = 12, first solve a = 0.75a + 10 for the fixed point a = 40. The difference b[n] = a[n] - 40 satisfies b[n+1] = 0.75b[n] and starts at -28. Hence a[n] = 40 - 28(3/4)^n. Substituting n = 0 yields 12. The sequence increases to 40 because the negative difference approaches zero.",
+      "A triangle has vertices (1, 2), (5, 2), and (3, 7). The base parallel to the x-axis has length 4, and the vertical height is 5, so the area is 10 square units. The centroid is the mean of the coordinates, namely (3, 11/3). The median from the upper vertex follows the line x = 3. Reflection in that line interchanges the two base vertices."
+    ]
+  },
+  "multilingual": {
+    "category": "multilingual_prose",
+    "tokens_per_excerpt": 620,
+    "paths": [
+      "docs/faq.zh-CN.md",
+      "docs/guides/benchmarking.zh-CN.md",
+      "docs/features/memory-and-offloading.zh-CN.md"
+    ]
+  }
+}

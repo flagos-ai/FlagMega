@@ -27,25 +27,37 @@ class CudaAsyncSubmit:
             setattr(self, name, function)
         for name in ("cuGraphInstantiateWithFlags", "cuGraphLaunch", "cuGraphExecDestroy"):
             setattr(self, name, getattr(self._graph_driver, name))
+        self.cuGraphUpload = getattr(self._library, "cuGraphUpload", None)
+        if self.cuGraphUpload is not None:
+            self.cuGraphUpload.argtypes = (pointer, pointer)
+            self.cuGraphUpload.restype = ctypes.c_int
 
     @staticmethod
     def check(result):
         if result:
             raise RuntimeContractError(f"CUDA asynchronous submission failed with status {result}.")
 
-    def instantiate(self, graph):
-        return CudaGraphExec(graph, self)
+    def instantiate(self, graph, *, stream=None):
+        return CudaGraphExec(graph, self, stream=stream)
 
 
 class CudaGraphExec:
-    def __init__(self, graph, driver):
+    def __init__(self, graph, driver, *, stream=None):
         # Keep the PyTorch capture and its memory pool alive for the exec.
         self._graph = graph
         self._driver = driver
         handle = ctypes.c_void_p()
         driver.check(driver.cuGraphInstantiateWithFlags(ctypes.byref(handle), graph.raw_cuda_graph(), 0))
         self._handle = handle
-        finalize(self, driver.cuGraphExecDestroy, handle).atexit = False
+        cleanup = finalize(self, driver.cuGraphExecDestroy, handle)
+        cleanup.atexit = False
+        self._stream = stream
+        if stream is not None and driver.cuGraphUpload is not None:
+            try:
+                driver.check(driver.cuGraphUpload(handle, stream))
+            except BaseException:
+                cleanup()
+                raise
 
     @property
     def handle(self):
@@ -53,6 +65,9 @@ class CudaGraphExec:
 
     def launch(self, stream):
         self._driver.check(self._driver.cuGraphLaunch(self._handle, stream))
+
+    def replay(self):
+        self.launch(self._stream)
 
 
 @lru_cache(maxsize=1)

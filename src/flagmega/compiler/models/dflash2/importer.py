@@ -4,13 +4,14 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from flagmega.compiler.core.importer.blocks.attention import apply_rotary, build_rotary_embedding
 from flagmega.compiler.core.importer.blocks.norm import rms_norm
 from flagmega.compiler.core.importer.core.checkpoint import Checkpoint, checkpoint_from_path
 from flagmega.compiler.core.importer.core.source import attach_import_source_locations
-from flagmega.compiler.models.dflash2.blocks import build_dflash2_layer
+from flagmega.compiler.models.dflash2.blocks import build_dflash2_layer, build_draft_rms_norm
 from flagmega.compiler.models.dflash2.config import DFlash2Config
 from flagmega.errors import ImporterError
 from flagmega.ir import (
@@ -42,6 +43,7 @@ class DFlash2Importer:
         *,
         revision: str | None = None,
         max_commit_tokens: int | None = None,
+        projection_quantization: str | None = None,
     ) -> None:
         self.checkpoint = (
             checkpoint_from_path(checkpoint)
@@ -55,8 +57,15 @@ class DFlash2Importer:
         )
         if self.max_commit_tokens <= 0:
             raise ImporterError("max_commit_tokens must be positive.")
+        self.projection_quantization = projection_quantization
+        if self.config.draft_variant == "dspark" and self.projection_quantization is None:
+            self.projection_quantization = os.environ.get("FLAGMEGA_DFLASH2_PROJECTION_QUANTIZATION")
         self.model_prefix = self._discover_prefix(self.checkpoint.keys)
         self.has_selector = self._has_linear_key("candidate_selector.hidden_projection.weight")
+
+    @property
+    def architecture(self) -> str:
+        return "Qwen3DSparkModel" if self.config.draft_variant == "dspark" else "DFlash2DraftModel"
 
     @staticmethod
     def _discover_prefix(keys: set[str]) -> str:
@@ -98,7 +107,7 @@ class DFlash2Importer:
         )
 
     def _linear_weight(self, builder: IRBuilder, node_id: str, suffix: str, expected_shape: tuple[int, ...]):
-        """Bind a dense BF16 or pre-encoded group-32 INT8 (``q8_0``) linear weight."""
+        """Bind a dense, pre-encoded Q8_0, or offline NVFP4 projection."""
         if self._has_key(f"{suffix}.codes") and self._has_key(f"{suffix}.scales"):
             rows, width = expected_shape
             if width % 32 != 0:
@@ -108,20 +117,94 @@ class DFlash2Importer:
                 builder, f"{node_id}_scales", f"{suffix}.scales", (rows, width // 32), dtype=DType.FLOAT16,
             )
             with construction_scope(builder):
-                return F.tensors.quantize(
-                    codes,
-                    scales,
-                    encoding="q8_0",
-                    logical_dtype=DType.BFLOAT16,
-                    logical_width=width,
-                    scale_block=(1, 32),
-                    name=node_id,
-                )
+                return self._q8_projection(node_id, width, codes, scales)
+        if self.projection_quantization == "nvfp4":
+            weight = self._weight(builder, f"{node_id}_dense", suffix, expected_shape)
+            with construction_scope(builder):
+                return self._nvfp4_projection(node_id, expected_shape[-1], weight)
         return self._weight(builder, node_id, suffix, expected_shape)
+
+    @staticmethod
+    def _q8_projection(node_id, width, codes, scales):
+        return F.tensors.quantize(
+            codes, scales, encoding="q8_0", logical_dtype=DType.BFLOAT16,
+            logical_width=width, scale_block=(1, 32), name=node_id,
+        )
+
+    @staticmethod
+    def _nvfp4_projection(node_id, width, weight):
+        packed = F.tensors.repack(weight, transform="nvfp4", options={"scale_policy": "mse"})
+        codes, scales = F.tensors.get_items(packed, 0, 1, name_prefix=f"{node_id}_packed")
+        return DFlash2Importer._nvfp4_quantized(node_id, width, codes, scales)
+
+    @staticmethod
+    def _nvfp4_quantized(node_id, width, codes, scales):
+        return F.tensors.quantize(
+            codes, scales, encoding="nvfp4", logical_dtype=DType.BFLOAT16,
+            logical_width=width, scale_block=(1, 16), name=node_id,
+        )
+
+    def _packed_projection(self, node_id, dense):
+        # The repack op takes a raw weight source. NVFP4 blocks are
+        # row-local, so concatenating the packed rows is equivalent.
+        fields = [
+            F.tensors.get_items(F.tensors.repack(weight, transform="nvfp4", options={"scale_policy": "mse"}), 0, 1)
+            for weight in dense
+        ]
+        codes, scales = (F.tensors.concat(*part, axis=0) for part in zip(*fields, strict=True))
+        return self._nvfp4_quantized(node_id, self.config.hidden_size, codes, scales)
+
+    def _add_projections(self, builder, weights, idx, prefix, fused, parts):
+        """Concatenate immutable weight rows before the shared activation projection."""
+        width = self.config.hidden_size
+        names = [(name, f"{prefix}{section}.{name}.weight", rows) for name, section, rows in parts]
+        encoded = any(self._has_key(f"{key}.codes") and self._has_key(f"{key}.scales") for _, key, _ in names)
+        # Separate Q8 gate/up projections allow the paired SwiGLU lowering.
+        if self.config.draft_variant != "dspark" or encoded:
+            for name, key, rows in names:
+                weights[name] = self._linear_weight(builder, f"l{idx}_{name}_w", key, (rows, width))
+            return
+
+        node_id = f"l{idx}_{fused}_w"
+        with construction_scope(builder):
+            dense = [self._weight(builder, f"l{idx}_{name}_w", key, (rows, width)) for name, key, rows in names]
+            if self.projection_quantization == "nvfp4":
+                weights[fused] = self._packed_projection(node_id, dense)
+            else:
+                weights[fused] = F.tensors.concat(*dense, axis=0, name=node_id)
+
+    def _commit_projections(self, builder, hidden):
+        config = self.config
+        parts = tuple(
+            (f"l{idx}_{kind}_proj_w", f"layers.{idx}.self_attn.{kind}_proj.weight", f"l{idx}_commit_{kind}_flat")
+            for idx in range(config.num_hidden_layers) for kind in ("k", "v")
+        )
+        shape = (config.kv_size, config.hidden_size)
+        if (config.draft_variant == "dspark" and self.projection_quantization == "nvfp4"
+                and len(parts) >= 2 and not any(
+                    self._has_key(f"{key}.codes") and self._has_key(f"{key}.scales") for _, key, _ in parts
+                )):
+            with construction_scope(builder):
+                dense = [self._weight(builder, name, key, shape) for name, key, _ in parts]
+                weight = self._packed_projection("commit_kv_weight", dense)
+                joined = F.math.matmul(
+                    hidden, weight, transpose_b=True, output_data_type=DType.BFLOAT16, name="commit_kv_proj",
+                )
+                return tuple(
+                    F.tensors.slice(joined, starts=(i * config.kv_size,), ends=((i + 1) * config.kv_size,),
+                                    axes=(1,), name=output)
+                    for i, (_, _, output) in enumerate(parts)
+                )
+        with construction_scope(builder):
+            return tuple(
+                F.math.matmul(hidden, self._linear_weight(builder, name, key, shape), transpose_b=True,
+                              output_data_type=DType.BFLOAT16, name=output)
+                for name, key, output in parts
+            )
 
     def _base_metadata(self, role: str) -> dict[str, object]:
         meta: dict[str, object] = {
-            "architecture": "DFlash2DraftModel",
+            "architecture": self.architecture,
             "model_type": "dflash2",
             "dflash2_role": role,
             "dflash2_config": self.config.to_metadata(),
@@ -180,29 +263,14 @@ class DFlash2Importer:
             epsilon=config.rms_norm_eps, name="hidden_norm",
         )
         cosine, sine = build_rotary_embedding(
-            builder, prefix="commit", value=hidden, positions=positions, config=config,
+            builder, prefix="commit", value=positions, positions=positions, config=config,
         )
 
+        projections = self._commit_projections(builder, hidden)
         outputs = []
-        for idx in range(config.num_hidden_layers):
+        for idx, (k_flat, v_flat) in enumerate(zip(projections[::2], projections[1::2], strict=True)):
             prefix = f"layers.{idx}."
-            k_w = self._linear_weight(
-                builder, f"l{idx}_k_proj_w", f"{prefix}self_attn.k_proj.weight",
-                (config.kv_size, config.hidden_size),
-            )
-            v_w = self._linear_weight(
-                builder, f"l{idx}_v_proj_w", f"{prefix}self_attn.v_proj.weight",
-                (config.kv_size, config.hidden_size),
-            )
             with construction_scope(builder):
-                k_flat = F.math.matmul(
-                    hidden, k_w, transpose_b=True,
-                    output_data_type=DType.BFLOAT16, name=f"l{idx}_commit_k_flat",
-                )
-                v_flat = F.math.matmul(
-                    hidden, v_w, transpose_b=True,
-                    output_data_type=DType.BFLOAT16, name=f"l{idx}_commit_v_flat",
-                )
                 k = F.tensors.reshape(
                     k_flat, (tokens, config.num_key_value_heads, config.head_dim),
                     name=f"l{idx}_commit_k",
@@ -226,10 +294,22 @@ class DFlash2Importer:
         builder.function("main", [taps, positions], outputs)
         module = builder.build(entry="main")
         attach_import_source_locations(
-            module, architecture="DFlash2DraftModel", revision=self.revision or "dflash2",
+            module, architecture=self.architecture, revision=self.revision or self.config.draft_variant,
         )
         verify_module(module, expected_dialect="high_level", expected_stage="imported")
         return module
+
+    def _add_conv_weights(self, builder, weights, idx, prefix):
+        config = self.config
+        for name, checkpoint_name in (("attn", "attention_conv"), ("mlp", "mlp_conv")):
+            weights[f"{name}_conv_proj"] = self._weight(
+                builder, f"l{idx}_{name}_conv_proj_w", f"{prefix}{checkpoint_name}.kernel_projection.weight",
+                (config.conv_proj_rows, config.hidden_size),
+            )
+            weights[f"{name}_conv_base"] = self._weight(
+                builder, f"l{idx}_{name}_conv_base_w", f"{prefix}{checkpoint_name}.base_kernel",
+                (2, config.conv_kernel_size, config.hidden_size),
+            )
 
     def import_draft_module(self) -> IRModule:
         """Build the High-Level IR module that runs the DFlash2 draft block."""
@@ -271,51 +351,26 @@ class DFlash2Importer:
                 "mlp_norm": self._weight(
                     builder, f"l{idx}_mlp_norm_w", f"{prefix}post_attention_layernorm.weight", (config.hidden_size,),
                 ),
-                "q_proj": self._linear_weight(
-                    builder, f"l{idx}_q_proj_w", f"{prefix}self_attn.q_proj.weight",
-                    (config.query_size, config.hidden_size),
-                ),
-                "k_proj": self._linear_weight(
-                    builder, f"l{idx}_k_proj_w", f"{prefix}self_attn.k_proj.weight",
-                    (config.kv_size, config.hidden_size),
-                ),
-                "v_proj": self._linear_weight(
-                    builder, f"l{idx}_v_proj_w", f"{prefix}self_attn.v_proj.weight",
-                    (config.kv_size, config.hidden_size),
-                ),
                 "o_proj": self._linear_weight(
                     builder, f"l{idx}_o_proj_w", f"{prefix}self_attn.o_proj.weight",
                     (config.hidden_size, config.query_size),
-                ),
-                "gate_proj": self._linear_weight(
-                    builder, f"l{idx}_gate_proj_w", f"{prefix}mlp.gate_proj.weight",
-                    (config.intermediate_size, config.hidden_size),
-                ),
-                "up_proj": self._linear_weight(
-                    builder, f"l{idx}_up_proj_w", f"{prefix}mlp.up_proj.weight",
-                    (config.intermediate_size, config.hidden_size),
                 ),
                 "down_proj": self._linear_weight(
                     builder, f"l{idx}_down_proj_w", f"{prefix}mlp.down_proj.weight",
                     (config.hidden_size, config.intermediate_size),
                 ),
-                "attn_conv_proj": self._weight(
-                    builder, f"l{idx}_attn_conv_proj_w", f"{prefix}attention_conv.kernel_projection.weight",
-                    (config.conv_proj_rows, config.hidden_size),
-                ),
-                "attn_conv_base": self._weight(
-                    builder, f"l{idx}_attn_conv_base_w", f"{prefix}attention_conv.base_kernel",
-                    (2, config.conv_kernel_size, config.hidden_size),
-                ),
-                "mlp_conv_proj": self._weight(
-                    builder, f"l{idx}_mlp_conv_proj_w", f"{prefix}mlp_conv.kernel_projection.weight",
-                    (config.conv_proj_rows, config.hidden_size),
-                ),
-                "mlp_conv_base": self._weight(
-                    builder, f"l{idx}_mlp_conv_base_w", f"{prefix}mlp_conv.base_kernel",
-                    (2, config.conv_kernel_size, config.hidden_size),
-                ),
             }
+            self._add_projections(builder, weights, idx, prefix, "qkv_proj", (
+                ("q_proj", "self_attn", config.query_size),
+                ("k_proj", "self_attn", config.kv_size),
+                ("v_proj", "self_attn", config.kv_size),
+            ))
+            self._add_projections(builder, weights, idx, prefix, "gate_up_proj", (
+                ("gate_proj", "mlp", config.intermediate_size),
+                ("up_proj", "mlp", config.intermediate_size),
+            ))
+            if config.conv_kernel_size:
+                self._add_conv_weights(builder, weights, idx, prefix)
             if self._has_key(f"{prefix}self_attn.q_norm.weight"):
                 weights["q_norm"] = self._weight(
                     builder, f"l{idx}_q_norm_w", f"{prefix}self_attn.q_norm.weight", (config.head_dim,),
@@ -337,16 +392,13 @@ class DFlash2Importer:
                 layer_index=idx,
             )
 
-        with construction_scope(builder):
-            draft_tail = F.tensors.slice(
-                residual, starts=(1,), ends=(seq_len,), axes=(0,), name="draft_tail",
-            )
+        if not config.sample_from_anchor:
+            with construction_scope(builder):
+                residual = F.tensors.slice(
+                    residual, starts=(1,), ends=(seq_len,), axes=(0,), name="draft_tail",
+                )
         final_norm_w = self._weight(builder, "final_norm_w", "norm.weight", (config.hidden_size,))
-        hidden = rms_norm(
-            builder, draft_tail, final_norm_w,
-            tensor_type(DType.BFLOAT16, (config.draft_tokens, config.hidden_size)),
-            epsilon=config.rms_norm_eps, name="final_norm",
-        )
+        hidden = build_draft_rms_norm(builder, residual, final_norm_w, config, name="final_norm")
         if config.output_multiplier != 1.0:
             with construction_scope(builder):
                 hidden_fp32 = F.tensors.cast(hidden, DType.FLOAT32)
@@ -370,7 +422,7 @@ class DFlash2Importer:
 
         module = builder.build(entry="main")
         attach_import_source_locations(
-            module, architecture="DFlash2DraftModel", revision=self.revision or "dflash2",
+            module, architecture=self.architecture, revision=self.revision or self.config.draft_variant,
         )
         verify_module(module, expected_dialect="high_level", expected_stage="imported")
         return module

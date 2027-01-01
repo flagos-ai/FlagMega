@@ -1,4 +1,15 @@
 # flagmega-kernel: rotary_embedding/decode
+@triton.jit
+def _flagmega_rotary_tree_depth(lengths, token, enabled):
+    depth = token
+    if enabled:
+        lo = tl.load(lengths + 4)
+        hi = tl.load(lengths + 5)
+        word = tl.where(token < 8, lo, hi)
+        # The mask discards sign extension when the packed word is negative.
+        depth = ((word >> ((token % 8) * 4)) & 15).to(token.dtype)
+    return depth
+
 {% if render_calls is defined %}
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls %}
@@ -11,8 +22,8 @@ from {{ attention_bounded_sincos_module }} import bounded_sincos as _flagmega_bo
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
     rotary_base_position = tl.load({{ call.sequence_lengths }}).to(tl.int64)
-{% if not call.cache_table %}
-    rotary_position = rotary_base_position.to(tl.float32)
+{% if call.tree_verify_enabled | default(false) %}
+    rotary_tree = tl.load({{ call.sequence_lengths }} + 1) == 0x54524545
 {% endif %}
 {% if call.prefill_tile %}
     rotary_start = tl.program_id(0) * {{ call.tile }}
@@ -25,7 +36,12 @@ def {{ call.symbol }}({{ call.signature }}):
         (rotary_offsets < {{ call.local_capacity }}) & ({{ call.active }})
     )
     rotary_dimension = {{ call.dimension_coordinate }}
+    rotary_depth = {{ call.token_coordinate | default("tl.full((" ~ call.tile ~ ",), 0, tl.int32)") }}
+{% if call.tree_verify_enabled | default(false) %}
+    rotary_depth = _flagmega_rotary_tree_depth({{ call.sequence_lengths }}, rotary_depth, rotary_tree)
+{% endif %}
 {% if call.cache_table %}
+    rotary_token_position = rotary_base_position + rotary_depth
     rotary_cosine = tl.load({{ call.cache_table }} + ({{ call.cache_offsets[0] }}), mask=rotary_mask, other=0.)
     rotary_sine = tl.load({{ call.cache_table }} + ({{ call.cache_offsets[1] }}), mask=rotary_mask, other=0.)
     tl.store({{ call.cosine }} + ({{ call.cosine_offset }}), rotary_cosine, mask=rotary_mask & ({{ call.cosine_writer_active }}){% if launch_pdl | default(false) %}, eviction_policy="evict_last"{% endif %})
@@ -48,27 +64,38 @@ def {{ call.symbol }}({{ call.signature }}):
          / {{ call.head_dim }}) * tl.log({{ call.theta }})
     )
 {% endif %}
-    rotary_token_position = rotary_position + ({{ call.token_coordinate }}).to(tl.float32)
+    rotary_token_position = rotary_base_position.to(tl.float32) + rotary_depth.to(tl.float32)
     rotary_angle = rotary_token_position * rotary_inverse_frequency
 {% if use_bounded_trig_helper %}
     rotary_cosine, rotary_sine = _flagmega_bounded_sincos(tl.where(rotary_mask, rotary_angle, 0.))
 {% endif %}
+{% set trig = use_bounded_trig_helper or not (triton_use_libdevice | default(true)) %}
+{% set cos = "rotary_cosine" if use_bounded_trig_helper else
+    ("tl.cos(rotary_angle)" if trig else ("libdevice.cos" if call.math_mode == "accurate" else "libdevice.fast_cosf") ~ "(rotary_angle)") %}
+{% set sin = "rotary_sine" if use_bounded_trig_helper else
+    ("tl.sin(rotary_angle)" if trig else ("libdevice.sin" if call.math_mode == "accurate" else "libdevice.fast_sinf") ~ "(rotary_angle)") %}
     tl.store(
         {{ call.cosine }} + ({{ call.cosine_offset }}),
-        {% if use_bounded_trig_helper %}rotary_cosine{% elif not (triton_use_libdevice | default(true)) %}tl.cos(rotary_angle){% else %}{{ "libdevice.cos" if call.math_mode == "accurate" else "libdevice.fast_cosf" }}(rotary_angle){% endif %} * {{ call.attention_scaling }},
+{% if call.packed | default(false) %}
+        tl.where(({{ call.trig_coordinate }}) == 0, {{ cos }}, {{ sin }}) * {{ call.attention_scaling }},
+{% else %}
+        {{ cos }} * {{ call.attention_scaling }},
+{% endif %}
         mask=rotary_mask & ({{ call.cosine_writer_active }}),
 {% if launch_pdl | default(false) %}
         eviction_policy="evict_last",
 {% endif %}
     )
+{% if not (call.packed | default(false)) %}
     tl.store(
         {{ call.sine }} + ({{ call.sine_offset }}),
-        {% if use_bounded_trig_helper %}rotary_sine{% elif not (triton_use_libdevice | default(true)) %}tl.sin(rotary_angle){% else %}{{ "libdevice.sin" if call.math_mode == "accurate" else "libdevice.fast_sinf" }}(rotary_angle){% endif %} * {{ call.attention_scaling }},
+        {{ sin }} * {{ call.attention_scaling }},
         mask=rotary_mask & ({{ call.sine_writer_active }}),
 {% if launch_pdl | default(false) %}
         eviction_policy="evict_last",
 {% endif %}
     )
+{% endif %}
 {% endif %}
 {% endfilter %}
 
@@ -87,6 +114,7 @@ def _flagmega_rotary_embedding(
     elements_per_program: tl.constexpr,
     math_mode: tl.constexpr = "fast",
     inverse_frequencies: tl.constexpr = (),
+    TREE_VERIFY_ENABLED: tl.constexpr = False,
 ):
     """Generate the decode positions' rotary cosine and sine tensors."""
     program = tl.program_id(0)
@@ -108,6 +136,8 @@ def _flagmega_rotary_embedding(
         inverse_frequency = tl.exp(
             (-2.0 * frequency_dimension.to(tl.float32) / head_dim) * tl.log(theta)
         )
+    if TREE_VERIFY_ENABLED:
+        token = _flagmega_rotary_tree_depth(sequence_lengths, token, tl.load(sequence_lengths + 1) == 0x54524545)
     position = tl.load(sequence_lengths).to(tl.float32) + token.to(tl.float32)
     angle = position * inverse_frequency
 {% if not (triton_use_libdevice | default(true)) %}

@@ -75,11 +75,28 @@ def _launch_prepared(
         prepared.launch(*external_arguments, *dynamic_descriptors, stream=stream, **options)
 
 def _launch_prepared_gather(self, indices, arguments, grids):
+    from flagmega.runtime.hal import stream_handle
+
     caller = self._bank_stream
+    mode = getattr(self, "_bank_graph_streams", "all")
+    if mode != "all" and not _torch().cuda.is_current_stream_capturing():
+        mode = "all"
+    if mode == "single":
+        # The prepared index order is topological, including shared, gather
+        # and cold phases. Same-stream submission guarantees their ordering.
+        handle = stream_handle(caller)
+        for index in indices:
+            prepared = self._prepared[index]
+            if prepared is not None:
+                grid = grids[index] if grids is not None else None
+                options = {"grid": grid} if grid is not None else {}
+                prepared.launch(*arguments, stream=handle, **options)
+        return
+
     gather = self._bank_gather_stream
     fork_ready, gather_done = self._bank_gather_events
     shared = self._bank_shared_stream
-    shared_schedule = self._bank_shared_schedule
+    shared_schedule = self._bank_shared_schedule if mode == "all" else ()
     streams = (caller, gather, shared)
     publishers = getattr(self, "_bank_gather_input_publishers", ())
     for index in indices:
@@ -87,6 +104,8 @@ def _launch_prepared_gather(self, indices, arguments, grids):
         if prepared is None:
             continue
         stream_index, fork, join = self._bank_gather_schedule[index]
+        if mode == "gather" and stream_index == 2:
+            stream_index = 0
         if shared_schedule:
             fork_shared, join_shared = shared_schedule[index]
             shared_fork, shared_done = self._bank_shared_events
@@ -102,8 +121,6 @@ def _launch_prepared_gather(self, indices, arguments, grids):
         if join and stream_index == 0:
             gather_done.record(gather)
             caller.wait_event(gather_done)
-        from flagmega.runtime.hal import stream_handle
-
         grid = grids[index] if grids is not None else None
         options = {"grid": grid} if grid is not None else {}
         prepared.launch(

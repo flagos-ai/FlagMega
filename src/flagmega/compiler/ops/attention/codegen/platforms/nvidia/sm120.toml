@@ -22,6 +22,17 @@ facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isola
 
 [[implementations]]
 family = "ragged_paged_attention"
+variant = "sm120_gqa_decode_packed"
+requires_feature = "dp4a"
+requires = ["wmma"]
+standalone_tasks = true
+parameters = { num_splits = 36 }
+kernel_scheme = "gqa_decode_int8"
+contract = { supported_head_dims = [256], supported_dtypes = ["bfloat16", "float16", "float32"], paged_kv_quant = "int8_g64" }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "ragged_paged_attention"
 variant = "sm120_flash"
 requires_feature = "bf16_mma"
 requires = ["wmma"]
@@ -30,13 +41,53 @@ kernel_scheme = "flash_attention"
 contract = { supported_head_dims = [64, 128, 256], supported_dtypes = ["bfloat16", "float16", "float32"] }
 
 [[implementations]]
+family = "ragged_paged_attention"
+variant = "sm120_flash_int8_g64"
+requires_feature = "dp4a"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "flash_attention"
+contract = { supported_head_dims = [256], supported_dtypes = ["bfloat16", "float16", "float32"], paged_kv_quant = "int8_g64" }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "sm120_gqa_decode_fp8"
+requires_feature = "fp8_mma"
+requires = ["wmma"]
+standalone_tasks = true
+parameters = { num_splits = 36 }
+kernel_scheme = "gqa_decode_int8"
+contract = { supported_head_dims = [256], supported_dtypes = ["bfloat16", "float16", "float32"], paged_kv_quant = "fp8_e4m3", fusion_kinds = ["paged_attention_gate"] }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "sm120_gqa_decode_fp8_sparse"
+requires_feature = "fp8_mma"
+requires = ["wmma"]
+standalone_tasks = true
+parameters = { num_splits = 36, sparse_num_splits = 12, sparse_tile_m = 16 }
+kernel_scheme = "gqa_decode_int8"
+contract = { sparse_decode = true, supported_head_dims = [256], supported_dtypes = ["bfloat16", "float16", "float32"], paged_kv_quant = "fp8_e4m3", fusion_kinds = ["paged_attention_gate"] }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "sm120_flash_paged_fp8"
+requires_feature = "fp8_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "flash_attention"
+contract = { supported_head_dims = [256], supported_dtypes = ["bfloat16", "float16", "float32"], paged_kv_quant = "fp8_e4m3", fusion_kinds = ["paged_attention_gate"] }
+
+[[implementations]]
 family = "sdpa"
 variant = "sm120_flash"
 requires_feature = "bf16_mma"
 requires = ["wmma"]
 standalone_tasks = true
 kernel_scheme = "flash_attention"
-contract = { min_head_dim = 32, head_dim_alignment = 8, max_single_pass_head_dim = 256, max_prefix_head_dim = 256, fp8_head_dims = [256], split_head_dim_tile = 128, split_head_dim_stages = 1, supported_dtypes = ["bfloat16"] }
+contract = { min_head_dim = 32, head_dim_alignment = 8, max_single_pass_head_dim = 256, max_prefix_head_dim = 256, prefix_splits = 16, fp8_head_dims = [256], split_head_dim_tile = 128, split_head_dim_stages = 1, supported_dtypes = ["bfloat16"] }
 
 [[implementations]]
 family = "gqa_decode_fused"
@@ -74,6 +125,26 @@ priority = 200
 parameters = { elements_per_program = 256 }
 contract = { multi_token_task = true, prefill_op = "nn.update_paged_attention_kv_cache" }
 facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, independent_prefill = true, isolated_launch = true }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "sm120_flash_paged_nvfp4"
+requires_feature = "fp4_mma"
+requires = ["wmma"]
+standalone_tasks = true
+kernel_scheme = "flash_attention"
+contract = { supported_head_dims = [256], supported_dtypes = ["bfloat16", "float16", "float32"], paged_kv_quant = "nvfp4_g16", fusion_kinds = ["paged_attention_gate"] }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "sm120_gqa_decode_nvfp4"
+requires_feature = "fp4_mma"
+requires = ["wmma"]
+standalone_tasks = true
+parameters = { num_splits = 36 }
+kernel_scheme = "gqa_decode_int8"
+contract = { supported_head_dims = [256], supported_dtypes = ["bfloat16", "float16", "float32"], paged_kv_quant = "nvfp4_g16", fusion_kinds = ["paged_attention_gate"] }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0, isolated_launch = true }
 
 [[schedule_rules]]
 op_kind = "attention"
@@ -197,3 +268,98 @@ tile_k = 128
 num_warps = 4
 num_stages = 1
 rationale = "SM120 BF16 FlashAttention-2 chunked head-dim (bd_out=128) schedule for wide head_dim>256 (0 spill)"
+
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash_int8_g64"
+fusion_role = "paged_int8_g64"
+m_range = [17, 1048576]
+k_range = [256, 256]
+tile_m = 64
+tile_n = 64
+tile_k = 64
+num_warps = 8
+num_stages = 2
+rationale = "Causal paged GQA with four INT8 tensor-core groups and pipelined KV tiles"
+
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_gqa_decode_packed"
+fusion_role = "paged_int8_g64"
+m_range = [1, 16]
+k_range = [256, 256]
+tile_m = 64
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 1
+rationale = "Fixed strided split-K with an identical tile order at every query width"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash_paged_fp8"
+fusion_role = "paged_fp8_e4m3"
+m_range = [17, 1048576]
+k_range = [256, 256]
+tile_m = 64
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 1
+rationale = "FP8 tensor cores with FP32 PV accumulation and reverse causal query order"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_gqa_decode_fp8"
+fusion_role = "paged_fp8_e4m3"
+m_range = [1, 16]
+k_range = [256, 256]
+tile_m = 64
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 1
+rationale = "Fixed strided split-K with an identical tile order at every query width"
+
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_gqa_decode_fp8_sparse"
+fusion_role = "paged_fp8_e4m3"
+m_range = [1, 16]
+k_range = [256, 256]
+tile_m = 64
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 1
+rationale = "Per-token page selection above 32K with fixed sparse split order"
+
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_flash_paged_nvfp4"
+fusion_role = "paged_nvfp4_g16"
+m_range = [17, 1048576]
+k_range = [256, 256]
+tile_m = 32
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 1
+rationale = "NVFP4 QK and FP8 PV tensor cores with FP32 PV accumulation and reverse causal query order"
+
+[[schedule_rules]]
+op_kind = "attention"
+variant = "sm120_gqa_decode_nvfp4"
+fusion_role = "paged_nvfp4_g16"
+m_range = [1, 16]
+k_range = [256, 256]
+tile_m = 64
+tile_n = 64
+tile_k = 64
+num_warps = 4
+num_stages = 1
+rationale = "Fixed strided split-K with an identical tile order at every query width"

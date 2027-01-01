@@ -54,6 +54,7 @@ from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
     _fm_wscale = ({{ call.weight_global_scale }}{{ " * " ~ call.act_global_scale if call.act_global_scale else "" }})
+    # Packed operands and residuals have 16-byte alignment in the pool ABI.
     _nvfp4_dot_scaled_matmul(
         {{ call.a_codes_ptr }},
         {{ call.a_scales_ptr }},
@@ -76,6 +77,20 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.even_n }},
         {{ call.output_row_stride }},
         {{ call.output_dtype }},
+        SINGLE_M={{ call.single_m | default(false) }},
+{% if call.residual_ptr is defined %}
+        Residual={{ call.residual_ptr }}, residual_stride={{ call.residual_stride }}, HAS_RESIDUAL=True,
+{% endif %}
+{% if call.row_scale_ptr is defined %}
+        RowScale={{ call.row_scale_ptr }}, row_scale_stride={{ call.row_scale_stride }},
+{% endif %}
+{% if call.column_scale_ptr is defined %}
+        ColumnScale={{ call.column_scale_ptr }},
+{% endif %}
+{% if call.split_ptrs is defined %}
+        SplitOutputs=({{ call.split_ptrs | join(", ") }}),
+        SPLIT_STRIDES={{ call.split_strides }}, SPLIT_ENDS={{ call.split_ends }},
+{% endif %}
     )
 
 {% endfor %}
@@ -97,6 +112,9 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.k }},
         {{ call.gate_pair_offset }},
         {{ call.up_pair_offset }},
+{% if call.swiglu_scales %}
+        {{ call.swiglu_scales }},
+{% endif %}
     )
 {% else %}
     _nvfp4_quantize_activation(
@@ -115,25 +133,49 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.k }},
         {{ call.gate_pair_offset }},
         {{ call.up_pair_offset }},
+{% if call.swiglu_scales %}
+        {{ call.swiglu_scales }},
+{% endif %}
     )
 {% endif %}
+
+{% endfor %}
+{% for call in render_calls if call.family == "quantize_nvfp4" and call.variant == "sm120_rms_norm_nvfp4" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm120.nvfp4 import (
+    nvfp4_rms_norm_quantize as _nvfp4_rms_norm_quantize,
+)
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _nvfp4_rms_norm_quantize(
+        {{ call.source_ptr }}, {{ call.weight_ptr }}, {{ call.codes_ptr }}, {{ call.scales_ptr }},
+        {{ call.tokens }}, {{ call.source_row_stride }}, {{ call.k }},
+        {{ call.epsilon }}, {{ call.weight_bias }}, {{ call.fp32_scale_mul }},
+{% if call.gate_weight_ptr is defined %}
+        GATE_W={{ call.gate_weight_ptr }}, GATE_OUT={{ call.gate_out_ptr }}, GATE_STRIDE={{ call.gate_out_stride }},
+{% endif %}
+    )
 
 {% endfor %}
 {% for call in render_calls if call.family == "routed_nvfp4_mlp" and call.variant == "sm120_prefill_w4a4" %}
 from flagmega.compiler.ops.moe.codegen.triton.kernels.platforms.nvidia.sm120.nvfp4_moe_prefill import (
     dispatch_prefill_moe_phase as _sm120_dispatch_prefill_moe_phase,
 )
-{% set phase_map = {"count": 0, "prefix": 1, "scatter": 2, "quant_x": 3, "gate_up": 4, "quant_act": 5, "down": 6, "combine": 7} %}
+{% set phase_map = {"count": 0, "prefix": 1, "scatter": 2, "quant_x": 3, "gate_up": 4, "down": 6, "combine": 7} %}
 {% macro _prefill_moe_call(call, mode, extra_args) -%}
 _sm120_dispatch_prefill_moe_phase(
         {{ call.x_ptr }}, {{ call.ids_ptr }}, {{ call.scores_ptr }}, {{ call.slots_ptr }}, {{ call.resident_ptr }}, {{ call.cold_ptr }}, {{ call.out_ptr }},
         {{ call.moe_counts_ptr }}, {{ call.moe_block_offs_ptr }}, {{ call.moe_offsets_ptr }}, {{ call.moe_expert_slots_ptr }},
         {{ call.moe_sorted_tok_ptr }}, {{ call.moe_sorted_route_ptr }}, {{ call.moe_a_codes_ptr }}, {{ call.moe_a_scales_ptr }}, {{ call.moe_a_globals_ptr }},
-        {{ call.moe_act_bf16_ptr }}, {{ call.moe_act_codes_ptr }}, {{ call.moe_act_scales_ptr }}, {{ call.moe_act_globals_ptr }}, {{ call.moe_parts_ptr }},
+        None, {{ call.moe_act_codes_ptr }}, {{ call.moe_act_scales_ptr }}, None, {{ call.moe_parts_ptr }},
         {{ call.tokens }}, {{ call.x_stride }}, {{ call.out_stride }}, {{ call.gate_off }}, {{ call.up_off }}, {{ call.down_off }},
         {{ call.experts }}, {{ call.top_k }}, {{ call.inter }}, {{ call.k }}, {{ call.max_blocks }},
         {{ call.tile_m }}, {{ call.tile_n }}, {{ call.tile_k }}, {{ call.num_stages }}, {{ call.out_dtype }}, {{ phase_map[call.native_phase] }}, {{ mode }}{{ extra_args }},
         SharedOut={{ call.shared_out_ptr }}, SharedGate={{ call.shared_gate_ptr }}, shared_stride={{ call.shared_out_stride }}, shared_gate_stride={{ call.shared_gate_stride }}, HAS_SHARED={{ call.has_shared_gate }},
+        Residual={{ call.residual_ptr }}, residual_stride={{ call.residual_stride }}, PROJECT_GATE={{ call.project_shared_gate }},
+        GATE_WARPS={{ call.gate_num_warps }}, DOWN_WARPS={{ call.down_num_warps }},
+        DOWN_BM={{ call.down_tile_m }}, DOWN_BN={{ call.down_tile_n }}, DOWN_BK={{ call.down_tile_k }},
+        DOWN_STAGES={{ call.down_num_stages }}, ACT_PRE_SCALE=16.0, BF16_ATOMIC={{ call.down_bf16_atomic }},
+        DIRECT_RESIDENT_GRID={{ mode == 1 and call.native_phase in ("gate_up", "down") }},
     )
 {%- endmacro %}
 @triton.jit

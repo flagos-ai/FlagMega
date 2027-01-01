@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import ast
-import importlib
 import json
 import os
 import re
@@ -25,6 +24,7 @@ ARTIFACTS = EXAMPLE / "artifacts"
 FIGURES = EXAMPLE / "figures"
 MEASURED_ARTIFACT_SHA256 = "68f44e75ede8a375bcaf12122de3460b9200d33cce1090a4b349c49c3277fcdc"
 MEASURED_KERNELS_SHA256 = "783e3456f8962c4819e2615524446e7b645cf71c7b01e2b5a82ac2ac3c59bca6"
+PUBLICATION_REVISION = "cb27ff3d1c5e5ba3dbe81a3d312de6f609ade782"
 COMMITTED_FIGURES = (
     "comparison-prefill",
     "comparison-decode",
@@ -109,18 +109,36 @@ def test_publication_matches_the_measured_artifact(published_bundle: Path) -> No
     ) == []
 
 
-def test_published_kernel_helper_imports_resolve(published_bundle: Path) -> None:
+def test_published_kernel_helper_imports_resolve(published_bundle: Path, tmp_path: Path) -> None:
     path = published_bundle / "generated" / "generated_kernels.py"
-    imports = [
-        node for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path)))
+    imports = {
+        (node.module, symbol.name)
+        for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path)))
         if isinstance(node, ast.ImportFrom) and node.level == 0
         and node.module and node.module.startswith("flagmega.")
-    ]
+        for symbol in node.names
+    }
     assert imports
-    for node in imports:
-        module = importlib.import_module(node.module)
-        for symbol in node.names:
-            assert getattr(module, symbol.name) is not None, (node.module, symbol.name)
+    # The measured source binds the helper ABI shipped with its publication.
+    archive = subprocess.check_output(
+        ["git", "archive", "--format=tar.gz", PUBLICATION_REVISION, "src/flagmega"], cwd=REPO,
+    )
+    subprocess.run(["tar", "-xzf", "-"], input=archive, cwd=tmp_path, check=True)
+    completed = subprocess.run(
+        [sys.executable, "-c", """
+from importlib import import_module
+import json
+import sys
+
+for module, symbol in json.loads(sys.argv[1]):
+    assert getattr(import_module(module), symbol) is not None, (module, symbol)
+""", json.dumps(sorted(imports))],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path / "src")},
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
 @pytest.mark.parametrize("name", COMMITTED_FIGURES)

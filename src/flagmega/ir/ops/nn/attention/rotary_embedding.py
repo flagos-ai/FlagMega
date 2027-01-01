@@ -29,6 +29,18 @@ from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 
+def _rotary_table_options(attrs, lanes):
+    compact, packed = attrs["compact"], attrs["packed"]
+    if type(compact) is not bool or type(packed) is not bool:
+        raise IRSchemaError("RotaryEmbedding compact and packed must be booleans.")
+    if packed and (not compact or lanes):
+        raise IRSchemaError("Packed RotaryEmbedding requires compact scalar cosine and sine tables.")
+    width = attrs["head_dim"] // 2 if compact else attrs["head_dim"]
+    if width % prod(lanes):
+        raise IRSchemaError("RotaryEmbedding table width must be divisible by output_lanes.")
+    return {key: True for key in ("compact", "packed") if attrs[key]}
+
+
 @op_definition(
     "nn.rotary_embedding",
     namespace="nn",
@@ -68,6 +80,7 @@ class RotaryEmbedding(OpDefinition):
     inverse_frequencies = attribute_parameter(default=())
     broadcast_heads = attribute_parameter(default=False)
     compact = attribute_parameter(default=False)
+    packed = attribute_parameter(default=False)
 
     @classmethod
     def supports_standalone_task_domain(cls, node, module) -> bool:
@@ -79,8 +92,8 @@ class RotaryEmbedding(OpDefinition):
     def construct_functional(cls, reference: Node | None = None, state: Node | None = None, *cache: Node,
                              positions: Node | None = None, head_dim, theta, attention_scaling=1.0,
                              output_lanes=(), output_dtype=DType.FLOAT32, math_mode="fast",
-                             inverse_frequencies=(), broadcast_heads=False, compact=False, name: str | None = None,
-                             metadata=None) -> Node:
+                             inverse_frequencies=(), broadcast_heads=False, compact=False, packed=False,
+                             name: str | None = None, metadata=None) -> Node:
         if positions is not None:
             if state is not None:
                 raise IRSchemaError("RotaryEmbedding accepts a single position source.")
@@ -91,7 +104,8 @@ class RotaryEmbedding(OpDefinition):
         return cls.construct(reference, state, *cache, head_dim=head_dim, theta=theta,
                              attention_scaling=attention_scaling, output_lanes=output_lanes, output_dtype=output_dtype,
                              math_mode=math_mode, inverse_frequencies=inverse_frequencies,
-                             broadcast_heads=broadcast_heads, compact=compact, name=name, metadata=metadata)
+                             broadcast_heads=broadcast_heads, compact=compact, packed=packed,
+                             name=name, metadata=metadata)
 
     functional_signature = signature(construct_functional.__func__)
     functional_signature = functional_signature.replace(parameters=tuple(functional_signature.parameters.values())[1:])
@@ -111,12 +125,6 @@ class RotaryEmbedding(OpDefinition):
         lanes = tuple(attrs["output_lanes"])
         if any(isinstance(lane, bool) or not isinstance(lane, int) or lane <= 0 for lane in lanes):
             raise IRSchemaError("RotaryEmbedding output_lanes must contain positive integers.")
-        compact = attrs["compact"]
-        if type(compact) is not bool:
-            raise IRSchemaError("RotaryEmbedding compact must be a boolean.")
-        width = head_dim // 2 if compact else head_dim
-        if width % prod(lanes):
-            raise IRSchemaError("RotaryEmbedding table width must be divisible by output_lanes.")
         try:
             output_dtype = DType(attrs["output_dtype"])
         except (ValueError, TypeError) as error:
@@ -142,8 +150,7 @@ class RotaryEmbedding(OpDefinition):
             "output_lanes": lanes,
             "output_dtype": output_dtype.value,
         }
-        if compact:
-            result["compact"] = True
+        result.update(_rotary_table_options(attrs, lanes))
         if math_mode != "fast":
             result["math_mode"] = math_mode
         if frequencies:
@@ -196,6 +203,8 @@ class RotaryEmbedding(OpDefinition):
         width = int(attrs["head_dim"]) // (2 if compact else 1)
         lanes = tuple(attrs.get("output_lanes", ()))
         dtype = DType(attrs.get("output_dtype", DType.FLOAT32))
+        if attrs.get("packed"):
+            return tensor_type(dtype, (reference.shape[0], 2, width))
         result = tensor_type(
             VectorType(dtype, lanes) if lanes else dtype,
             (reference.shape[0], *((1,) if not explicit or attrs.get("broadcast_heads") else ()),
@@ -217,7 +226,14 @@ class RotaryEmbedding(OpDefinition):
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
-        outputs = _local_cost_type(return_type).fields
+        local = _local_cost_type(return_type)
+        if attrs.get("packed"):
+            elements = tensor_elements(local)
+            stores = tensor_nbytes(local)
+            if elements is None or stores is None:
+                return None
+            return OpCostFactors(elementwise_operations=3 * elements, chip_global_memory_store_bytes=stores)
+        outputs = local.fields
         elements = tuple(tensor_elements(value) for value in outputs)
         stores = tuple(tensor_nbytes(value) for value in outputs)
         if None in (*elements, *stores):

@@ -1,0 +1,23 @@
+{
+  "entries": {
+    ".": {
+      "artifact_path": "/mnt/home-nas/resource/ml/flagmega-minicpm-o55-local/artifacts/minicpm-o55-g011",
+      "artifact_sha256": "f559a91d6a9a98c550dc6a5f6b152558385564aa63cc8b3586a6a9edf1a3134d",
+      "files": {
+        "generated/generated_kernels.py": "2e558fd77c41164b074584198467d08f14b03e26df31fab09035f7f5cd97973a",
+        "ir/buckets/prefill/bufferized_tir/final.script": "4ca75782e18b60a9f61d030a453e3ccd319542db3d917ad787495391d5c5b14f",
+        "ir/buckets/prefill_short/bufferized_tir/final.script": "12af8423cd37907c26c562a12838364eaa7241a514a21f68c19bb6e0c95ebb84",
+        "ir/buckets/small_t/bufferized_tir/final.script": "359efe0dbdb0d2172aad3e99918e09a2cdaeaaf25b8b0d510a8149f3ffc4da73",
+        "ir/bufferized_tir/final.script": "4ca75782e18b60a9f61d030a453e3ccd319542db3d917ad787495391d5c5b14f",
+        "ir/distribute/final.il": "58e7810f90baa519189e62bd83e0c0c950dd9a647be9895439ec7a9a028871f3",
+        "ir/distribute/final.py": "4a1ba8a8244dc64e04f930ccff961f852c40bb104470d6223a7f48dbceda0168",
+        "ir/fuse-regions/final.il": "e8ea90ad71f01fc64e3a1ef95bb1f47ba9e04ac2779905be7dd80083df4e1318",
+        "ir/fuse-regions/final.py": "b420a107c20603b1648be6972714266f315966647ddf934952a868df6639f5a5",
+        "ir/plan-layout/final.il": "0e1b65158d32f62b26020555feba43967d95873702571c10919d58591f52ab2c",
+        "ir/plan-layout/final.py": "b7173106646e229e4c64a33271ef4cc9a97def0f88404b47158b4eae3f7185c5"
+      },
+      "target": "nvidia-sm120"
+    }
+  },
+  "schema": "flagmega.optimize.published-artifacts/v1"
+}

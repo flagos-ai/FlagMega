@@ -57,18 +57,23 @@ def gated_delta_net_call(raw):
             "trace_k": _pointer(state_buffers[3]),
             "trace_delta": _pointer(state_buffers[4]),
             "trace_decay": _pointer(state_buffers[5]),
+            "trace_tokens": int(state_buffers[5]["abi"]["local_capacity_shape"][-2]),
+            "lazy_gdn_commit": bool(raw["parameters"].get("lazy_gdn_commit")),
         }
         if transactional
         else {"transactional_verify": False}
     )
     extra: dict[str, object] = {}
+    chunk_size = int(raw.get("parameters", {}).get("chunk_size", 32))
     if raw.get("variant") == "sm120_chunked_wy":
+        invert = (("invert", (216, 1, 1), 4, None),) if raw.get("parameters", {}).get("wy_invert") else ()
         extra = {
             "wy": _pointer(_buffer(raw, "workspaces", "wy")),
             "wy_qk": _pointer(_buffer(raw, "workspaces", "wy_qk")),
             "wy_core": _pointer(_buffer(raw, "workspaces", "wy_core")),
             "native_phases": (
                 ("prepare", (216, 1, 1), 4, None),
+                *invert,
                 ("update", (heads * 4, 1, 1), 4, None),
                 ("norm", (216, 1, 1), 4, None),
             ),
@@ -83,7 +88,7 @@ def gated_delta_net_call(raw):
         "tokens": emit_active_extent(result["abi"], 0),
         "key_heads": attrs["num_key_heads"], "heads": heads, "dk": dk, "dv": dv,
         "tile_k": _next_power_of_two(dk), "tile_v": tile_v, "full_tile_v": full_tile_v,
-        "v_chunks": v_chunks, "chunk_size": int(raw.get("parameters", {}).get("chunk_size", 32)),
+        "v_chunks": v_chunks, "chunk_size": chunk_size,
         "in_place_state": state_fields["state"] == state_fields["state_out"],
         "qkv_stride": qkv["abi"]["scalar_storage_strides"][0],
         "qkv_dtype": _triton_dtype(qkv["abi"]["scalar_dtype"]),

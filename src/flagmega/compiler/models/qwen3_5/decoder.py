@@ -6,7 +6,7 @@ from flagmega.compiler.core.importer.blocks.attention import apply_rotary, scala
 from flagmega.compiler.core.importer.blocks.ffn import expert_mlp, scaled_projection, top_k_routes
 from flagmega.compiler.core.importer.blocks.norm import wide_rms_norm as rms_norm
 from flagmega.compiler.core.importer.blocks.recurrent import gated_delta_net
-from flagmega.ir import DType, F, tensor_type
+from flagmega.ir import DType, F, QuantizedTensorType, tensor_type
 from flagmega.ir.formats.quantized import block_elements
 
 
@@ -15,7 +15,7 @@ def linear(value, weight, *, name=None, output_dtype=None):
 
 
 def gdn_output_projection(value, weight, *, name):
-    if weight.type.dtype != DType.UINT8:
+    if isinstance(weight.type, QuantizedTensorType) or weight.type.dtype != DType.UINT8:
         return linear(value, weight, name=name)
     # Q8_0 owns one little-endian fp16 scale and 32 signed codes per block.
     # Bind the source bytes in the recurrent output's tiled head order.
@@ -30,30 +30,47 @@ def build_linear_attention(value, state, layer_id, weights, config, *, prefix, v
     def w(name):
         return weights[f"linear_attn.{name}"]
     layer_state = F.nn.gated_delta_net_state_slice(state, layer_id, name=f"{prefix}_state_view")
-    qkv = linear(value, w("in_proj_qkv.weight"), name=f"{prefix}_qkv")
-    z = linear(value, w("in_proj_z.weight"), name=f"{prefix}_z")
+    fused = "linear_attn.in_proj_qkvzba.weight" in weights
+    if fused:
+        projected = linear(value, w("in_proj_qkvzba.weight"), name=f"{prefix}_qkvzba")
+        z_end = config.conv_dim + config.value_dim
+        b_end = z_end + config.num_value_heads
+        qkv, z, beta, decay = (
+            F.tensors.slice(projected, starts=(start,), ends=(stop,), axes=(-1,))
+            for start, stop in zip((0, config.conv_dim, z_end, b_end), (config.conv_dim, z_end, b_end, None),
+                                   strict=True)
+        )
+    else:
+        qkv = linear(value, w("in_proj_qkv.weight"), name=f"{prefix}_qkv")
+        z = linear(value, w("in_proj_z.weight"), name=f"{prefix}_z")
+        beta, decay = (w(f"in_proj_{part}.weight") for part in ("b", "a"))
     convolution = F.nn.gated_delta_net_convolution(qkv, layer_state, w("conv1d.weight"),
                                                    conv_kernel_size=config.conv_kernel_size,
                                                    name=f"{prefix}_convolution")
     convolved, updated = F.tensors.get_items(convolution, 0, 1, name_prefix=f"{prefix}_conv")
-    recurrent = gated_delta_net(updated, convolved, z, value, w("in_proj_b.weight"),
-                                                    w("in_proj_a.weight"), w("A_log"), w("dt_bias"), w("norm.weight"),
+    preprojected = fused or isinstance(beta.type, QuantizedTensorType)
+    if preprojected and not fused:
+        beta, decay = linear(value, beta, name=f"{prefix}_beta"), linear(value, decay, name=f"{prefix}_decay")
+    recurrent = gated_delta_net(updated, convolved, z, value, beta, decay,
+                                                    w("A_log"), w("dt_bias"), w("norm.weight"),
                                                     num_key_heads=config.num_key_heads,
                                                     num_value_heads=config.num_value_heads,
                                                     key_head_dim=config.key_head_dim,
                                                     value_head_dim=config.value_head_dim, epsilon=config.epsilon,
-                                                    value_head_order=value_head_order,
+                                                    value_head_order=value_head_order, preprojected_gates=preprojected,
                                                     name=f"{prefix}_recurrent")
     output = F.tensors.get_item(recurrent, 0)
     return gdn_output_projection(output, w("out_proj.weight"), name=f"{prefix}_attention_output")
 
 
 def partial_rope(value, cosine, sine, config, *, name):
+    if sine is None:
+        return F.nn.rope(value, cosine, name=name)
     return apply_rotary(value, cosine, sine, rotary_dim=config.rotary_dim, name=name)
 
 
 def build_full_attention(value, state, layer_id, advance, cosine, sine, weights, config, *, prefix,
-                         fused_projection=False):
+                         fused_projection=False, interleaved_query_gate=False):
     def w(name):
         return weights[f"self_attn.{name}"]
     c = config
@@ -68,7 +85,12 @@ def build_full_attention(value, state, layer_id, advance, cosine, sine, weights,
         # separate k/v GEMV phases disappear.  Row permutation and
         # concatenation are exact weight-layout transforms: every output row
         # is still the same dot product, so numerics are unchanged.
-        projected = linear(value, w("qkvg.weight"), name=f"{prefix}_qkvg")
+        scale = weights.get("self_attn.qkvg_scale")
+        projected = linear(value, w("qkvg.weight"), name=f"{prefix}_qkvg",
+                           output_dtype=DType.FLOAT32 if scale is not None else None)
+        if scale is not None:
+            scale = F.tensors.broadcast_to(scale, shape=projected.type.shape)
+            projected = F.tensors.cast(F.math.mul(projected, scale), DType.BFLOAT16)
         query = F.tensors.slice(projected, starts=(0, ), ends=(heads * dim, ), axes=(-1, ),
                                 name=f"{prefix}_query_slice")
         gate = F.tensors.slice(projected, starts=(heads * dim + 2 * c.num_key_value_heads * dim, ),
@@ -83,6 +105,15 @@ def build_full_attention(value, state, layer_id, advance, cosine, sine, weights,
         gate = F.tensors.reshape(gate, (tokens, heads, dim))
         key = F.tensors.reshape(key, (tokens, c.num_key_value_heads, dim))
         val = F.tensors.reshape(val, (tokens, c.num_key_value_heads, dim))
+    elif interleaved_query_gate:
+        qg = linear(value, w("q_proj.weight"), name=f"{prefix}_query_gate")
+        qg = F.tensors.reshape(qg, (tokens, heads, 2, dim))
+        query, gate = (F.tensors.reshape(
+            F.tensors.slice(qg, starts=(part,), ends=(part + 1,), axes=(2,)), (tokens, heads, dim),
+        ) for part in (0, 1))
+        kv_shape = (tokens, c.num_key_value_heads, dim)
+        key, val = (F.tensors.reshape(linear(value, w(f"{part}_proj.weight"), name=f"{prefix}_{part}_flat"), kv_shape)
+                    for part in ("k", "v"))
     else:
         query, key, val = (
             linear(value, w(f"{part}_proj.weight"), name=f"{prefix}_{part}_flat") for part in ("q", "k", "v")

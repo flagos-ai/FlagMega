@@ -50,6 +50,12 @@ class _ExpertGroup:
     component_shapes: tuple[tuple[int, int], ...]
     logical_dtype: str
     encoding: str | None
+    source_layer: int | None = None
+
+
+def _checkpoint_source_layer(node: Node, ordinal: int) -> int:
+    layer_idx = node.metadata.get("layer_index")
+    return layer_idx if type(layer_idx) is int else ordinal
 
 
 def _storage_bytes(value_type) -> int:
@@ -211,6 +217,7 @@ def _discover_expert_groups(module: IRModule, entry: Function) -> list[_ExpertGr
                 component_shapes=tuple(shapes),
                 logical_dtype=logical_dtype,
                 encoding=encoding,
+                source_layer=_checkpoint_source_layer(nodes[0], layer_id),
             ))
     return groups
 
@@ -284,10 +291,12 @@ def _build_bank_layouts(groups: list[_ExpertGroup], options: OffloadOptions, tot
             and first.component_shapes[0] == first.component_shapes[1]
             and first.component_shapes[2] == (first.component_shapes[0][1], first.component_shapes[0][0])):
         inter, hidden = first.component_shapes[0]
+        raw_source_layers = tuple(g.layer_id if g.source_layer is None else g.source_layer for g in groups)
         expert_bank_obj = nvfp4_bank(NVFP4ExpertLayout(
             num_layers=num_layers, num_experts=first.num_experts, top_k=first.top_k,
             hidden_dim=hidden, intermediate_dim=inter,
             resident_count=resident_count, resident_ids=resident_ids,
+            source_layers=None if raw_source_layers == tuple(range(num_layers)) else raw_source_layers,
         ))
     return tiered, expert_bank_obj
 
@@ -359,8 +368,9 @@ def plan_offload(module: IRModule, target, options: OffloadOptions | None) -> IR
                 num_experts=callee_site.num_experts, top_k=callee_site.top_k,
                 component_shapes=callee_site.component_shapes,
                 logical_dtype=callee_site.logical_dtype, encoding=callee_site.encoding,
+                source_layer=_checkpoint_source_layer(call, i),
             )
-            for i in range(len(callee_site.call_nodes))
+            for i, call in enumerate(callee_site.call_nodes)
         ]
     first = groups[0]
     if any(

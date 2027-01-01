@@ -369,4 +369,63 @@ def _match_gqa_decode(node: Node, node_map: Mapping[str, Node], uses: Counter[st
     return (fused, get_out, get_state), dead, chain, "attention_epilogue", "gqa_decode_fused"
 
 
+@register_fusion_matcher(
+    name="FusePagedAttentionGate", pattern="attention_epilogue", root_op="math.mul", order=26,
+)
+def _match_paged_attention_gate(node: Node, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str]):
+    unpacked = _unpack_sigmoid_mul(node, node_map, uses, protected)
+    if unpacked is None or not _is_single_owner_float(node.type):
+        return None
+    value, gate, sigmoid = unpacked
+    if value.type != gate.type or value.type != node.type:
+        return None
+    repack = value.op == "tensors.repack" and not has_ops(value.attrs)
+    attn = node_map[value.inputs[0]] if repack else value
+    if (
+        attn.op != "nn.paged_attention" or len(attn.inputs) != 3 or has_ops(attn.attrs)
+        or attn.attrs.get("compute_profile") or attn.attrs.get("probability_rounding", "normalized") != "normalized"
+        or tuple(attn.attrs["layout"]) != ("seq", "head", "dim")
+        or any(op.id in protected or uses[op.id] != 1 for op in (attn, value))
+    ):
+        return None
+    q, state, layer = (node_map[key] for key in attn.inputs)
+    cfg = paged_attention_state_config_from_type(state.type)
+    if cfg.kv_quant != "fp8_e4m3" or cfg.head_dim != 256 or cfg.block_size % 64:
+        return None
+    out = logical_type(node.type)
+    if out.rank != 3:
+        return None
+    tokens, heads, dim = out.shape
+    if (
+        out.dtype != DType.BFLOAT16 or not dim.is_fixed or dim.fixed_value != cfg.head_dim
+        or not heads.is_fixed or heads.fixed_value != 8 * cfg.num_kv_heads
+        or ((tokens.minimum or 0) < 17 and (tokens.maximum is None or tokens.maximum > 16))
+        or (cfg.num_seqs is not None and cfg.num_seqs.maximum != 1)
+    ):
+        return None
+    # Moving a state read past a write to the same resource would change the cache observed by attention.
+    between = False
+    for item in node_map.values():
+        if item.id == node.id:
+            break
+        if (between and item.effect.resource == attn.effect.resource
+                and item.effect.kind.value in ("write", "read_write")):
+            return None
+        if item.id == attn.id:
+            between = True
+    sig = sigmoid if sigmoid is not None else Node(f"{node.id}_sig", "math.sigmoid", (gate.id,), gate.type)
+    mul = node if sigmoid is not None else Node(node.id, "math.mul", (value.id, sig.id), node.type)
+    chain = (attn, *((value,) if repack else ()), sig, mul)
+    if len({q.id, state.id, layer.id, gate.id}) != 4 or (sigmoid is None and sig.id in node_map):
+        return None
+    fused = _build_region_node(
+        node.id, (q, state, layer, gate), tuple(replace(op, metadata={}) for op in chain), (node.id,),
+        pattern="attention_epilogue",
+        schedule_hint={"fusion_kind": "paged_attention_gate", **attn.attrs},
+        metadata=node.metadata,
+    )
+    dead = tuple(op.id for op in chain[:-1] if op.id in node_map)
+    return fused, dead, chain, "attention_epilogue", "paged_attention_gate"
+
+
 __all__ = []

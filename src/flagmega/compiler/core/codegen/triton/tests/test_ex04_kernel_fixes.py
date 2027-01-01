@@ -1419,6 +1419,19 @@ def test_v12_schedule_rules_select_batch_invariant_gemv_mma_and_grouped_nvfp4():
     assert r_g_dn is not None and r_g_dn.extra_param("n_tiles_per_cta") == 2
 
 
+@pytest.mark.parametrize("dtype", ["bfloat16", "float32"])
+def test_sm120_q6k_narrow_prefill_uses_bounded_accumulator(dtype):
+    from flagmega.compiler.targets import get_target
+    from flagmega.contracts.schedule_solver import ScheduleProblem
+    from flagmega.contracts.schedule_tuning import lookup_schedule_rule
+
+    hardware = get_target("nvidia-sm120").hardware
+    problem = ScheduleProblem("matmul", m=2048, n=32, k=2048, dtype=dtype, weight_encoding="q6_k")
+    rule = lookup_schedule_rule(hardware, problem, variant="sm120_q6_k_int8_mma")
+    assert rule is not None
+    assert (rule.candidate.tile_m, rule.candidate.tile_n) == (64, 32)
+
+
 @pytest.mark.gpu
 def test_gpu_v12_batch_invariant_dense_q6k_q8_and_grouped_nvfp4_zero_spill_parity(tmp_path):
     torch = pytest.importorskip("torch")

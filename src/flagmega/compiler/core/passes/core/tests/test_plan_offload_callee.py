@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from flagmega.compiler.core.passes.core.plan_offload import OffloadOptions, plan_offload
 from flagmega.compiler.targets import get_target
 from flagmega.ir import F, Module, tensor_type, verify_module
@@ -11,7 +13,8 @@ from flagmega.ir.core.graph_walk import function_nodes
 
 
 def _build_reusable_callee_moe(*, num_layers: int = 3, num_experts: int = 8, top_k: int = 2,
-                               hidden: int = 64, inter: int = 32, tokens: int = 4):
+                               hidden: int = 64, inter: int = 32, tokens: int = 4,
+                               source_layers: tuple[int, ...] | None = None):
     class _DemoReusableMoE(Module):
         def forward(self):
             x = self.input("x", tensor_type("bfloat16", (tokens, hidden)), id="x")
@@ -72,6 +75,7 @@ def _build_reusable_callee_moe(*, num_layers: int = 3, num_experts: int = 8, top
                     ))
                 cur = F.builtin.call(
                     cur, router_w, *banks, callee="mlp_layer", result_type=out.type, name=f"layer_{layer}_mlp",
+                    metadata={} if source_layers is None else {"layer_index": source_layers[layer]},
                 )
             self.function("main", (x,), (cur,))
 
@@ -109,7 +113,15 @@ def test_plan_offload_rewrites_reusable_mlp_callee_once() -> None:
     assert layer_values == [0, 1, 2]
 
 
-import pytest
+@pytest.mark.parametrize("source_layers", [(0, 1), (0, 2)])
+def test_plan_offload_preserves_reusable_callee_checkpoint_layers(source_layers) -> None:
+    module = _build_reusable_callee_moe(num_layers=2, source_layers=source_layers)
+    offloaded = plan_offload(module, get_target("nvidia-sm120"), OffloadOptions(policy="auto", weight_budget_mib=0))
+    layout = offloaded.metadata["expert_bank"]["nvfp4"]
+    if source_layers == (0, 1):
+        assert "source_layers" not in layout
+    else:
+        assert layout["source_layers"] == source_layers
 
 
 @pytest.mark.parametrize("tokens", [4, 32])
