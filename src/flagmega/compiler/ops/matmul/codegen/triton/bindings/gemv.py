@@ -319,7 +319,7 @@ def _split_n_gemv_call(raw, *, operands=None):
         "low_precision": lhs_abi["scalar_dtype"] != "float32",
         "writer_active": _canonical_writer_active(result_abi),
         "n": n, "k": k, "tile_n": tile_n, "block_k": block_k,
-        "eviction_policy": params.get("eviction_policy"), "num_stages": params.get("num_stages"),
+        "eviction_policy": params.get("eviction_policy"),
         "output_type": _triton_dtype(result_abi["scalar_dtype"]),
     }
 
