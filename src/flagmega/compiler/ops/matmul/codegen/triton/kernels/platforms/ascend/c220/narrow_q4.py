@@ -28,7 +28,17 @@ def prepare_q8_1_fp32(source, prepared, K: tl.constexpr):
 
 
 @triton.jit
-def narrow_q4_gemv(prepared, weight, output, K: tl.constexpr, N: tl.constexpr, PLANAR: tl.constexpr = False):
+def _round_q8_1_half(value, inverse, scale):
+    units = value * inverse
+    magnitude = tl.abs(units)
+    floor = tl.floor(magnitude)
+    code = tl.where(units < 0, -1.0, 1.0) * (floor + (magnitude - floor >= 0.5))
+    return tl.clamp(code, -127.0, 127.0) * scale
+
+
+@triton.jit
+def narrow_q4_gemv(prepared, weight, output, K: tl.constexpr, N: tl.constexpr,
+                   PLANAR: tl.constexpr = False, PREPARE_Q8_1: tl.constexpr = False):
     if PLANAR:
         groups: tl.constexpr = K // 32
         code_stride: tl.constexpr = K // 2
@@ -39,6 +49,12 @@ def narrow_q4_gemv(prepared, weight, output, K: tl.constexpr, N: tl.constexpr, P
             offsets = group[:, None] * 32 + lane[None, :]
             x_lo = tl.load(prepared + offsets).to(tl.float32)
             x_hi = tl.load(prepared + offsets + 16).to(tl.float32)
+            if PREPARE_Q8_1:
+                maximum = tl.maximum(tl.max(tl.abs(x_lo), axis=1), tl.max(tl.abs(x_hi), axis=1))[:, None]
+                inverse = 127.0 / tl.where(maximum > 0, maximum, 1.0)
+                q_scale = tl.where(maximum > 0, 1.0 / inverse, 0.0)
+                x_lo = _round_q8_1_half(x_lo, inverse, q_scale)
+                x_hi = _round_q8_1_half(x_hi, inverse, q_scale)
             x_hi_delta = x_hi - 16.0 * x_lo
             bias = -8.0 * tl.sum(x_lo + x_hi, axis=1)
             code_lanes = tl.arange(0, code_stride)
@@ -59,6 +75,12 @@ def narrow_q4_gemv(prepared, weight, output, K: tl.constexpr, N: tl.constexpr, P
                     x_off = (g + group_lane[:, None]) * 32 + lane[None, :]
                     x_lo = tl.load(prepared + x_off).to(tl.float32)
                     x_hi = tl.load(prepared + x_off + 16).to(tl.float32)
+                    if PREPARE_Q8_1:
+                        maximum = tl.maximum(tl.max(tl.abs(x_lo), axis=1), tl.max(tl.abs(x_hi), axis=1))[:, None]
+                        inverse = 127.0 / tl.where(maximum > 0, maximum, 1.0)
+                        q_scale = tl.where(maximum > 0, 1.0 / inverse, 0.0)
+                        x_lo = _round_q8_1_half(x_lo, inverse, q_scale)
+                        x_hi = _round_q8_1_half(x_hi, inverse, q_scale)
                     x_hi_delta = x_hi - 16.0 * x_lo
                     bias = -8.0 * tl.sum(x_lo + x_hi, axis=1)
                     codes = tl.load(weight + row * code_stride + g * 16 + code_lanes).reshape((tile_groups, 16))

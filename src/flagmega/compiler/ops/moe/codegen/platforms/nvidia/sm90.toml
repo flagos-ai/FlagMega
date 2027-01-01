@@ -26,6 +26,7 @@ requires = ["ptx"]
 standalone_tasks = true
 fusion_kinds = ["routed_bank_down"]
 parameters = { tile_n = 2, compute_num_warps = 8 }
+contract = { weight_encodings = ["iq4_xs", "q5_k"] }
 facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
 
 [[implementations]]

@@ -5,7 +5,9 @@ import pytest
 
 from flagmega import ir
 from flagmega.compiler.core.codegen.triton import render_triton_package
+from flagmega.compiler.core.codegen.triton.tests._program_sources import read_program_sources
 from flagmega.compiler.core.importer.blocks.ffn import encoded_weight, expert_mlp
+from flagmega.compiler.targets.ascend.c220.target import Ascend910Target
 from flagmega.compiler.targets.nvidia.sm90.target import NvidiaSm90Target
 from tests.compiler_host import compiler_for_target
 
@@ -40,3 +42,33 @@ def test_sm90_routed_expert_regions(tmp_path, tokens, dtype, encoding, row_bytes
     else:
         assert not fused
         assert sum(call["family"] == "grouped_matmul" for call in calls) == 3
+
+
+def test_ascend_c220_q4_0_routed_expert_regions(tmp_path):
+    class RoutedQ4Experts(ir.Module):
+        def forward(self):
+            value = self.input("value", ir.tensor_type("float32", (1, 2048)))
+            ids = self.input("ids", ir.tensor_type("int32", (1, 8)))
+            scores = self.input("scores", ir.tensor_type("float32", (1, 8)))
+            gate = self.weight("gate", ir.tensor_type("uint8", (9, 512, 1152)), source="test.gguf", key="gate")
+            up = self.weight("up", ir.tensor_type("uint8", (9, 512, 1152)), source="test.gguf", key="up")
+            down = self.weight("down", ir.tensor_type("uint8", (9, 2048, 288)), source="test.gguf", key="down")
+            banks = tuple(encoded_weight(bank, dtype=ir.DType.FLOAT32, encoding="Q4_0") for bank in (gate, up, down))
+            result = expert_mlp(value, ids, scores, *banks)
+            self.function("main", (value, ids, scores), (result,))
+
+    imported = RoutedQ4Experts(dialect="high_level", stage="imported", entry="main").build()
+    target = Ascend910Target(topology="ascend-910c-24aic")
+    module = compiler_for_target(target).compile(imported).module
+    calls = module.metadata["codegen_package_plan"]["calls"]
+    assert [(c["family"], c["variant"]) for c in calls] == [
+        ("routed_bank_gate_up", "c220_q4_0_planar"),
+        ("routed_bank_down", "c220_q4_0_planar"),
+    ]
+    package = render_triton_package(module, tmp_path)
+    assert len(package["kernels"]) == 2
+    assert all(kernel["grid"][0] <= 48 for kernel in package["kernels"])
+    source = read_program_sources(tmp_path, package)
+    assert "routed_q4_0_gate_up_planar" in source
+    assert "routed_q4_0_down_planar" in source
+    assert "PLANAR=True" in source

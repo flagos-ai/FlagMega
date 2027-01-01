@@ -7,23 +7,42 @@ from flagmega.compiler.core.codegen.triton.families.selection.core import propos
 from flagmega.compiler.core.codegen.triton.layout.operand_bindings import _pointer
 from flagmega.compiler.ops.fused.codegen.triton.select import register_fused_region_provider
 from flagmega.ir import logical_type
-from flagmega.ir.types.dim_expr import ceil_div
+
+
+def _encoding_matches(contract, encoding: str) -> bool:
+    single = contract.get("weight_encoding")
+    if single is not None and str(single).lower() != encoding:
+        return False
+    allowed = contract.get("weight_encodings")
+    return allowed is None or encoding in {str(item).lower() for item in allowed}
 
 
 @register_fused_region_provider("routed_bank_gate_up", "routed_bank_down")
 def _propose_routed_packed(node, context, hint):
     family = hint["fusion_kind"]
-    impls = context.implementations(family, node=node)
+    encoding = str(hint["encoding"]).lower()
+    impls = tuple(
+        impl for impl in context.implementations(family, node=node)
+        if family in impl.contract.get("fusion_kinds", ())
+        and _encoding_matches(impl.contract, encoding)
+    )
     if not impls:
         return None
     weight = logical_type(context.module.node_map[node.inputs[1]].type)
     experts, rows, width = (dim.fixed_value for dim in weight.shape)
-    work = ceil_div(rows, impls[0].parameters["tile_n"])
+    impl = impls[0]
+    work_items = (rows + int(impl.parameters["tile_n"]) - 1) // int(impl.parameters["tile_n"])
     if family == "routed_bank_gate_up":
-        work *= 8
+        work_items *= 8
+    tile = 1
+    semantic = {"experts": experts, "width": rows, "k": width, "encoding": hint["encoding"]}
+    if impl.contract.get("vector_core_work_distribution"):
+        cores = max(1, int(context.target.capability.vector_core_num))
+        tile = (work_items + cores - 1) // cores
+        semantic["tiles_per_program"] = tile
     return propose_ragged(
-        node, context, family, work, implementations=impls[:1],
-        semantic_parameters={"experts": experts, "width": rows, "k": width, "encoding": hint["encoding"]},
+        node, context, family, work_items, tile=tile, implementations=(impl,),
+        semantic_parameters=semantic,
     )
 
 
@@ -48,6 +67,8 @@ def _bind_projection(raw, source, weight, ids, result):
         "weight_row_stride": row_stride, "aligned_weight": _weight_aligned(weight),
         "experts": parameters["experts"], "width": parameters["width"], "k": parameters["k"],
         "tile_n": parameters["tile_n"], "warps": parameters["compute_num_warps"],
+        "tiles_per_program": parameters.get("tiles_per_program", 1),
+        "planar": parameters.get("planar_q4_0_layout") == "matrix",
     }
 
 

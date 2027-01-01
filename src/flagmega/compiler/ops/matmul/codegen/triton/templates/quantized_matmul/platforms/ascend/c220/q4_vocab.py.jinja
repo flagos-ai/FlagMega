@@ -5,11 +5,11 @@ from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.v
     prepare_q4_fp8 as _flagmega_prepare_q4_fp8,
 )
 {% elif call.planar_layout == "tiled_k_major" %}
-from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.vocab_gemv import (
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.q4_planar_gemv import (
     tiled_planar_q4_0_gemv as _flagmega_ascend_tiled_planar_q4_0_gemv,
 )
 {% elif call.planar_layout == "matrix" %}
-from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.vocab_gemv import (
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.q4_planar_gemv import (
     matrix_planar_q4_0_gemv as _flagmega_ascend_matrix_planar_q4_0_gemv,
 )
 {% else %}
@@ -24,15 +24,15 @@ def {{ call.symbol }}({{ call.signature }}):
     _flagmega_prepare_q4_fp8({{ call.source_ptr }}, {{ call.prepared_ptr }})
 {% elif call.planar_layout == "tiled_k_major" %}
     _flagmega_ascend_tiled_planar_q4_0_gemv(
-        {{ call.prepared_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
+        {{ call.source_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
         tl.program_id(0), {{ call.cores }}, {{ call.k }}, {{ call.width }}, {{ call.tile }},
-        {{ call.planar_tile_k }}, {{ call.planar_tail_n }},
+        {{ call.planar_tile_k }}, {{ call.planar_tail_n }}, True,
     )
 {% elif call.planar_layout == "matrix" %}
     _flagmega_ascend_matrix_planar_q4_0_gemv(
-        {{ call.prepared_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
+        {{ call.source_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
         tl.program_id(0), {{ call.cores }}, {{ call.k }}, {{ call.width }}, {{ call.tile }},
-        {{ call.planar_tile_k }},
+        {{ call.planar_tile_k }}, True,
     )
 {% else %}
     _flagmega_ascend_vocab_gemv(

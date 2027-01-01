@@ -173,3 +173,29 @@ variant = "tiled"
 use_kernel_decorator = true
 operands = ["residual", "first", "second", "gate", "injection", "result", "rows"]
 kwargs = { FULL = "full", HIDDEN = "hidden", STREAMS = "streams", TILE = "tile", TILES_PER_ROW = "tiles_per_row", GATE_SIGMOID = "gate_sigmoid" }
+
+[[template_recipes]]
+path = "kernels/fused/injected_stream_rms/platforms/ascend/c220/c220_tiled.py.jinja"
+kind = "native_call"
+header = "injected_stream_rms/c220_tiled platform=ascend architecture=c220"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.platforms.ascend.c220.stream_mix"
+symbol = "c220_injected_stream_rms"
+alias = "_c220_injected_stream_rms"
+family = "injected_stream_rms"
+variant = "c220_tiled"
+use_kernel_decorator = true
+operands = ["residual", "branch", "gate", "weight", "updated", "normalized", "rows"]
+kwargs = { STREAMS = "streams", WIDTH = "width", TILE = "tile", EPSILON = "epsilon", WEIGHT_BIAS = "weight_bias", GATE_STRIDE = "gate_stride", GATE_OFFSET = "gate_col_offset", HAS_GATE_SCALE = "has_gate_scale", GATE_IN_SCALE = "gate_in_scale", GATE_OUT_SCALE = "gate_out_scale" }
+
+[[template_recipes]]
+path = "kernels/fused/mixed_stream_residual/platforms/ascend/c220/c220_tiled.py.jinja"
+kind = "native_call"
+header = "mixed_stream_residual/c220_tiled platform=ascend architecture=c220"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.platforms.ascend.c220.stream_mix"
+symbol = "c220_mixed_stream_residual"
+alias = "_c220_mixed_stream_residual"
+family = "mixed_stream_residual"
+variant = "c220_tiled"
+use_kernel_decorator = true
+operands = ["residual", "first", "second", "gate", "injection", "result", "rows"]
+kwargs = { FULL = "full", HIDDEN = "hidden", STREAMS = "streams", TILE = "tile", TILES_PER_ROW = "tiles_per_row", GATE_SIGMOID = "gate_sigmoid" }

@@ -14,10 +14,15 @@ from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.n
 def {{ call.symbol }}({{ call.signature }}):
 {% if call.native_phase == "prepare" %}
     _flagmega_prepare_q8_1_fp32({{ call.source_ptr }}, {{ call.prepared_ptr }}, {{ call.k }})
+{% elif call.planar | default(false) %}
+    _flagmega_narrow_q4_gemv(
+        {{ call.source_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }}, {{ call.k }}, {{ call.width }},
+        True, True,
+    )
 {% else %}
     _flagmega_narrow_q4_gemv(
         {{ call.prepared_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }}, {{ call.k }}, {{ call.width }},
-        {{ call.planar | default(false) }},
+        False, False,
     )
 {% endif %}
 

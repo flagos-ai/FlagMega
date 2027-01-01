@@ -322,7 +322,7 @@ family = "quantized_matmul"
 variant = "c220_q4_narrow"
 weight_encoding = "q4_0"
 kernel_scheme = "ascend_q4_narrow"
-parameters = { vector_cores = "$vector_core_num" }
+parameters = { vector_cores = "$vector_core_num", num_warps = 1 }
 contract = { k_alignment = 32, allowed_activation_modes = ["ggml_q8_1_fp32"] }
 facts = { required_codegen_backend = "triton", isolated_launch = true }
 

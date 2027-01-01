@@ -96,6 +96,7 @@ def test_ascend_short_middle_axis_reduce_sum_uses_contiguous_tiled_rows(tmp_path
     ("width", "k", "expected_layout", "expected_symbol"),
     [
         (12288, 2048, "tiled_k_major", "_flagmega_ascend_tiled_planar_q4_0_gemv"),
+        (2048, 4096, "matrix", "_flagmega_ascend_matrix_planar_q4_0_gemv"),
         (260, 8192, "matrix", "_flagmega_ascend_matrix_planar_q4_0_gemv"),
     ],
 )
@@ -120,6 +121,7 @@ def test_ascend_constant_q4_0_repacks_to_planar_layouts(tmp_path, width, k, expe
         for node in recipe.nodes
     )
     package = render_triton_package(compiled, tmp_path)
+    assert len(package["kernels"]) == 1
     source = read_program_sources(tmp_path, package)
     ast.parse(source)
     assert expected_symbol in source

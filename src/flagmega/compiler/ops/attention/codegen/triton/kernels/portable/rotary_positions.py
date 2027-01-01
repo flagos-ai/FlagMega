@@ -85,14 +85,14 @@ def rope_portable_kernel(
         cos = tl.load(t_base + j, mask=j_mask, other=0.0).to(WORK_DTYPE)
         sin = tl.load(t_base + HALF + j, mask=j_mask, other=0.0).to(WORK_DTYPE)
         if PACKED_BF16_INTERLEAVED:
-            v32 = value_ptr.to(tl.pointer_type(tl.uint32)) + row * (ROW_STRIDE // 2)
-            o32 = result_ptr.to(tl.pointer_type(tl.uint32)) + row * (OUT_ROW_STRIDE // 2)
+            v32 = value_ptr.to(tl.pointer_type(tl.int32)) + row * (ROW_STRIDE // 2)
+            o32 = result_ptr.to(tl.pointer_type(tl.int32)) + row * (OUT_ROW_STRIDE // 2)
             off32 = h[:, None] * (HEAD_STRIDE // 2) + j[None, :]
             pair = tl.load(v32 + off32, mask=mask, other=0)
-            a = (pair & 0xFFFF).to(tl.uint16).to(OUT_DTYPE, bitcast=True).to(WORK_DTYPE)
-            b = (pair >> 16).to(tl.uint16).to(OUT_DTYPE, bitcast=True).to(WORK_DTYPE)
-            r16 = (a * cos[None, :] - b * sin[None, :]).to(OUT_DTYPE).to(tl.uint16, bitcast=True).to(tl.uint32)
-            i16 = (b * cos[None, :] + a * sin[None, :]).to(OUT_DTYPE).to(tl.uint16, bitcast=True).to(tl.uint32)
+            a = (pair & 0xFFFF).to(tl.int16).to(OUT_DTYPE, bitcast=True).to(WORK_DTYPE)
+            b = (pair >> 16).to(tl.int16).to(OUT_DTYPE, bitcast=True).to(WORK_DTYPE)
+            r16 = (a * cos[None, :] - b * sin[None, :]).to(OUT_DTYPE).to(tl.int16, bitcast=True).to(tl.int32) & 0xFFFF
+            i16 = (b * cos[None, :] + a * sin[None, :]).to(OUT_DTYPE).to(tl.int16, bitcast=True).to(tl.int32) & 0xFFFF
             tl.store(o32 + off32, r16 | (i16 << 16), mask=mask)
         else:
             v_base = value_ptr + row * ROW_STRIDE

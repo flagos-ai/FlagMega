@@ -35,16 +35,22 @@ def encode_narrow_q4(raw, source, result, width, k):
     params = raw["parameters"]
     cores = int(params["vector_cores"])
     warps = int(params["compute_num_warps"])
+    planar = params.get("planar_q4_0_layout") == "matrix"
+    phases = (
+        (("gemv", (min(cores, width), 1, 1), warps, None),)
+        if planar
+        else (
+            ("prepare", (min(cores, k // 32), 1, 1), warps, None),
+            ("gemv", (min(cores, width), 1, 1), warps, None),
+        )
+    )
     return {
         "width": width,
         "k": k,
-        "planar": params.get("planar_q4_0_layout") == "matrix",
+        "planar": planar,
         "source_ptr": _pointer(source),
         "weight_ptr": _pointer(weight),
         "prepared_ptr": _pointer(prepared),
         "output_ptr": _pointer(result),
-        "native_phases": (
-            ("prepare", (min(cores, k // 32), 1, 1), warps, None),
-            ("gemv", (min(cores, width), 1, 1), warps, None),
-        ),
+        "native_phases": phases,
     }

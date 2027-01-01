@@ -26,11 +26,13 @@ from flagmega.ir.formats.quantized import BLOCK_BYTES
 from flagmega.ir.tir.kernels.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
 
 _Q4_BLOCK_BYTES = BLOCK_BYTES["Q4_0"]
-_SUPPORTED_WEIGHT_PARAMS = {
-    ("quantized_matmul", "c220_q4_vocab"): "rhs",
-    ("quantized_matmul", "c220_q4_prepared_projection"): "rhs",
-    ("quantized_matmul", "c220_q4_narrow"): "rhs",
-    ("grouped_matmul", "c220_q4_0_gemv"): "weights",
+_SUPPORTED_WEIGHT_PARAMS: dict[tuple[str, str], tuple[str | int, ...]] = {
+    ("quantized_matmul", "c220_q4_vocab"): ("rhs",),
+    ("quantized_matmul", "c220_q4_prepared_projection"): ("rhs",),
+    ("quantized_matmul", "c220_q4_narrow"): ("rhs",),
+    ("grouped_matmul", "c220_q4_0_gemv"): ("weights",),
+    ("routed_bank_gate_up", "c220_q4_0_planar"): (1, 2),
+    ("routed_bank_down", "c220_q4_0_planar"): (1,),
 }
 
 
@@ -44,7 +46,7 @@ def _fresh_id(base: str, occupied: set[str]) -> str:
 
 def _choose_planar_spec(variant: str, shape: tuple[int, ...], vector_cores: int) -> tuple[str, int | None] | None:
     if len(shape) == 3:
-        return ("matrix", None) if variant == "c220_q4_0_gemv" else None
+        return ("matrix", None) if variant in ("c220_q4_0_gemv", "c220_q4_0_planar") else None
     if len(shape) != 2:
         return None
     n, row_bytes = shape
@@ -56,7 +58,7 @@ def _choose_planar_spec(variant: str, shape: tuple[int, ...], vector_cores: int)
     if variant == "c220_q4_vocab" and n >= 65536 and n % 512 == 0:
         return ("tiled_k_major", 512)
     if variant in ("c220_q4_vocab", "c220_q4_prepared_projection"):
-        for tile_n in (256, 128, 64, 32):
+        for tile_n in (256, 128, 64):
             if n % tile_n == 0 and n // tile_n >= vector_cores:
                 return ("tiled_k_major", tile_n)
         return ("matrix", None)
@@ -148,24 +150,45 @@ def _planar_metadata(layout: str, tile_n: int | None) -> dict[str, object]:
     return {"planar_q4_0_layout": layout, **({"planar_q4_0_tile_n": tile_n} if tile_n else {})}
 
 
+def _resolve_param_indices(function, specs: tuple[str | int, ...]) -> tuple[int, ...] | None:
+    indices: list[int] = []
+    for item in specs:
+        if isinstance(item, int):
+            if not (0 <= item < len(function.runtime_parameters)):
+                return None
+            indices.append(item)
+        else:
+            idx = next((i for i, p in enumerate(function.runtime_parameters) if p.name == item), None)
+            if idx is None:
+                return None
+            indices.append(idx)
+    return tuple(indices)
+
+
 def _find_candidate_callables(module: IRModule, vector_cores: int):
-    candidates: dict[str, tuple[int, int, tuple[str, int | None]]] = {}
+    candidates: dict[str, tuple[tuple[int, ...], int, tuple[str, int | None]]] = {}
     for name, function in module.kernel_callable_map.items():
         dispatch = kernel_dispatch_of(function)
         if dispatch is None or dispatch.microkernel is None:
             continue
         mk = dispatch.microkernel
-        param_name = _SUPPORTED_WEIGHT_PARAMS.get((mk.family, mk.variant))
-        if param_name is None or mk.parameters.get("planar_q4_0_layout") is not None:
+        param_specs = _SUPPORTED_WEIGHT_PARAMS.get((mk.family, mk.variant))
+        if param_specs is None or mk.parameters.get("planar_q4_0_layout") is not None:
             continue
-        param_index = next((i for i, p in enumerate(function.runtime_parameters) if p.name == param_name), None)
-        if param_index is None:
+        param_indices = _resolve_param_indices(function, param_specs)
+        if param_indices is None:
             continue
-        expected_rank = 3 if mk.family == "grouped_matmul" else 2
-        shape = _is_packable_q4_type(function.runtime_parameters[param_index].type, expected_rank)
-        spec = None if shape is None else _choose_planar_spec(mk.variant, shape, vector_cores)
-        if spec is not None:
-            candidates[name] = (param_index, expected_rank, spec)
+        expected_rank = 3 if mk.family in {"grouped_matmul", "routed_bank_gate_up", "routed_bank_down"} else 2
+        specs = []
+        for param_index in param_indices:
+            shape = _is_packable_q4_type(function.runtime_parameters[param_index].type, expected_rank)
+            spec = None if shape is None else _choose_planar_spec(mk.variant, shape, vector_cores)
+            if spec is None:
+                specs.clear()
+                break
+            specs.append(spec)
+        if specs and len(set(specs)) == 1:
+            candidates[name] = (param_indices, expected_rank, specs[0])
     return candidates
 
 
@@ -182,21 +205,22 @@ def _resolve_accepted_leaves(module: IRModule, candidates):
     accepted: dict[str, tuple[str, int | None]] = {}
     leaf_specs: dict[str, tuple[str, int | None]] = {}
     leaf_uses: dict[str, set[tuple[str, int]]] = defaultdict(set)
-    for callee, (param_index, expected_rank, spec) in candidates.items():
+    for callee, (param_indices, expected_rank, spec) in candidates.items():
         call_nodes = calls_by_callee.get(callee)
         if not call_nodes:
             continue
         allowed: set[tuple[str, int]] = set()
         roots: list[str] = []
         for call in call_nodes:
-            arg_id = call.inputs[param_index]
-            arg_node = module.node_map[arg_id]
-            if arg_node.op == "builtin.tuple" and len(arg_node.inputs) == 1:
-                allowed.add((arg_node.id, 0))
-                roots.append(arg_node.inputs[0])
-            else:
-                allowed.add((call.id, param_index))
-                roots.append(arg_id)
+            for param_index in param_indices:
+                arg_id = call.inputs[param_index]
+                arg_node = module.node_map[arg_id]
+                if arg_node.op == "builtin.tuple" and len(arg_node.inputs) == 1:
+                    allowed.add((arg_node.id, 0))
+                    roots.append(arg_node.inputs[0])
+                else:
+                    allowed.add((call.id, param_index))
+                    roots.append(arg_id)
         leaves: set[str] = set()
         visited: set[str] = set()
         ok = all(

@@ -57,8 +57,8 @@ def _packed_routed_gate_up(node, nodes, uses, protected):
         return None
     gate_id, up_id, silu_ids = match
     gate, up = nodes[gate_id], nodes[up_id]
-    gate_match = _packed_projection(gate, nodes, uses, protected, ("iq4_xs",))
-    up_match = _packed_projection(up, nodes, uses, protected, ("iq4_xs",))
+    gate_match = _packed_projection(gate, nodes, uses, protected, ("iq4_xs", "q4_0"))
+    up_match = _packed_projection(up, nodes, uses, protected, ("iq4_xs", "q4_0"))
     if gate_match is None or up_match is None:
         return None
     value, gate_weight, ids = gate_match
@@ -118,7 +118,8 @@ def _match_routed_gate_up(node, nodes, uses, protected):
         Node(node.id, "math.mul", (silu.id, up.id), node.type),
     )
     kind = "routed_bank_gate_up"
-    fused = _region(node, captures, body, kind, encoding="iq4_xs")
+    encoding = logical_type(captures[1].type).encoding.name
+    fused = _region(node, captures, body, kind, encoding=encoding)
     dead = (gate.id, up.id, *silu_ids)
     return fused, dead, (*map(nodes.__getitem__, dead), node), "routed_moe_mlp", kind
 
@@ -131,7 +132,7 @@ def _match_routed_down(node, nodes, uses, protected):
     if node.op != "nn.moe_combine" or has_ops(node.attrs):
         return None
     projection, scores = (nodes[value] for value in node.inputs)
-    match = _packed_projection(projection, nodes, uses, protected, ("iq4_xs", "q5_k"))
+    match = _packed_projection(projection, nodes, uses, protected, ("iq4_xs", "q5_k", "q4_0"))
     if match is None:
         return None
     value, weight, ids = match
