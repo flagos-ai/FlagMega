@@ -89,6 +89,11 @@ def dense_residual_call(raw):
             and tuple(weight_abi["logical_coordinate_expressions"]) == ("local_coord_0", "local_coord_1")
             and weight_abi.get("owner_count") == 1 and weight_abi.get("alignment_bytes", 1) >= 16
         )
+        tile["warp_row_fold"] = (
+            raw["parameters"].get("warp_row_fold", False) and tile["vector_preload"]
+            and tile["k"] == 2048 and tile["tile_n"] == 8
+            and raw["parameters"].get("compute_num_warps") == 8
+        )
     prefetch = raw["parameters"].get("pdl_weight_preload") == 1 and weight["actual"] in raw.get("readonly_inputs", ())
     # Keep the selected dense reduction tile and give the successor time to preload long rows.
     tile["release_mid_reduction"] = (

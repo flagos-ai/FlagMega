@@ -50,7 +50,11 @@ def {{ call.symbol }}({{ call.signature }}):
 {% elif prefetch %}
 {# Only the weight is proven readonly across all callers. Activation and residual require the launch wait. #}
 {% if vector_preload %}
+{% if call.warp_row_fold | default(false) %}
+    _fm_weight_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 8], [1, 32], [{{ num_warps }}, 1], [1, 0])
+{% else %}
     _fm_weight_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 8], [1, 32], [1, {{ num_warps }}], [1, 0])
+{% endif %}
     _fm_acc = tle.gpu.set_layout(_fm_acc, _fm_weight_layout)
     _fm_w_pre = _dense_pdl_load_weight({{ call.weight }}, _fm_n, _fm_cols[None, :], {{ call.k }}, _fm_weight_layout)
 {% else %}
@@ -101,7 +105,20 @@ def {{ call.symbol }}({{ call.signature }}):
 {{ launch_helpers.launch_dependents() }}
 {% endif %}
     _fm_n = _fm_rows
+{% if vector_preload and (call.warp_row_fold | default(false)) %}
+    # Match the descending XOR fold of the original eight K-axis warps.
+    _fm_subtotals = tl.sum(tl.reshape(_fm_acc, ({{ call.tile_n }}, 8, 256)), 2)
+    _fm_half = tl.reshape(_fm_subtotals, ({{ call.tile_n }}, 2, 4))
+    _fm_half = tl.trans(_fm_half, (0, 2, 1))
+    _fm_even_half, _fm_odd_half = tl.split(_fm_half)
+    _fm_quarters = tl.reshape(_fm_even_half + _fm_odd_half, ({{ call.tile_n }}, 2, 2))
+    _fm_quarters = tl.trans(_fm_quarters, (0, 2, 1))
+    _fm_even_quarter, _fm_odd_quarter = tl.split(_fm_quarters)
+    _fm_even, _fm_odd = tl.split(_fm_even_quarter + _fm_odd_quarter)
+    _fm_result = _fm_even + _fm_odd
+{% else %}
     _fm_result = tl.sum(_fm_acc, 1)
+{% endif %}
 {% if call.family == "dense_matmul_glu" %}
     _fm_gate = _fm_result.to({{ call.output_type }}).to(tl.float32)
     _fm_up = tl.sum(_fm_up_acc, 1).to({{ call.output_type }}).to(tl.float32)
