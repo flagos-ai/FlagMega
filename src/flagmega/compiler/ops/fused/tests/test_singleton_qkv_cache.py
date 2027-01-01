@@ -11,17 +11,17 @@ from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
 
 @pytest.mark.parametrize(
-    ("advance", "input_norm"),
-    [(False, "none"), (True, "none"), (False, "owned"), (False, "output")],
+    ("advance", "input_norm", "page_size"),
+    [(False, "none", 64), (True, "none", 64), (False, "owned", 64), (False, "output", 64), (False, "none", 256)],
 )
-def test_sm90_singleton_qkv_cache_regions_keep_ref_identity(advance, input_norm, tmp_path):
+def test_sm90_singleton_qkv_cache_regions_keep_ref_identity(advance, input_norm, page_size, tmp_path):
     batch = RaggedBatch(1, 1)
     width, head_dim, kv_heads = 256, 64, 2
     query_heads = width // head_dim
     dtype = ir.DType.BFLOAT16
     layout = ("seq", "head", "dim")
     state_config = PagedAttentionStateConfig(
-        2, kv_heads, head_dim, block_size=64, num_blocks=8, cache_dtype=dtype, **batch.paged_options,
+        2, kv_heads, head_dim, block_size=page_size, num_blocks=8, cache_dtype=dtype, **batch.paged_options,
     )
 
     class Decode(ir.Module):
@@ -94,6 +94,7 @@ def test_sm90_singleton_qkv_cache_regions_keep_ref_identity(advance, input_norm,
     assert "griddepcontrol.wait" in source_text
     assert "if prefix <= 128:" in source_text
     assert "elif prefix <= 256:" in source_text
+    assert ("elif prefix <= 384:" in source_text) == (page_size == 256)
     assert "value_dim = (task % 4) * 16" in source_text
     assert "BlockEncoding([1, 8], [4, 8]" in source_text
     state_aliases = manifest["codegen"]["runtime_binding"]["call_abi"]["result_aliases"]
