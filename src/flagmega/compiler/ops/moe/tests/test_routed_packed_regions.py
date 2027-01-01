@@ -71,4 +71,4 @@ def test_ascend_c220_q4_0_routed_expert_regions(tmp_path):
     source = read_program_sources(tmp_path, package)
     assert "routed_q4_0_gate_up_planar" in source
     assert "routed_q4_0_down_planar" in source
-    assert "PLANAR=True" in source
+    assert "PLANAR_KMAJOR=True" in source

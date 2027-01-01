@@ -34,14 +34,16 @@ def _propose_routed_packed(node, context, hint):
     work_items = (rows + int(impl.parameters["tile_n"]) - 1) // int(impl.parameters["tile_n"])
     if family == "routed_bank_gate_up":
         work_items *= 8
-    tile = 1
     semantic = {"experts": experts, "width": rows, "k": width, "encoding": hint["encoding"]}
     if impl.contract.get("vector_core_work_distribution"):
         cores = max(1, int(context.target.capability.vector_core_num))
-        tile = (work_items + cores - 1) // cores
-        semantic["tiles_per_program"] = tile
+        programs = min(work_items, cores)
+        return propose_ragged(
+            node, context, family, programs, tile=1, implementations=(impl,),
+            semantic_parameters=semantic,
+        )
     return propose_ragged(
-        node, context, family, work_items, tile=tile, implementations=(impl,),
+        node, context, family, work_items, implementations=(impl,),
         semantic_parameters=semantic,
     )
 
@@ -67,8 +69,8 @@ def _bind_projection(raw, source, weight, ids, result):
         "weight_row_stride": row_stride, "aligned_weight": _weight_aligned(weight),
         "experts": parameters["experts"], "width": parameters["width"], "k": parameters["k"],
         "tile_n": parameters["tile_n"], "warps": parameters["compute_num_warps"],
-        "tiles_per_program": parameters.get("tiles_per_program", 1),
         "planar": parameters.get("planar_q4_0_layout") == "matrix",
+        "planar_kmajor": parameters.get("planar_q4_0_layout") == "tiled_k_major",
     }
 
 

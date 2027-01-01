@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Ascend C220 planar Q4_0 GEMV kernels with inlined FP8 activation preparation."""
+"""Ascend C220 planar Q4_0 GEMV kernels with 1-wave FP8 prep and pipelined loops."""
 
 import triton
 import triton.language as tl
@@ -9,6 +9,18 @@ from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.e
 from flagmega.compiler.ops.matmul.codegen.triton.kernels.portable.fp8_roundtrip import fp8_roundtrip
 
 _HAS_EXTRACT_SLICE = tl.constexpr(extract_slice is not None)
+
+
+@triton.jit
+def prepare_q4_fp8_strided(source, prepared, K: tl.constexpr):
+    lane = tl.arange(0, 32)
+    for group in tl.range(tl.program_id(0), K // 32, tl.num_programs(0)):
+        offset = group * 32 + lane
+        value = tl.load(source + offset).to(tl.float32)
+        maximum = tl.max(tl.abs(value), 0)
+        scale = tl.where(maximum > 0, maximum / 448.0, 1.0)
+        units = tl.clamp(value / scale, -448.0, 448.0)
+        tl.store(prepared + offset, fp8_roundtrip(units) * scale)
 
 
 @triton.jit
@@ -61,7 +73,7 @@ def _load_planar_q4_activation(source, K: tl.constexpr, PREPARE_FP8: tl.constexp
 @triton.jit
 def _tiled_planar_q4_0_tile(weight, x_lo, x_hi_delta, bias, tile, col_start,
                             K: tl.constexpr, N: tl.constexpr, TILE_N: tl.constexpr,
-                            TILE_K: tl.constexpr, WIDTH: tl.constexpr):
+                            TILE_K: tl.constexpr, WIDTH: tl.constexpr, STAGES: tl.constexpr = 2):
     blocks: tl.constexpr = K // 32
     groups: tl.constexpr = TILE_K // 32
     if N * (blocks * 18) > 2**31:
@@ -71,34 +83,32 @@ def _tiled_planar_q4_0_tile(weight, x_lo, x_hi_delta, bias, tile, col_start,
     cols = col_start + tl.arange(0, WIDTH)
     if groups == 1:
         acc = tl.zeros((WIDTH,), tl.float32)
-        for group in tl.range(0, blocks):
-            code_ptr = tl.make_block_ptr(
-                weight + block_base * (16 * TILE_N), (K // 2, TILE_N), (TILE_N, 1),
-                (group * 16, col_start), (16, WIDTH), (1, 0),
-            )
-            packed = tl.load(code_ptr)
-            scale = tl.load(scales + (block_base + group) * TILE_N + cols)
+        lane16 = tl.arange(0, 16)
+        for group in tl.range(0, blocks, num_stages=STAGES):
+            block = block_base + group
+            codes = tl.load(weight + block * (16 * TILE_N) + lane16[:, None] * TILE_N + cols[None, :])
+            scale = tl.load(scales + block * TILE_N + cols)
             lo = _slice_planar_2d(x_lo, group, 1, 16).reshape((16, 1))
             hi = _slice_planar_2d(x_hi_delta, group, 1, 16).reshape((16, 1))
             correction = _slice_planar_1d(bias, group, 1)
-            high_code = (packed.to(tl.int16) >> 4).to(tl.float32)
-            products = tl.fma(packed.to(tl.float32), lo, high_code * hi)
+            packed = codes.to(tl.float16).to(tl.float32)
+            high_code = (codes.to(tl.int16) >> 4).to(tl.float16).to(tl.float32)
+            products = tl.fma(packed, lo, high_code * hi)
             acc = tl.fma(tl.sum(products, axis=0) + correction, scale.to(tl.float32), acc)
         return acc
     acc = tl.zeros((groups, WIDTH), tl.float32)
-    for group in tl.range(0, blocks, groups):
+    code_lanes = tl.arange(0, groups * 16)
+    group_lanes = tl.arange(0, groups)
+    for group in tl.range(0, blocks, groups, num_stages=STAGES):
         block = block_base + group
-        packed = tl.load(weight + block * (16 * TILE_N)
-                         + tl.arange(0, groups * 16)[:, None] * TILE_N + cols[None, :])
-        scale = tl.load(scales + block * TILE_N
-                        + tl.arange(0, groups)[:, None] * TILE_N + cols[None, :])
-        high_code = (packed.to(tl.int16) >> 4).reshape((groups, 16, WIDTH))
-        packed = packed.reshape((groups, 16, WIDTH))
+        codes = tl.load(weight + block * (16 * TILE_N) + code_lanes[:, None] * TILE_N + cols[None, :])
+        scale = tl.load(scales + block * TILE_N + group_lanes[:, None] * TILE_N + cols[None, :])
+        packed = codes.to(tl.float16).to(tl.float32).reshape((groups, 16, WIDTH))
+        high_code = (codes.to(tl.int16) >> 4).to(tl.float16).to(tl.float32).reshape((groups, 16, WIDTH))
         lo = _slice_planar_2d(x_lo, group, groups, 16)
         hi = _slice_planar_2d(x_hi_delta, group, groups, 16)
         correction = _slice_planar_1d(bias, group, groups)
-        products = tl.fma(packed.to(tl.float32), lo[:, :, None],
-                          high_code.to(tl.float32) * hi[:, :, None])
+        products = tl.fma(packed, lo[:, :, None], high_code * hi[:, :, None])
         acc = tl.fma(tl.sum(products, axis=1) + correction[:, None], scale.to(tl.float32), acc)
     return tl.sum(acc, axis=0)
 
@@ -107,7 +117,7 @@ def _tiled_planar_q4_0_tile(weight, x_lo, x_hi_delta, bias, tile, col_start,
 def tiled_planar_q4_0_gemv(source, weight, destination, row_start, row_step,
                            K: tl.constexpr, N: tl.constexpr, TILE_N: tl.constexpr,
                            TILE_K: tl.constexpr, TAIL_N: tl.constexpr = 0,
-                           PREPARE_FP8: tl.constexpr = False):
+                           PREPARE_FP8: tl.constexpr = False, STAGES: tl.constexpr = 2):
     x_lo, x_hi_delta, bias = _load_planar_q4_activation(source, K, PREPARE_FP8)
     tiles: tl.constexpr = N // TILE_N
     full_tiles = tiles // row_step * row_step if TAIL_N else tiles
@@ -116,7 +126,7 @@ def tiled_planar_q4_0_gemv(source, weight, destination, row_start, row_step,
         if N > 2**31:
             tile = tile.to(tl.int64)
         logits = _tiled_planar_q4_0_tile(weight, x_lo, x_hi_delta, bias, tile, 0,
-                                         K, N, TILE_N, TILE_K, TILE_N)
+                                         K, N, TILE_N, TILE_K, TILE_N, STAGES)
         tl.store(destination + tile * TILE_N + cols, logits)
     if TAIL_N:
         slices: tl.constexpr = TILE_N // TAIL_N
@@ -127,19 +137,20 @@ def tiled_planar_q4_0_gemv(source, weight, destination, row_start, row_step,
             if N > 2**31:
                 tile = tile.to(tl.int64)
             logits = _tiled_planar_q4_0_tile(weight, x_lo, x_hi_delta, bias, tile, col_start,
-                                             K, N, TILE_N, TILE_K, TAIL_N)
+                                             K, N, TILE_N, TILE_K, TAIL_N, STAGES)
             tl.store(destination + tile * TILE_N + col_start + tl.arange(0, TAIL_N), logits)
 
 
 @triton.jit
 def matrix_planar_q4_0_gemv(source, weight, destination, row_start, row_step,
                             K: tl.constexpr, N: tl.constexpr, TILE_N: tl.constexpr,
-                            TILE_K: tl.constexpr, PREPARE_FP8: tl.constexpr = False):
+                            TILE_K: tl.constexpr, PREPARE_FP8: tl.constexpr = False,
+                            STAGES: tl.constexpr = 2):
     """Persistent vector GEMV over matrix-planar Q4_0 weights."""
     groups: tl.constexpr = TILE_K // 32
     k_blocks: tl.constexpr = K // 32
     code_stride: tl.constexpr = K // 2
-    HOIST_X: tl.constexpr = K <= 2048
+    HOIST_X: tl.constexpr = (not PREPARE_FP8) or (K <= 2048)
     if HOIST_X:
         x_lo, x_hi_delta, bias = _load_planar_q4_activation(source, K, PREPARE_FP8)
     scales = (weight + N * code_stride).to(tl.pointer_type(tl.float16))
@@ -151,7 +162,7 @@ def matrix_planar_q4_0_gemv(source, weight, destination, row_start, row_step,
         row_mask = rows < N
         row_i = rows.to(tl.int64) if N * code_stride > 2**31 else rows
         acc = tl.zeros((TILE_N, groups), tl.float32)
-        for k_block in tl.range(0, k_blocks, groups):
+        for k_block in tl.range(0, k_blocks, groups, num_stages=STAGES):
             if HOIST_X:
                 lo = _slice_planar_2d(x_lo, k_block, groups, 16)
                 hi = _slice_planar_2d(x_hi_delta, k_block, groups, 16)
@@ -173,8 +184,8 @@ def matrix_planar_q4_0_gemv(source, weight, destination, row_start, row_step,
             else:
                 codes = tl.load(code_ptr)
                 scale = tl.load(scale_ptr).to(tl.float32)
-            packed = codes.reshape((TILE_N, groups, 16))
-            high_code = (packed.to(tl.int16) >> 4).to(tl.float32)
-            products = tl.fma(packed.to(tl.float32), lo[None, :, :], high_code * hi[None, :, :])
+            packed = codes.to(tl.float16).to(tl.float32).reshape((TILE_N, groups, 16))
+            high_code = (codes.to(tl.int16) >> 4).to(tl.float16).to(tl.float32).reshape((TILE_N, groups, 16))
+            products = tl.fma(packed, lo[None, :, :], high_code * hi[None, :, :])
             acc = tl.fma(tl.sum(products, axis=2) + correction[None, :], scale, acc)
         tl.store(destination + rows, tl.sum(acc, axis=1), mask=row_mask if N % TILE_N else None)

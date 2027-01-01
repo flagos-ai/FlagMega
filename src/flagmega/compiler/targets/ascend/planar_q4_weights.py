@@ -46,7 +46,13 @@ def _fresh_id(base: str, occupied: set[str]) -> str:
 
 def _choose_planar_spec(variant: str, shape: tuple[int, ...], vector_cores: int) -> tuple[str, int | None] | None:
     if len(shape) == 3:
-        return ("matrix", None) if variant in ("c220_q4_0_gemv", "c220_q4_0_planar") else None
+        if variant == "c220_q4_0_planar":
+            _, rows, row_bytes = shape
+            k = (row_bytes // _Q4_BLOCK_BYTES) * 32
+            if rows % 64 == 0 and k >= 128 and k % 128 == 0:
+                return ("tiled_k_major", 64)
+            return ("matrix", None)
+        return ("matrix", None) if variant == "c220_q4_0_gemv" else None
     if len(shape) != 2:
         return None
     n, row_bytes = shape
@@ -58,8 +64,9 @@ def _choose_planar_spec(variant: str, shape: tuple[int, ...], vector_cores: int)
     if variant == "c220_q4_vocab" and n >= 65536 and n % 512 == 0:
         return ("tiled_k_major", 512)
     if variant in ("c220_q4_vocab", "c220_q4_prepared_projection"):
+        wide_min_tasks = (2 * vector_cores + 2) // 3
         for tile_n in (256, 128, 64):
-            if n % tile_n == 0 and n // tile_n >= vector_cores:
+            if n % tile_n == 0 and n // tile_n >= wide_min_tasks:
                 return ("tiled_k_major", tile_n)
         return ("matrix", None)
     return None

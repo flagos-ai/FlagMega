@@ -183,7 +183,7 @@ symbol = "routed_q4_0_gate_up_planar"
 family = "routed_bank_gate_up"
 variant = "c220_q4_0_planar"
 operands = ["source_ptr", "gate_ptr", "up_ptr", "ids_ptr", "result_ptr"]
-kwargs = { EXPERTS = "experts", WIDTH = "width", K = "k", TILE_N = "tile_n", TILES_PER_PROGRAM = "tiles_per_program", SOURCE_FEATURE_STRIDE = "source_feature_stride", GATE_EXPERT_STRIDE = "weight_expert_stride", GATE_ROW_STRIDE = "weight_row_stride", UP_EXPERT_STRIDE = "up_expert_stride", UP_ROW_STRIDE = "up_row_stride", IDS_STRIDE = "ids_stride", RESULT_ROUTE_STRIDE = "result_route_stride", RESULT_FEATURE_STRIDE = "result_feature_stride", PLANAR = "planar?False" }
+kwargs = { EXPERTS = "experts", WIDTH = "width", K = "k", TILE_N = "tile_n", SOURCE_FEATURE_STRIDE = "source_feature_stride", GATE_EXPERT_STRIDE = "weight_expert_stride", GATE_ROW_STRIDE = "weight_row_stride", UP_EXPERT_STRIDE = "up_expert_stride", UP_ROW_STRIDE = "up_row_stride", IDS_STRIDE = "ids_stride", RESULT_ROUTE_STRIDE = "result_route_stride", RESULT_FEATURE_STRIDE = "result_feature_stride", PLANAR = "planar?False", PLANAR_KMAJOR = "planar_kmajor?False" }
 
 [[template_recipes]]
 path = "kernels/moe/routed_bank_down/platforms/ascend/c220/c220_q4_0_planar.py.jinja"
@@ -194,4 +194,4 @@ symbol = "routed_q4_0_down_planar"
 family = "routed_bank_down"
 variant = "c220_q4_0_planar"
 operands = ["source_ptr", "weight_ptr", "ids_ptr", "scores_ptr", "result_ptr"]
-kwargs = { EXPERTS = "experts", WIDTH = "width", K = "k", TILE_N = "tile_n", TILES_PER_PROGRAM = "tiles_per_program", SOURCE_ROUTE_STRIDE = "source_route_stride", SOURCE_FEATURE_STRIDE = "source_feature_stride", WEIGHT_EXPERT_STRIDE = "weight_expert_stride", WEIGHT_ROW_STRIDE = "weight_row_stride", IDS_STRIDE = "ids_stride", SCORES_STRIDE = "scores_stride", RESULT_FEATURE_STRIDE = "result_feature_stride", PLANAR = "planar?False" }
+kwargs = { EXPERTS = "experts", WIDTH = "width", K = "k", TILE_N = "tile_n", SOURCE_ROUTE_STRIDE = "source_route_stride", SOURCE_FEATURE_STRIDE = "source_feature_stride", WEIGHT_EXPERT_STRIDE = "weight_expert_stride", WEIGHT_ROW_STRIDE = "weight_row_stride", IDS_STRIDE = "ids_stride", SCORES_STRIDE = "scores_stride", RESULT_FEATURE_STRIDE = "result_feature_stride", PLANAR = "planar?False", PLANAR_KMAJOR = "planar_kmajor?False" }

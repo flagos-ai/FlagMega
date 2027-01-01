@@ -34,22 +34,22 @@ def encode_q4_vocab(raw, source, result, width, k):
     params = raw["parameters"]
     vector_cores = int(params["vector_cores"])
     planar_layout = params.get("planar_q4_0_layout")
+    inline_prep = planar_layout is not None and k <= 512
     if planar_layout == "tiled_k_major":
         tile = int(params["planar_q4_0_tile_n"])
-        tile_k = min(k, 32 if tile >= 512 else (64 if tile == 256 else (128 if tile == 128 else 256)))
+        tile_k = min(k, 32 if tile >= 256 else (64 if tile == 128 else 128))
         tile_k = min(tile_k, k & -k)
         tiles = width // tile
         tail_n = 64 if tile >= 512 else (tile // 2 if tiles % vector_cores and tile >= 128 else 0)
         cores = min(vector_cores, tiles)
     elif planar_layout == "matrix":
-        # Prefer single-wave 8-row tiles for narrow-N wide-K shapes (e.g. 260x8192) and 16-row tiles for N>=1024.
         if width <= 384 and k >= 4096:
             tile = 8
         elif width >= 1024:
             tile = 16
         else:
             tile = next((t for t in (16, 8, 4, 2, 1) if -(-width // t) >= vector_cores), 1)
-        tile_k = min(k, k & -k, 1024 if tile <= 8 else 512)
+        tile_k = min(k, k & -k, 512 if tile <= 8 else 256)
         tail_n = 0
         cores = min(vector_cores, -(-width // tile))
     else:
@@ -58,14 +58,16 @@ def encode_q4_vocab(raw, source, result, width, k):
         tail_n = 0
         cores = min(vector_cores, -(-width // tile))
     warps = params["compute_num_warps"]
+    prep_grid = min(vector_cores, k // 32) if planar_layout is not None else k // 32
     phases = (
         (("gemv", (cores, 1, 1), warps, None),)
-        if planar_layout is not None
-        else (("prepare", (k // 32, 1, 1), warps, None), ("gemv", (cores, 1, 1), warps, None))
+        if inline_prep
+        else (("prepare", (prep_grid, 1, 1), warps, None), ("gemv", (cores, 1, 1), warps, None))
     )
     return {
         "width": width, "k": k, "tile": tile, "block_tile": params["vocab_block_tile"], "cores": cores,
         "planar_layout": planar_layout, "planar_tile_k": tile_k, "planar_tail_n": tail_n,
+        "planar_inline_prep": inline_prep,
         "source_ptr": _pointer(source), "weight_ptr": _pointer(codes),
         "prepared_ptr": _pointer(prepared), "output_ptr": _pointer(result),
         "native_phases": phases,

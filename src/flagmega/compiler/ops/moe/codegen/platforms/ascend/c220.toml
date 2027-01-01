@@ -15,7 +15,7 @@ variant = "c220_q4_0_planar"
 priority = 305
 standalone_tasks = true
 fusion_kinds = ["routed_bank_gate_up"]
-parameters = { tile_n = 8, compute_num_warps = 1 }
+parameters = { tile_n = 64, compute_num_warps = 1 }
 contract = { weight_encoding = "q4_0", vector_core_work_distribution = true }
 facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
 
@@ -25,7 +25,7 @@ variant = "c220_q4_0_planar"
 priority = 305
 standalone_tasks = true
 fusion_kinds = ["routed_bank_down"]
-parameters = { tile_n = 16, compute_num_warps = 1 }
+parameters = { tile_n = 64, compute_num_warps = 1 }
 contract = { weight_encoding = "q4_0", vector_core_work_distribution = true }
 facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
 

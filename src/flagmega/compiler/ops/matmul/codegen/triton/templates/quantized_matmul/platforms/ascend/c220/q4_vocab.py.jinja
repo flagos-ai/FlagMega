@@ -1,6 +1,10 @@
 # flagmega-kernel: quantized_matmul/c220_q4_vocab platform=ascend architecture=c220
 {% for call in render_calls if call.family == "quantized_matmul" and call.variant == "c220_q4_vocab" %}
-{% if call.native_phase == "prepare" %}
+{% if call.native_phase == "prepare" and call.planar_layout is not none %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.q4_planar_gemv import (
+    prepare_q4_fp8_strided as _flagmega_prepare_q4_fp8_strided,
+)
+{% elif call.native_phase == "prepare" %}
 from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.vocab_gemv import (
     prepare_q4_fp8 as _flagmega_prepare_q4_fp8,
 )
@@ -20,19 +24,21 @@ from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.v
 
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
-{% if call.native_phase == "prepare" %}
+{% if call.native_phase == "prepare" and call.planar_layout is not none %}
+    _flagmega_prepare_q4_fp8_strided({{ call.source_ptr }}, {{ call.prepared_ptr }}, {{ call.k }})
+{% elif call.native_phase == "prepare" %}
     _flagmega_prepare_q4_fp8({{ call.source_ptr }}, {{ call.prepared_ptr }})
 {% elif call.planar_layout == "tiled_k_major" %}
     _flagmega_ascend_tiled_planar_q4_0_gemv(
-        {{ call.source_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
+        {{ call.source_ptr if call.planar_inline_prep else call.prepared_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
         tl.program_id(0), {{ call.cores }}, {{ call.k }}, {{ call.width }}, {{ call.tile }},
-        {{ call.planar_tile_k }}, {{ call.planar_tail_n }}, True,
+        {{ call.planar_tile_k }}, {{ call.planar_tail_n }}, {{ call.planar_inline_prep }}, 2,
     )
 {% elif call.planar_layout == "matrix" %}
     _flagmega_ascend_matrix_planar_q4_0_gemv(
-        {{ call.source_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
+        {{ call.source_ptr if call.planar_inline_prep else call.prepared_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
         tl.program_id(0), {{ call.cores }}, {{ call.k }}, {{ call.width }}, {{ call.tile }},
-        {{ call.planar_tile_k }}, True,
+        {{ call.planar_tile_k }}, {{ call.planar_inline_prep }}, 2,
     )
 {% else %}
     _flagmega_ascend_vocab_gemv(
