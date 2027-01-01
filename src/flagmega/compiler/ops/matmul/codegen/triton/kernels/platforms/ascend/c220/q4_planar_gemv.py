@@ -27,6 +27,17 @@ def _slice_planar_1d(table, start, COUNT: tl.constexpr):
 
 
 @triton.jit
+def _prep_fp8_pair(x_lo, x_hi):
+    max_lo = tl.max(tl.abs(x_lo), axis=1)
+    max_hi = tl.max(tl.abs(x_hi), axis=1)
+    maximum = tl.maximum(max_lo, max_hi)[:, None]
+    scale = tl.where(maximum > 0, maximum / 448.0, 1.0)
+    x_lo = fp8_roundtrip(tl.clamp(x_lo / scale, -448.0, 448.0)) * scale
+    x_hi = fp8_roundtrip(tl.clamp(x_hi / scale, -448.0, 448.0)) * scale
+    return x_lo, x_hi
+
+
+@triton.jit
 def _load_planar_q4_activation(source, K: tl.constexpr, PREPARE_FP8: tl.constexpr = False):
     blocks: tl.constexpr = K // 32
     padded_blocks: tl.constexpr = triton.next_power_of_2(blocks)
@@ -41,12 +52,7 @@ def _load_planar_q4_activation(source, K: tl.constexpr, PREPARE_FP8: tl.constexp
         x_lo = tl.load(source + offsets, active, 0.0).to(tl.float32)
         x_hi = tl.load(source + offsets + 16, active, 0.0).to(tl.float32)
     if PREPARE_FP8:
-        max_lo = tl.max(tl.abs(x_lo), axis=1)
-        max_hi = tl.max(tl.abs(x_hi), axis=1)
-        maximum = tl.maximum(max_lo, max_hi)[:, None]
-        scale = tl.where(maximum > 0, maximum / 448.0, 1.0)
-        x_lo = fp8_roundtrip(tl.clamp(x_lo / scale, -448.0, 448.0)) * scale
-        x_hi = fp8_roundtrip(tl.clamp(x_hi / scale, -448.0, 448.0)) * scale
+        x_lo, x_hi = _prep_fp8_pair(x_lo, x_hi)
     x_hi_delta = x_hi - 16.0 * x_lo
     bias = -8.0 * tl.sum(x_lo + x_hi, axis=1)
     return x_lo, x_hi_delta, bias
@@ -133,16 +139,32 @@ def matrix_planar_q4_0_gemv(source, weight, destination, row_start, row_step,
     groups: tl.constexpr = TILE_K // 32
     k_blocks: tl.constexpr = K // 32
     code_stride: tl.constexpr = K // 2
-    x_lo, x_hi_delta, bias = _load_planar_q4_activation(source, K, PREPARE_FP8)
+    HOIST_X: tl.constexpr = K <= 2048
+    if HOIST_X:
+        x_lo, x_hi_delta, bias = _load_planar_q4_activation(source, K, PREPARE_FP8)
     scales = (weight + N * code_stride).to(tl.pointer_type(tl.float16))
     code_lanes = tl.arange(0, groups * 16)
     group_lanes = tl.arange(0, groups)
+    lane16 = tl.arange(0, 16)
     for start in tl.range(row_start * TILE_N, N, row_step * TILE_N):
         rows = start + tl.arange(0, TILE_N)
         row_mask = rows < N
         row_i = rows.to(tl.int64) if N * code_stride > 2**31 else rows
         acc = tl.zeros((TILE_N, groups), tl.float32)
         for k_block in tl.range(0, k_blocks, groups):
+            if HOIST_X:
+                lo = _slice_planar_2d(x_lo, k_block, groups, 16)
+                hi = _slice_planar_2d(x_hi_delta, k_block, groups, 16)
+                correction = _slice_planar_1d(bias, k_block, groups)
+            else:
+                x_off = (k_block + group_lanes[:, None]) * 32 + lane16[None, :]
+                t_lo = tl.load(source + x_off).to(tl.float32)
+                t_hi = tl.load(source + x_off + 16).to(tl.float32)
+                if PREPARE_FP8:
+                    t_lo, t_hi = _prep_fp8_pair(t_lo, t_hi)
+                lo = t_lo
+                hi = t_hi - 16.0 * t_lo
+                correction = -8.0 * tl.sum(t_lo + t_hi, axis=1)
             code_ptr = weight + row_i[:, None] * code_stride + k_block * 16 + code_lanes[None, :]
             scale_ptr = scales + row_i[:, None] * k_blocks + k_block + group_lanes[None, :]
             if N % TILE_N:
@@ -152,9 +174,6 @@ def matrix_planar_q4_0_gemv(source, weight, destination, row_start, row_step,
                 codes = tl.load(code_ptr)
                 scale = tl.load(scale_ptr).to(tl.float32)
             packed = codes.reshape((TILE_N, groups, 16))
-            lo = _slice_planar_2d(x_lo, k_block, groups, 16)
-            hi = _slice_planar_2d(x_hi_delta, k_block, groups, 16)
-            correction = _slice_planar_1d(bias, k_block, groups)
             high_code = (packed.to(tl.int16) >> 4).to(tl.float32)
             products = tl.fma(packed.to(tl.float32), lo[None, :, :], high_code * hi[None, :, :])
             acc = tl.fma(tl.sum(products, axis=2) + correction[None, :], scale, acc)

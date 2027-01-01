@@ -43,7 +43,7 @@ def narrow_q4_gemv(prepared, weight, output, K: tl.constexpr, N: tl.constexpr,
         groups: tl.constexpr = K // 32
         code_stride: tl.constexpr = K // 2
         scales = (weight + N * code_stride).to(tl.pointer_type(tl.float16))
-        if K <= 4096 and (groups & (groups - 1)) == 0:
+        if K <= 2048 and (groups & (groups - 1)) == 0:
             group = tl.arange(0, groups)
             lane = tl.arange(0, 16)
             offsets = group[:, None] * 32 + lane[None, :]

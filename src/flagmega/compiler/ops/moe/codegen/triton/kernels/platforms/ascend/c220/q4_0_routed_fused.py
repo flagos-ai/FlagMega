@@ -77,14 +77,16 @@ def routed_q4_0_gate_up_planar(
                 if WIDTH % TILE_N:
                     g_c = tl.load(gate_codes + c_off, row_mask[:, None], other=0)
                     g_s = tl.load(gate_scales + s_off, row_mask[:, None], other=0.0).to(tl.float32)
-                    u_c = tl.load(up_codes + c_off, row_mask[:, None], other=0)
-                    u_s = tl.load(up_scales + s_off, row_mask[:, None], other=0.0).to(tl.float32)
                 else:
                     g_c = tl.load(gate_codes + c_off)
                     g_s = tl.load(gate_scales + s_off).to(tl.float32)
+                acc_g += _q4_planar_dot_step(g_c, g_s, lo, hi, corr, TILE_N, GROUPS)
+                if WIDTH % TILE_N:
+                    u_c = tl.load(up_codes + c_off, row_mask[:, None], other=0)
+                    u_s = tl.load(up_scales + s_off, row_mask[:, None], other=0.0).to(tl.float32)
+                else:
                     u_c = tl.load(up_codes + c_off)
                     u_s = tl.load(up_scales + s_off).to(tl.float32)
-                acc_g += _q4_planar_dot_step(g_c, g_s, lo, hi, corr, TILE_N, GROUPS)
                 acc_u += _q4_planar_dot_step(u_c, u_s, lo, hi, corr, TILE_N, GROUPS)
             g_val = tl.sum(acc_g, axis=1)
             u_val = tl.sum(acc_u, axis=1)
