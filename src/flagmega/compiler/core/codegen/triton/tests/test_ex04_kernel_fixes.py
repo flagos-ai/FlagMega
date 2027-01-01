@@ -24,7 +24,7 @@ def _load_triton_module(tmp_path: Path, name: str, body: str):
     return mod
 
 
-def _render(template_rel: str, call: dict[str, object]) -> str:
+def _render(template_rel: str, call: dict[str, object], **context) -> str:
     reg = TritonTemplateRegistry()
     env = Environment(
         loader=reg.environment.loader,
@@ -36,7 +36,7 @@ def _render(template_rel: str, call: dict[str, object]) -> str:
     )
     env.globals.update(reg.environment.globals)
     env.filters.update(reg.environment.filters)
-    return env.get_template(template_rel).render(render_calls=[call])
+    return env.get_template(template_rel).render(render_calls=[call], **context)
 
 
 def test_ragged_paged_attention_non_ragged_uses_base_position_from_slots():
@@ -84,6 +84,19 @@ def test_ragged_paged_attention_non_ragged_uses_base_position_from_slots():
     assert "kv_limit = 2051" in sparse_src
     assert "(position < prefix)" in sparse_src
     assert "for begin in tl.range(0, kv_limit, 16):" in sparse_src
+
+    # The Hopper kernel can fold normalization into the sum for FP32 queries.
+    # Lower-precision queries must still round normalized probabilities.
+    template = "kernels/attention/ragged_paged_attention/platforms/nvidia/sm90/indexed.py.jinja"
+    for query_dtype, loops in (("tl.float32", 1), ("tl.float16", 2)):
+        indexed = _render(template, {
+            **sparse_call,
+            "variant": "indexed",
+            "query_dtype": query_dtype,
+            "index_offset": "begin + row",
+        }, num_warps=4)
+        compile(indexed, "<rendered indexed attention>", "exec")
+        assert indexed.count("for start in tl.range(0, 2051, 16):") == loops
 
 
 def test_bank_stage_async_renders_multi_cta_uint32_copy():

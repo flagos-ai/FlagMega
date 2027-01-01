@@ -22,6 +22,7 @@ tle.gpu.set_layout(
 {%- endmacro %}
 {% for call in render_calls if call.family == "ragged_paged_attention" and call.variant == "indexed" %}
 {% set name = call.symbol %}
+{% set fp32_online = not call.online and call.query_dtype == "tl.float32" %}
 {% set step = call.softmax_block if call.online else call.tile_kv %}
 {% set limit = "kv_limit" if call.index_scan_tile | default(0) else call.index_width %}
 {% set threads_d = [32, call.tile_d] | min %}
@@ -69,17 +70,19 @@ def {{ name }}({{ call.signature }}):
 {% if call.online %}
             previous = tl.where(denominator > 0.0, tl.exp2((maximum - origin) * 1.4426950408889634), 0.0)
             probability = tl.exp2(score * 1.4426950408889634 - origin * 1.4426950408889634)
-            rounded = probability.to(tl.bfloat16).to(tl.float32)
-            value = {{ values(call) }}
-            accumulator = accumulator * previous + tl.sum(rounded[:, None] * value, 0)
 {% else %}
             previous = tl.where(denominator > 0.0, tl.exp(maximum - origin), 0.0)
             probability = tl.exp(score - origin)
 {% endif %}
+{% if call.online or fp32_online %}
+            weights = {{ "probability.to(tl.bfloat16).to(tl.float32)" if call.online else "probability" }}
+            value = {{ values(call) }}
+            accumulator = accumulator * previous + tl.sum(weights[:, None] * value, 0)
+{% endif %}
             denominator = denominator * previous + tl.sum(probability, 0)
             maximum = updated
         tl.device_assert(denominator > 0.0, "Sparse paged attention selected no visible key")
-{% if call.online %}
+{% if call.online or fp32_online %}
         accumulator /= tl.maximum(denominator, 1e-20)
 {% else %}
         for start in tl.range(0, {{ limit }}, {{ step }}):
