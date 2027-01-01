@@ -101,8 +101,21 @@ class NvidiaSm90Target(ConfiguredTarget):
             "prepare_distribution_domains", self.execution_domain_policy.prepare_cooperative_distribution_domains,
         )
 
+    def prepare_pre_vectorize(self, module):
+        module = super().prepare_pre_vectorize(module)
+        if self.codegen_backend not in (None, "triton"):
+            return module
+        catalog = self.implementation_catalog()
+        if catalog is None:
+            return module
+        if "routed_bank_gate_up" not in catalog.supported_fusion_kinds(self.hardware):
+            return module
+        from flagmega.compiler.ops.fused.routed.fuse_packed import preserve_packed_routed_gate_up
+
+        return preserve_packed_routed_gate_up(module)
+
     def prefer_scalar_vectorization(self, node, module):
-        if node.metadata.get("paired_dense_glu_candidate"):
+        if node.metadata.get("paired_dense_glu_candidate") or node.metadata.get("packed_routed_gate_up_candidate"):
             return True
         return super().prefer_scalar_vectorization(node, module)
 

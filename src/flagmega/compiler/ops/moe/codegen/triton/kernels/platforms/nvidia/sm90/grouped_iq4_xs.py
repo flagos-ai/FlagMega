@@ -14,7 +14,7 @@ from flagmega.compiler.core.codegen.triton.kernels._shared.jit.portable.ggml_deq
 
 @triton.jit
 def _byte_projection(activation, row_base, row_mask, K: tl.constexpr, TILE_N: tl.constexpr,
-                     SOURCE_FEATURE_STRIDE: tl.constexpr):
+                     SOURCE_FEATURE_STRIDE: tl.constexpr, SOURCE_BY_ROW: tl.constexpr = False):
     group = tl.arange(0, 8)
     byte = tl.arange(0, 16)
     accum = tl.full((TILE_N,), 0.0, tl.float32)
@@ -34,11 +34,14 @@ def _byte_projection(activation, row_base, row_mask, K: tl.constexpr, TILE_N: tl
         offset = group[:, None] * 16 + byte[None, :]
         payload = tl.load(header[:, None, None] + 8 + offset[None, :, :], row_mask[:, None, None], other=0)
         value_index = block * 256 + group[:, None] * 32 + byte[None, :]
-        value_lo = tl.load(activation + value_index * SOURCE_FEATURE_STRIDE).to(tl.float32)
-        value_hi = tl.load(activation + (value_index + 16) * SOURCE_FEATURE_STRIDE).to(tl.float32)
+        value_address = (activation[:, None, None] if SOURCE_BY_ROW else activation) + (
+            value_index[None, :, :] * SOURCE_FEATURE_STRIDE
+        )
+        value_lo = tl.load(value_address).to(tl.float32)
+        value_hi = tl.load(value_address + 16 * SOURCE_FEATURE_STRIDE).to(tl.float32)
         weight_lo = multiplier[:, :, None] * iq4_value(payload & 15)
         weight_hi = multiplier[:, :, None] * iq4_value(payload >> 4)
-        products = tl.permute(tl.join(weight_lo * value_lo[None, :, :], weight_hi * value_hi[None, :, :]),
+        products = tl.permute(tl.join(weight_lo * value_lo, weight_hi * value_hi),
                               (0, 1, 3, 2))
         accum += tl.sum(tl.reshape(products, (TILE_N, 256)), axis=1)
     return accum
@@ -46,7 +49,8 @@ def _byte_projection(activation, row_base, row_mask, K: tl.constexpr, TILE_N: tl
 
 @triton.jit
 def _word_projection(activation, weights, row_offset, row_mask, K: tl.constexpr, TILE_N: tl.constexpr,
-                     SOURCE_FEATURE_STRIDE: tl.constexpr, ROW_LAYOUT: tl.constexpr, K_LAYOUT: tl.constexpr):
+                     SOURCE_FEATURE_STRIDE: tl.constexpr, ROW_LAYOUT: tl.constexpr, K_LAYOUT: tl.constexpr,
+                     SOURCE_BY_ROW: tl.constexpr = False):
     lane = tle.gpu.set_layout(tl.arange(0, 128), K_LAYOUT)
     group = lane // 16
     value_offset = group * 32 + lane % 16
@@ -67,11 +71,14 @@ def _word_projection(activation, weights, row_offset, row_mask, K: tl.constexpr,
         payload = tl.multiple_of(weights + byte_offset[:, None] + 8, (1, 4)) + tl.max_contiguous(lane[None, :], (1, 4))
         packed = tl.load(payload, row_mask[:, None], other=0)
         value_index = block * 256 + value_offset
-        value_lo = tl.load(activation + value_index * SOURCE_FEATURE_STRIDE).to(tl.float32)
-        value_hi = tl.load(activation + (value_index + 16) * SOURCE_FEATURE_STRIDE).to(tl.float32)
+        value_address = (activation[:, None] if SOURCE_BY_ROW else activation) + (
+            value_index[None, :] * SOURCE_FEATURE_STRIDE
+        )
+        value_lo = tl.load(value_address).to(tl.float32)
+        value_hi = tl.load(value_address + 16 * SOURCE_FEATURE_STRIDE).to(tl.float32)
         weight_lo = multiplier * ptx_iq4_value(packed & 15)
         weight_hi = multiplier * ptx_iq4_value(packed >> 4)
-        accum += tl.sum(weight_lo * value_lo[None, :] + weight_hi * value_hi[None, :], axis=1)
+        accum += tl.sum(weight_lo * value_lo + weight_hi * value_hi, axis=1)
     return accum
 
 
