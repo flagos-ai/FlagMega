@@ -173,6 +173,14 @@ def ragged_paged_attention_call(raw):
     gqa_group = heads // result["heads"] if result["heads"] > 0 else 1
     gqa_q_tok = tile_m // gqa_group if (not gqa_decode_extra and gqa_group >= 4 and tile_m % gqa_group == 0) else 0
     flash_head_expr = "q_heads[:, None]" if gqa_q_tok else "head"
+    key_dtype = _dtype(_input(raw, "state"))
+    prefix_tile = params.get("normalized_prefix_tile", 0)
+    short_prefix_tile = (
+        prefix_tile if prefix_tile == 128 and block_size == 32
+        and params.get("cooperative_single_token", False) and not online and indices is None
+        and _dtype(query) == key_dtype == "tl.bfloat16" and result["width"] in (64, 128)
+        else 0
+    )
     return {
         **result,
         "cooperative_single_token": params.get("cooperative_single_token", False),
@@ -182,6 +190,7 @@ def ragged_paged_attention_call(raw):
         "tile_d": _next_power_of_two(result["width"]), "tile_kv": _next_power_of_two(block_size),
         "tile_m": tile_m, "tile_n": tile_n,
         "num_stages": params.get("flash_num_stages", 2),
+        "short_prefix_tile": short_prefix_tile,
         "online": online, "softmax_block": block_size, "reverse": attrs.get("softmax_traversal") == "reverse",
         "is_ragged_state": is_ragged_paged_type(type_from_data(
             next(item["type"] for item in raw["inputs"] if item["formal"] == "state"))),

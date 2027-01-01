@@ -75,3 +75,6 @@ cooperative_single_token = true
 
 [catalog.override_contract."tir.ragged_paged_attention.portable"]
 cooperative_single_token = true
+
+[catalog.override_parameters."tir.ragged_paged_attention.portable"]
+normalized_prefix_tile = 128
