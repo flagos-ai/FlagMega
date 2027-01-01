@@ -168,6 +168,28 @@ def _block_fp8(torch, blocks, bits):
     return units.to(torch.float8_e4m3fn).float() * scale
 
 
+def _unpack_planar_q4_0(torch, rows, width, layout, tile_n):
+    n = rows.shape[0]
+    groups = width // 32
+    flat = rows.contiguous().reshape(-1)
+    if layout == "matrix":
+        code_bytes = n * groups * 16
+        codes = flat[:code_bytes].reshape(n, groups, 16)
+        scales = flat[code_bytes:].reshape(n, groups, 2)
+    else:
+        tiles = n // int(tile_n)
+        if layout == "tiled_transposed_f16_codes":
+            code_bytes = n * groups * 32
+            f16_codes = flat[:code_bytes].view(torch.float16).reshape(tiles, groups, 16, tile_n)
+            codes = (f16_codes.float() - 256.0).round().clamp(0, 255).to(torch.uint8)
+        else:
+            code_bytes = n * groups * 16
+            codes = flat[:code_bytes].reshape(tiles, groups, 16, tile_n)
+        codes = codes.permute(0, 3, 1, 2).reshape(n, groups, 16)
+        scales = flat[code_bytes:].reshape(tiles, groups, tile_n, 2).permute(0, 2, 1, 3).reshape(n, groups, 2)
+    return torch.cat((scales, codes), dim=-1).reshape(n, groups * 18).contiguous()
+
+
 def bind_preencoded(torch, codes, scales, result_type, attrs, *, tensor_scale=None):
     width = attrs["logical_width"]
     native = attrs.get("native_encoding")
@@ -175,6 +197,9 @@ def bind_preencoded(torch, codes, scales, result_type, attrs, *, tensor_scale=No
         from flagmega.ir.formats.quantized import decode_native_rows
 
         rows = codes.reshape(-1, codes.shape[-1])
+        planar_layout = attrs.get("planar_layout")
+        if native == "Q4_0" and planar_layout is not None:
+            rows = _unpack_planar_q4_0(torch, rows, width, planar_layout, attrs.get("planar_tile_n"))
         decoded = decode_native_rows(rows, native, logical_k=width).reshape(*codes.shape[:-1], width)
     elif result_type.encoding.name == "nvfp4":
         from flagmega.ir.formats.nvfp4 import decode_operands

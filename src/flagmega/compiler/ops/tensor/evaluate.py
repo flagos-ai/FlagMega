@@ -203,6 +203,33 @@ def evaluate_pack_q4_0x8_weight(cls, node, arguments, context):
     return packed
 
 
+@register_weight_transform("planar_q4_0")
+def evaluate_pack_planar_q4_0_weight(cls, node, arguments, context):
+    torch = context.torch
+    options = node.attrs.get("options", node.attrs)
+    layout = options["layout"]
+    raw = arguments[0].contiguous()
+    rows, row_bytes = raw.shape
+    groups = row_bytes // BLOCK_BYTES["Q4_0"]
+    blocks = raw.reshape(rows, groups, BLOCK_BYTES["Q4_0"])
+    scales = blocks[..., :2]
+    codes = blocks[..., 2:]
+    if layout == "matrix":
+        flat = torch.cat((codes.reshape(-1), scales.reshape(-1)))
+        return flat.reshape(rows, groups * BLOCK_BYTES["Q4_0"]).contiguous()
+    tile_n = int(options["tile_n"])
+    tiles = rows // tile_n
+    tiled_codes = codes.reshape(tiles, tile_n, groups, 16).permute(0, 2, 3, 1).contiguous()
+    tiled_scales = scales.reshape(tiles, tile_n, groups, 2).permute(0, 2, 1, 3).contiguous()
+    if layout == "tiled_transposed_f16_codes":
+        encoded = tiled_codes.to(torch.float16).add_(256.0).contiguous().view(torch.uint8)
+        out_bytes = 2 * (BLOCK_BYTES["Q4_0"] - 2) + 2
+        flat = torch.cat((encoded.reshape(-1), tiled_scales.reshape(-1)))
+        return flat.reshape(rows, groups * out_bytes).contiguous()
+    flat = torch.cat((tiled_codes.reshape(-1), tiled_scales.reshape(-1)))
+    return flat.reshape(rows, groups * BLOCK_BYTES["Q4_0"]).contiguous()
+
+
 @register_weight_transform("q6_k")
 def evaluate_pack_q6_k_weight(cls, node, arguments, context):
     torch = context.torch

@@ -79,6 +79,11 @@ def _cache_update_call(raw) -> dict[str, object]:
     config = paged_attention_state_config_from_type(type_from_data(state_type))
     kv_quant = config.kv_quant
     pooled_ratio = config.pooled_ratio
+    if raw.get("kv_cache_forbid_quantized_or_pooled"):
+        if kv_quant is not None:
+            raise CodegenError(f"Paged KV cache update does not support {kv_quant} KV cache on this target.")
+        if pooled_ratio is not None:
+            raise CodegenError("Paged KV cache update does not support pooled KV cache on this target.")
     storage_rows = config.storage_block_rows
     block_size = config.block_size
     cache_strides = tuple(int(v) for v in state[0]["abi"]["scalar_storage_strides"])

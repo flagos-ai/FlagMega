@@ -36,7 +36,7 @@ def f16_q4_0_accumulate(xlo, xhi, weight, tile, start, count, K: tl.constexpr,
     # Each FP16 code stores 256 + byte. Its upper mantissa bits encode 256
     # plus the high nibble shifted by four, so the bias removes both offsets.
     delta = xhi * 0.0625 - xlo
-    correction = -8.0 * tl.sum(xlo + xhi, axis=1) - 256.0 * tl.sum(xlo + delta, axis=1)
+    correction = -8.0 * tl.sum(xlo + xhi, axis=1) - 16.0 * tl.sum(xhi, axis=1)
 
     weights = weight.to(tl.pointer_type(tl.float16))
     scales = weights + N * (K // 2)

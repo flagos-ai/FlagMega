@@ -85,6 +85,7 @@ def prepare_kernel_calls(
                 **_ascend_encoder_arguments(encoder_raw),
                 "kv_cache_token_row_fastpath": True,
                 "kv_cache_round_f32_slots": True,
+                "kv_cache_forbid_quantized_or_pooled": True,
             }
         elif platform is not None:
             encoder_raw = {**encoder_raw, "platform": platform}

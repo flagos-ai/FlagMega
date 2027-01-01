@@ -23,7 +23,7 @@ from flagmega.compiler.targets.nvidia.verifier import verify_sm90_module
 from flagmega.compiler.targets.nvidia.workspaces import attach_workspace_requirements
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import IRVerificationError
-from flagmega.ir import Placement, tensor_type
+from flagmega.ir import CallableType, Placement, RefType, TupleType, tensor_type
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
@@ -56,13 +56,13 @@ def _ascend_f16_projection_parameters(value_type, result_type, cores):
     if (value.rank != 2 or output.rank != 2
             or value.shape[0].value != 1 or output.shape[0].value != 1
             or value.dtype not in (DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32)
-            or output.dtype != DType.FLOAT32
+            or output.dtype not in (DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32)
             or any(t.layout != TensorLayout() for t in (value, output))
             or any(isinstance(t, DistributedType) and t.placement.physical_level_size("b") != 1
                    for t in (value_type, result_type))):
         return {}
     k, n = value.shape[1].fixed_value, output.shape[1].fixed_value
-    if not 1024 <= k <= 8192 or k & (k - 1):
+    if not 1024 <= k <= 8192 or k % 256:
         return {}
     tile = next((tile for tile in (256, 64) if n % tile == 0 and n // tile >= (2 * cores + 2) // 3), None)
     if tile is None:
@@ -76,6 +76,51 @@ def _ascend_f16_projection_parameters(value_type, result_type, cores):
         "planar_q4_loop_stages": 1,
         "ascend_enable_ubuf_saving": True,
     }
+
+
+def ascend_planar_q4_projection_parameters(value_type, result_type, cores: int, *, hardware=None):
+    value, output = tensor_of(value_type), tensor_of(result_type)
+    k, n = value.shape[1].fixed_value, output.shape[1].fixed_value
+    f16_override = _ascend_f16_projection_parameters(value_type, result_type, cores)
+    return default_tir_backend().launch_geometries(
+        "planar-q4-projection", n, k, cores, hardware=hardware, f16_override=f16_override,
+    )
+
+
+def _verify_ascend_state_type(value_type, stage: str) -> None:
+    if isinstance(value_type, TupleType):
+        for field_type in value_type.fields:
+            _verify_ascend_state_type(field_type, stage)
+        return
+    if isinstance(value_type, CallableType):
+        for parameter_type in value_type.parameters:
+            _verify_ascend_state_type(parameter_type, stage)
+        _verify_ascend_state_type(value_type.return_type, stage)
+        return
+    if isinstance(value_type, RefType):
+        if value_type.name == "paged_attention_kv_cache":
+            params = dict(value_type.parameters)
+            if "kv_quant" in params:
+                raise IRVerificationError("Ascend 910 does not support quantized paged KV cache.", stage=stage)
+            if "pooled_ratio" in params:
+                raise IRVerificationError("Ascend 910 does not support pooled paged KV cache.", stage=stage)
+        for _, field_type in value_type.fields:
+            _verify_ascend_state_type(field_type, stage)
+
+
+def _verify_ascend_module_states(module) -> None:
+    for node in module.nodes:
+        _verify_ascend_state_type(node.type, module.stage)
+    for function in (*module.prim_functions, *module.execution_functions, *module.kernel_definitions):
+        for parameter in getattr(function, "parameters", ()):
+            if hasattr(parameter, "type"):
+                _verify_ascend_state_type(parameter.type, module.stage)
+        results = getattr(function, "results", None)
+        if results is not None:
+            items = results if isinstance(results, (tuple, list)) else getattr(results, "values", (results,))
+            for item in items:
+                if hasattr(item, "type"):
+                    _verify_ascend_state_type(item.type, module.stage)
 
 
 def ascend_triton_implementation_model(capability: Ascend910Capability):
@@ -229,6 +274,7 @@ class Ascend910Machine:
         return sm90_codegen_package_plan(module, kernel_nodes, self.capability, options)
 
     def verify(self, module, *, target_name, target_backend, policy_version, target_options, implementation_model):
+        _verify_ascend_module_states(module)
         if module.stage in {
             "lower-tir", "schedule-kernels", "bufferize",
             "selected_tir", "canonicalized_tir", "microkernel_candidates", "selected_microkernels",

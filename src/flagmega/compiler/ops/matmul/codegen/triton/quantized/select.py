@@ -20,6 +20,9 @@ from flagmega.compiler.ops.matmul.codegen.triton.quantized.schedule import (
     bind_dp4a_schedule,
     bind_gemv_schedule,
     bind_mma_schedule,
+    bind_planar_q4_schedule,
+    encode_planar_q4_0_call,
+    encode_quantized_mma_call,
 )
 from flagmega.compiler.ops.tensor.codegen.triton.quantize import (
     quantized_weight_parameters,
@@ -74,6 +77,13 @@ def _weight_contract_matches(
         return False
     if contract.get("bit_planes") != bit_planes:
         return False
+    req_layout = contract.get("weight_layout")
+    actual_layout = params.get("weight_layout")
+    if req_layout is not None:
+        if actual_layout != req_layout:
+            return False
+    elif actual_layout == "tiled_panel":
+        return False
     if contract.get("activation_encoding") is not None or contract.get("fusion_role") is not None:
         return False
     k_align = contract.get("k_alignment")
@@ -101,7 +111,7 @@ def _weight_contract_matches(
     return True
 
 
-def _bind_quantized_rule(impl, rule, tokens, width, k, params, *, lhs_node=None):
+def _bind_quantized_rule(impl, rule, tokens, width, k, params, *, lhs_node=None, target=None):
     scheme = impl.contract.get("kernel_scheme")
     if scheme == "dp4a":
         return bind_dp4a_schedule(impl, rule, tokens, width, k, params)
@@ -118,6 +128,8 @@ def _bind_quantized_rule(impl, rule, tokens, width, k, params, *, lhs_node=None)
         )
     if scheme == "nvfp4_gemv":
         return bind_gemv_schedule(impl, rule, tokens, width, k, params)
+    if scheme == "planar_q4_0":
+        return bind_planar_q4_schedule(impl, rule, tokens, width, k, params, target=target)
     if scheme == "q8_dp4a3_head":
         return bind_gemv_schedule(impl, rule, tokens, width, k, params)
     if scheme in ("q6_k_dp4a_m8", "q6_k_int8_mma", "q8_dp4a_m8", "q8_int8_mma"):
@@ -177,7 +189,7 @@ def _select_hardware_variant(node, context, params, mode, candidates):
     )
     if impl is None or rule is None or is_portable_variant(impl.variant):
         return None
-    return _bind_quantized_rule(impl, rule, tokens, width, k, params)
+    return _bind_quantized_rule(impl, rule, tokens, width, k, params, target=context.target)
 
 
 def propose_quantized_matmul(node, context):
@@ -186,8 +198,11 @@ def propose_quantized_matmul(node, context):
     if node.attrs["transpose_a"] or not node.attrs["transpose_b"]:
         raise CodegenError("Quantized matmul requires row-major transposed weights.", node_id=node.id)
     weight = context.module.node_map[node.inputs[1]]
-    if weight.type.layout.kind not in ("row_major", "swizzled_mma"):
-        raise CodegenError("Quantized matmul requires row-major or swizzled_mma weights.", node_id=node.id)
+    if weight.type.layout.kind not in ("row_major", "swizzled_mma", "tiled_panel"):
+        raise CodegenError(
+            "Quantized matmul requires row-major, swizzled_mma, or tiled_panel weights.",
+            node_id=node.id,
+        )
     if weight.type.layout.kind == "swizzled_mma" and weight.type.layout.tile_shape not in ((), (128, 4)):
         tile_shape = weight.type.layout.tile_shape
         raise CodegenError(
@@ -218,6 +233,10 @@ def propose_quantized_matmul(node, context):
     if params.get("swizzled_scales"):
         raise CodegenError(
             "Swizzled NVFP4 scales require a matching hardware tensor-core matmul kernel.", node_id=node.id,
+        )
+    if params.get("planar_layout"):
+        raise CodegenError(
+            "Planar Q4_0 weights require a matching hardware quantized matmul kernel.", node_id=node.id,
         )
     portable_candidates = tuple(impl for impl in candidates if impl.variant in ("portable", "local")) or candidates
     return propose_ragged(
@@ -378,68 +397,10 @@ def quantized_matmul_call(raw):
         from flagmega.compiler.ops.matmul.codegen.triton.quantized.block_quant_matmul import encode_q8_phased_call
 
         return encode_q8_phased_call(raw, scheme, source, result, width, k)
-    if scheme == "q6_k_mma":
-        from flagmega.compiler.core.codegen.triton.families.bindings.common import _triton_dtype
-
-        codes = _buffer(raw, "inputs", "rhs")
-        bm = params["mma_tile_m"]
-        bn = params["mma_tile_n"]
-        bk = params["mma_tile_k"]
-        num_stages = params.get("mma_num_stages", 2)
-        return {
-            "width": width, "k": k, "tile_m": bm, "tile_n": bn, "tile_k": bk,
-            "tiles_n": -(-width // bn),
-            "num_stages": num_stages,
-            "tokens": emit_active_extent(result["abi"], 0),
-            "source_ptr": _pointer(source),
-            "source_row_stride": source["abi"]["scalar_storage_strides"][0],
-            "weight_ptr": _pointer(codes),
-            "output_ptr": _pointer(result),
-            "output_row_stride": result["abi"]["scalar_storage_strides"][0],
-            "output_dtype": _triton_dtype(str(result["abi"]["scalar_dtype"])),
-        }
-    if scheme == "q8_mma":
-        from flagmega.compiler.core.codegen.triton.families.bindings.common import _triton_dtype
-
-        codes = _buffer(raw, "inputs", "rhs")
-        scales = _buffer(raw, "inputs", "rhs", 1)
-        bm = params["mma_tile_m"]
-        bn = params["mma_tile_n"]
-        bk = params["mma_tile_k"]
-        num_stages = params.get("mma_num_stages", 2)
-        return {
-            "width": width, "k": k, "tile_m": bm, "tile_n": bn, "tile_k": bk,
-            "tiles_n": -(-width // bn),
-            "num_stages": num_stages,
-            "tokens": emit_active_extent(result["abi"], 0),
-            "source_ptr": _pointer(source),
-            "source_row_stride": source["abi"]["scalar_storage_strides"][0],
-            "weight_ptr": _pointer(codes),
-            "scale_ptr": _pointer(scales),
-            "output_ptr": _pointer(result),
-            "output_row_stride": result["abi"]["scalar_storage_strides"][0],
-            "output_dtype": _triton_dtype(str(result["abi"]["scalar_dtype"])),
-        }
-    if scheme == "nvfp4_mma":
-        codes = _buffer(raw, "inputs", "rhs")
-        scales = _buffer(raw, "inputs", "rhs", 1)
-        bm = params["mma_tile_m"]
-        bn = params["mma_tile_n"]
-        bk = params["mma_tile_k"]
-        num_stages = params.get("mma_num_stages", 2)
-        return {
-            "width": width, "k": k, "tile_m": bm, "tile_n": bn, "tile_k": bk,
-            "tiles_n": -(-width // bn),
-            "num_stages": num_stages,
-            "tokens": emit_active_extent(result["abi"], 0),
-            "source_ptr": _pointer(source),
-            "source_row_stride": source["abi"]["scalar_storage_strides"][0],
-            "weight_ptr": _pointer(codes),
-            "scale_ptr": _pointer(scales),
-            "output_ptr": _pointer(result),
-            "output_row_stride": result["abi"]["scalar_storage_strides"][0],
-            "weight_global_scale": _nvfp4_global_scale_expr(raw, params),
-        }
+    if scheme in ("q6_k_mma", "q8_mma", "nvfp4_mma"):
+        return encode_quantized_mma_call(
+            raw, scheme, params, source, result, width, k, global_scale_expr=_nvfp4_global_scale_expr,
+        )
     if scheme == "q8_dp4a3_head":
         from flagmega.compiler.core.codegen.triton.families.bindings.common import _triton_dtype
 
@@ -461,6 +422,8 @@ def quantized_matmul_call(raw):
             "output_row_stride": result["abi"]["scalar_storage_strides"][0],
             "output_dtype": _triton_dtype(str(result["abi"]["scalar_dtype"])),
         }
+    if scheme == "planar_q4_0":
+        return encode_planar_q4_0_call(raw, params, source, result, width, k)
     if scheme == "nvfp4_gemv":
         codes = _buffer(raw, "inputs", "rhs")
         scales = _buffer(raw, "inputs", "rhs", 1)

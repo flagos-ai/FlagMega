@@ -15,6 +15,7 @@ from flagmega.compiler.core.codegen.triton.families.bindings.common import (
 )
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.compiler.ops.attention.codegen.triton.workspaces import uses_fp8_union_schedule
+from flagmega.errors import CodegenError
 from flagmega.ir import type_from_data
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
@@ -79,7 +80,13 @@ def _paged_bindings(raw):
     cache, offsets, lengths, slots, pages = (_input(raw, "state", index) for index in range(5))
     state_type = next(item["type"] for item in raw["inputs"] if item["formal"] == "state")
     config = paged_attention_state_config_from_type(type_from_data(state_type))
-    blocks, layers, _, storage_rows, heads, packed_width = _shape(cache)
+    blocks, layers, planes, storage_rows, heads, packed_width = _shape(cache)
+    if raw.get("kv_cache_forbid_quantized_or_pooled"):
+        if config.kv_quant is not None or cache["abi"]["scalar_dtype"] == "uint8":
+            quant = config.kv_quant or "int8_g64"
+            raise CodegenError(f"Ragged paged attention does not support {quant} KV cache on this target.")
+        if planes != 2 or config.pooled_ratio is not None:
+            raise CodegenError("Ragged paged attention requires a two-plane KV cache on this target.")
     width = packed_width * int(cache["abi"]["scalar_lane_count"])
     return {
         "cache": _pointer(cache), "offsets": _pointer(offsets), "lengths": _pointer(lengths),

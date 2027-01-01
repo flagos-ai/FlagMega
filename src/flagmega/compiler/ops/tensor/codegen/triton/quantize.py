@@ -22,7 +22,7 @@ def quantized_weight_parameters(weight):
     if weight.op != "tensors.quantize" or "logical_width" not in weight.attrs:
         raise CodegenError("Quantized kernels require explicit pre-encoded weight operands.", node_id=weight.id)
     encoding = weight.attrs.get("native_encoding", weight.type.encoding.name).lower()
-    return {
+    params = {
         "encoding": encoding,
         "block_elements": weight.type.encoding.block_elements,
         "scale_block": weight.attrs.get("scale_block"),
@@ -31,6 +31,12 @@ def quantized_weight_parameters(weight):
         "tensor_scale": len(weight.inputs) > 2,
         "swizzled_scales": weight.type.layout.kind == "swizzled_mma",
     }
+    if "planar_layout" in weight.attrs:
+        params["weight_layout"] = weight.type.layout.kind
+        params["planar_layout"] = weight.attrs["planar_layout"]
+        if "planar_tile_n" in weight.attrs:
+            params["planar_tile_n"] = weight.attrs["planar_tile_n"]
+    return params
 
 
 def _address(buffer, coordinates):

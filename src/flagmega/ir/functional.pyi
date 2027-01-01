@@ -604,6 +604,8 @@ class _tensors:
         global_scale: Any = ...,
         swizzled_scales: Any = ...,
         scale_block_rows: Any = ...,
+        planar_layout: Any = ...,
+        planar_tile_n: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
