@@ -207,25 +207,31 @@ def test_sm90_iq4_xs_prepares_activations_for_scheduled_projections(tmp_path, k,
         assert "# flagmega-kernel: quantized_matmul/sm90_native_projection" in source
 
 
-@pytest.mark.parametrize(("n", "mode", "prepared"), (
-    (8193, "ggml_q8_1_ds4", True), (8193, "ggml_q8_1_fp32", False), (4096, "ggml_q8_1_ds4", False),
+@pytest.mark.parametrize(("n", "k", "mode", "tile"), (
+    (8193, 2048, "ggml_q8_1_ds4", 16),
+    (8193, 2048, "ggml_q8_1_fp32", None),
+    (4096, 2048, "ggml_q8_1_ds4", None),
+    (260, 8192, "ggml_q8_1_ds4", 8),
+    (261, 8192, "ggml_q8_1_ds4", None),
+    (260, 8192, "ggml_q8_1_fp32", None),
 ))
-def test_sm90_q5_k_shares_ds4_preparation_for_wide_projections(tmp_path, n, mode, prepared):
+def test_sm90_q5_k_shares_ds4_preparation_for_scheduled_projections(tmp_path, n, k, mode, tile):
     class Projection(Module):
         def forward(self):
-            source = self.input("source", tensor_type("float32", (1, 2048)))
-            codes = self.input("codes", tensor_type("uint8", (n, 1408)))
+            source = self.input("source", tensor_type("float32", (1, k)))
+            codes = self.input("codes", tensor_type("uint8", (n, k // 256 * 176)))
             weight = F.tensors.quantize(
-                codes, encoding="q5_k", native_encoding="Q5_K", logical_dtype="float32", logical_width=2048,
+                codes, encoding="q5_k", native_encoding="Q5_K", logical_dtype="float32", logical_width=k,
             )
             result = F.math.matmul(source, weight, transpose_b=True, activation_quantization=mode)
             self.function("main", (source, codes), (result,))
 
     module = Projection(dialect="high_level", stage="imported", entry="main").build()
     source = _compile_source(module, "nvidia-sm90", tmp_path)
-    if prepared:
+    if tile is not None:
         assert "# flagmega-kernel: quantized_matmul/sm90_q5_k_ds4_prepared" in source
         assert "PHASE='prepare'" in source and "PHASE='gemv'" in source
+        assert f"TILE_N={tile}, WEIGHT_ROW_STRIDE=" in source
     else:
         assert "# flagmega-kernel: quantized_matmul/sm90_native_projection" in source
 
