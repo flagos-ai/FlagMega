@@ -74,3 +74,17 @@ def test_llama_latency_reports_samples_and_compares_only_matching_baselines(
     assert report["candidate_tokens_per_second"] == pytest.approx(1000 / 1.20)
     assert report["baseline_median_ms_per_token"] == reference
     assert report["baseline_tokens_per_second"] == (1000 / reference if reference else None)
+
+
+def test_recorded_baseline_gates_h800_and_ci_h100_runners():
+    gate = runpy.run_path(str(GATE))
+    baseline_path = gate["BASELINE"]
+    for hardware in (
+        {"gpu": "NVIDIA H800", "sm_count": 132, "application_clocks_mhz": [1980, 2619], "power_limit_w": 700.0},
+        {"gpu": "NVIDIA H100 80GB HBM3", "sm_count": 132, "application_clocks_mhz": [None, None], "power_limit_w": 700.0},
+    ):
+        entry = gate["find_baseline"](baseline_path, hardware)
+        assert entry is not None, f"Missing recorded Llama baseline for {hardware['gpu']}"
+        median = gate["median_latency"](entry["samples_ms_per_token"])
+        assert 0.5 < median < 1.0
+

@@ -31,6 +31,30 @@
       ],
       "flagtree_build": "FlagTree Python checkout with native libtriton build ID f9e9dfd969dbbecb206004200ca7f97f1e537fba",
       "source": "Local NVIDIA H800 measurement using random_weights_gate.py --record-baseline"
+    },
+    {
+      "gpu": "NVIDIA H100 80GB HBM3",
+      "sm_count": 132,
+      "application_clocks_mhz": [
+        null,
+        null
+      ],
+      "power_limit_w": 700.0,
+      "driver": "610.57.04",
+      "pytorch": "2.13.0+cu129",
+      "cuda": "12.9",
+      "flagtree_revision": "88bfd7ee821792562d454a64eaea5e7f485f3a99",
+      "flagmega_revision": "87fb44f64fda4eae8cd5eeaca29011f6d95b240f",
+      "artifact_semantic_hash": "f8aec812b2eac4bdb883bc66ca9558f82c9247fe67125a0eebc41b0ed06560de",
+      "samples_ms_per_token": [
+        0.861767929745838,
+        0.861557979369536,
+        0.8610881096683443,
+        0.8611178409773856,
+        0.8610990003217012
+      ],
+      "flagtree_build": "NVIDIA CI (COMPILE_KERNEL=1, DIST_DEV=1, FLAGCX_RECOMPILE=ON)",
+      "source": "https://github.com/flagos-ai/FlagTree/actions/runs/53223829462/job/164820589886"
     }
   ]
 }
