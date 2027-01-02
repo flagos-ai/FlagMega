@@ -25,6 +25,7 @@ def {{ name }}({{ call.signature }}):
     denominator = 0.0
     accumulator = tl.zeros(({{ call.tile_d }},), tl.float32)
     for start in tl.range(split * {{ call.tile_kv }}, kv_limit, {{ call.num_splits * call.tile_kv }}):
+        begin = start
         slot = start + row
         logical_position = tl.load(
             {{ call.indices }} + ({{ call.index_offset }}),
