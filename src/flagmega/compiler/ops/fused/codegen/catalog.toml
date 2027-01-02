@@ -199,3 +199,13 @@ variant = "c220_tiled"
 use_kernel_decorator = true
 operands = ["residual", "first", "second", "gate", "injection", "result", "rows"]
 kwargs = { FULL = "full", HIDDEN = "hidden", STREAMS = "streams", TILE = "tile", TILES_PER_ROW = "tiles_per_row", GATE_SIGMOID = "gate_sigmoid" }
+
+[[template_recipes]]
+path = "kernels/fused/q4_0_swiglu/platforms/ascend/c220/q4_0_swiglu.py.jinja"
+kind = "native_call"
+header = "q4_0_swiglu/c220_q4_0_swiglu platform=ascend architecture=c220"
+module = "flagmega.compiler.ops.fused.codegen.triton.kernels.platforms.ascend.c220.q4_0_swiglu"
+family = "q4_0_swiglu"
+variant = "c220_q4_0_swiglu"
+phase_prefix = "q4_0_swiglu_args"
+phases = { prepare = "q4_0_swiglu_prepare", partials = "q4_0_swiglu_f16_split_k", finalize = "q4_0_swiglu_finalize", swiglu = "q4_0_swiglu_planar" }

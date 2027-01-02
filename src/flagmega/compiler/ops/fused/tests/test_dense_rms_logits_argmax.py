@@ -96,7 +96,7 @@ def test_ascend_short_middle_axis_reduce_sum_uses_contiguous_tiled_rows(tmp_path
     ("width", "k", "expected_layout", "expected_symbol", "expected_phases"),
     [
         (12288, 2048, "tiled_k_major", "_flagmega_ascend_tiled_planar_q4_0_gemv", 2),
-        (2048, 4096, "tiled_k_major", "_flagmega_ascend_tiled_planar_q4_0_gemv", 2),
+        (2048, 4096, "tiled_k_major", "_flagmega_inline_f16_q4_0_gemv", 3),
         (2048, 512, "tiled_k_major", "_flagmega_ascend_tiled_planar_q4_0_gemv", 1),
         (260, 8192, "matrix", "_flagmega_ascend_matrix_planar_q4_0_gemv", 2),
     ],
@@ -120,6 +120,7 @@ def test_ascend_constant_q4_0_repacks_to_planar_layouts(
         node.op == "tensors.repack"
         and node.attrs.get("transform") == "q4_0_planar"
         and node.attrs.get("options", {}).get("layout") == expected_layout
+        and node.attrs.get("options", {}).get("fp16_codes") is True
         for recipe in compiled.constant_recipes
         for node in recipe.nodes
     )
@@ -128,6 +129,35 @@ def test_ascend_constant_q4_0_repacks_to_planar_layouts(
     source = read_program_sources(tmp_path, package)
     ast.parse(source)
     assert expected_symbol in source
+    assert "tl.uint16" not in source
+
+
+def test_ascend_constant_q4_0_swiglu_fuses_with_shared_fp8_prep(tmp_path):
+    class SharedSwiGLU(ir.Module):
+        def forward(self):
+            source = self.input("source", ir.tensor_type("float32", (1, 2048)))
+            g_raw = self.weight("gw", ir.tensor_type("uint8", (512, 1152)), source="test.gguf", key="gw")
+            u_raw = self.weight("uw", ir.tensor_type("uint8", (512, 1152)), source="test.gguf", key="uw")
+            gw = ir.F.tensors.quantize(
+                g_raw, encoding="q4_0", native_encoding="Q4_0", logical_dtype="float32", logical_width=2048,
+            )
+            uw = ir.F.tensors.quantize(
+                u_raw, encoding="q4_0", native_encoding="Q4_0", logical_dtype="float32", logical_width=2048,
+            )
+            gate = ir.F.math.matmul(source, gw, transpose_b=True, activation_quantization="dynamic_fp8")
+            up = ir.F.math.matmul(source, uw, transpose_b=True, activation_quantization="dynamic_fp8")
+            out = ir.F.math.mul(ir.F.math.silu(gate), up)
+            self.function("main", (source,), (out,))
+
+    imported = SharedSwiGLU(dialect="high_level", stage="imported", entry="main").build()
+    compiled = Compiler(CompileOptions(target="ascend-910", codegen_backend="triton")).compile(imported).module
+    assert any(sel.candidate_id == "tir.q4_0_swiglu.c220_q4_0_swiglu" for sel in compiled.selections)
+    package = render_triton_package(compiled, tmp_path)
+    assert [k["grid"] for k in package["kernels"]] == [[48, 1, 1], [48, 1, 1], [8, 1, 1]]
+    source = read_program_sources(tmp_path, package)
+    ast.parse(source)
+    assert "q4_0_swiglu_f16_split_k" in source
+    assert "tl.uint16" not in source
 
 
 @pytest.mark.parametrize("shape", [(1, 9, 8192), (1, 8192, 9)])

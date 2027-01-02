@@ -1,0 +1,80 @@
+# flagmega-kernel: ragged_paged_attention/c220_indexed_split_kv platform=ascend architecture=c220
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% from "kernels/attention/ragged_paged_attention/_index_bound.py.jinja" import index_bound %}
+{% for call in render_calls if call.family == "ragged_paged_attention" and call.variant == "c220_indexed_split_kv" %}
+{% set name = call.symbol %}
+{% if call.native_phase == "split_kv" %}
+@triton.jit
+def {{ name }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    token = 0
+    task = tl.program_id(0)
+    head = task // {{ call.num_splits }}
+    split = task % {{ call.num_splits }}
+    kv_head = head // {{ call.query_heads // call.heads }}
+    dim = tl.arange(0, {{ call.tile_d }})
+    row = tl.arange(0, {{ call.tile_kv }})
+{% if call.is_ragged_state %}
+    prefix = tl.load({{ call.lengths }}) - tl.load({{ call.offsets }} + 1) + 1
+{% else %}
+    prefix = tl.load({{ call.slots }}).to(tl.int32) + 1
+{% endif %}
+{{ index_bound(call, split=true) }}
+    query_value = tl.load({{ call.query }} + ({{ call.query_offset }}), dim < {{ call.width }}, other=0.0).to(tl.float32)
+    maximum = -float("inf")
+    denominator = 0.0
+    accumulator = tl.zeros(({{ call.tile_d }},), tl.float32)
+    for start in tl.range(split * {{ call.tile_kv }}, kv_limit, {{ call.num_splits * call.tile_kv }}):
+        slot = start + row
+        logical_position = tl.load(
+            {{ call.indices }} + ({{ call.index_offset }}),
+            slot < {{ call.index_width }}, other=-1,
+        )
+        visible = (logical_position >= 0) & (logical_position < prefix)
+        page = tl.load({{ call.pages }} + logical_position // {{ call.block }}, visible, other=0).to(tl.int64)
+        plane = (page * {{ call.layers }} + {{ call.layer }}) * {{ 2 * call.block * call.heads * call.width }}
+        base = plane + ((logical_position % {{ call.block }}) * {{ call.heads }} + kv_head) * {{ call.width }}
+        mask = visible[:, None] & (dim[None, :] < {{ call.width }})
+        addresses = base[:, None] + dim[None, :]
+        key = tl.load({{ call.cache }} + addresses, mask, other=0.0).to(tl.float32)
+        score = tl.where(visible, tl.sum(key * query_value[None, :], 1) * {{ call.scale }}, -float("inf"))
+        updated = tl.maximum(maximum, tl.max(score, 0))
+        origin = tl.where(updated == -float("inf"), 0.0, updated)
+        previous = tl.where(denominator > 0.0, tl.exp(maximum - origin), 0.0)
+        probability = tl.where(visible, tl.exp(score - origin), 0.0)
+        value = tl.load(
+            {{ call.cache }} + addresses + {{ call.block * call.heads * call.width }}, mask, other=0.0,
+        ).to(tl.float32)
+        accumulator = accumulator * previous + tl.sum(probability[:, None] * value, 0)
+        denominator = denominator * previous + tl.sum(probability, 0)
+        maximum = updated
+    stat = head * {{ call.num_splits }} + split
+    tl.store({{ call.gqa_partial_m }} + stat, maximum)
+    tl.store({{ call.gqa_partial_l }} + stat, denominator)
+    tl.store({{ call.gqa_partial_acc }} + stat * {{ call.width }} + dim, accumulator, dim < {{ call.width }})
+{% elif call.native_phase == "merge_kv" %}
+@triton.jit
+def {{ name }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    token = 0
+    task = tl.program_id(0)
+    head = task // {{ call.merge_tiles }}
+    dim = (task % {{ call.merge_tiles }}) * {{ call.merge_tile }} + tl.arange(0, {{ call.merge_tile }})
+    split = tl.arange(0, {{ call.split_pad }})
+    valid_split = split < {{ call.num_splits }}
+    stat = head * {{ call.num_splits }} + split
+    mass = tl.load({{ call.gqa_partial_l }} + stat, valid_split, other=0.0)
+    maxima = tl.load({{ call.gqa_partial_m }} + stat, valid_split, other=-float("inf"))
+    maximum = tl.max(maxima, 0)
+    origin = tl.where(maximum == -float("inf"), 0.0, maximum)
+    weights = tl.where(valid_split, tl.exp(maxima - origin), 0.0)
+    denominator = tl.sum(weights * mass, 0)
+    tl.device_assert(denominator > 0.0, "Sparse paged attention selected no visible key")
+    partial = tl.load(
+        {{ call.gqa_partial_acc }} + stat[:, None] * {{ call.width }} + dim[None, :],
+        valid_split[:, None] & (dim[None, :] < {{ call.width }}), other=0.0,
+    )
+    result = tl.sum(partial * weights[:, None], 0) / tl.maximum(denominator, 1e-20)
+    tl.store({{ call.output }} + ({{ call.output_offset }}), result, dim < {{ call.width }})
+{% endif %}
+{% endfor %}

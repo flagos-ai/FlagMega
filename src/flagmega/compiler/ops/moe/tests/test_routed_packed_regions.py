@@ -66,9 +66,9 @@ def test_ascend_c220_q4_0_routed_expert_regions(tmp_path):
         ("routed_bank_down", "c220_q4_0_planar"),
     ]
     package = render_triton_package(module, tmp_path)
-    assert len(package["kernels"]) == 2
-    assert all(kernel["grid"][0] <= 48 for kernel in package["kernels"])
+    assert [kernel["grid"] for kernel in package["kernels"]] == [[48, 1, 1], [16, 1, 1], [48, 1, 1], [16, 1, 1]]
     source = read_program_sources(tmp_path, package)
-    assert "routed_q4_0_gate_up_planar" in source
-    assert "routed_q4_0_down_planar" in source
-    assert "PLANAR_KMAJOR=True" in source
+    assert "routed_q4_0_gate_up_split_k" in source
+    assert "routed_q4_0_gate_up_reduce_silu" in source
+    assert "routed_q4_0_down_route_partials" in source
+    assert "routed_q4_0_down_reduce" in source

@@ -175,23 +175,23 @@ operands = ["source_ptr", "ids_ptr", "weight_ptr", "scores_ptr", "result_ptr"]
 kwargs = { K = "k", N = "width", TILE = "tile_n", WARPS = "warps", Q5 = "q5", PRE_LOAD = "preload", ALIGNED = "weight_aligned", VECTOR_SOURCE = "vector_source", CACHE = "cache", IQ4_DP4A = "iq4_dp4a", EXACT_DIV = "=True", VECTOR_RESULT = "=False" }
 
 [[template_recipes]]
-path = "kernels/moe/routed_bank_gate_up/platforms/ascend/c220/c220_q4_0_planar.py.jinja"
+path = "kernels/moe/routed_bank_gate_up/platforms/ascend/c220/q4_0_planar.py.jinja"
 kind = "native_call"
 header = "routed_bank_gate_up/c220_q4_0_planar platform=ascend architecture=c220"
 module = "flagmega.compiler.ops.moe.codegen.triton.kernels.platforms.ascend.c220.q4_0_routed_fused"
-symbol = "routed_q4_0_gate_up_planar"
 family = "routed_bank_gate_up"
 variant = "c220_q4_0_planar"
-operands = ["source_ptr", "gate_ptr", "up_ptr", "ids_ptr", "result_ptr"]
-kwargs = { EXPERTS = "experts", WIDTH = "width", K = "k", TILE_N = "tile_n", SOURCE_FEATURE_STRIDE = "source_feature_stride", GATE_EXPERT_STRIDE = "weight_expert_stride", GATE_ROW_STRIDE = "weight_row_stride", UP_EXPERT_STRIDE = "up_expert_stride", UP_ROW_STRIDE = "up_row_stride", IDS_STRIDE = "ids_stride", RESULT_ROUTE_STRIDE = "result_route_stride", RESULT_FEATURE_STRIDE = "result_feature_stride", PLANAR = "planar?False", PLANAR_KMAJOR = "planar_kmajor?False" }
+phase_prefix = "routed_args"
+phases = { gemv = "routed_q4_0_gate_up_planar", partials = "routed_q4_0_gate_up_split_k", reduce = "routed_q4_0_gate_up_reduce_silu" }
 
 [[template_recipes]]
-path = "kernels/moe/routed_bank_down/platforms/ascend/c220/c220_q4_0_planar.py.jinja"
+path = "kernels/moe/routed_bank_down/platforms/ascend/c220/q4_0_planar.py.jinja"
 kind = "native_call"
 header = "routed_bank_down/c220_q4_0_planar platform=ascend architecture=c220"
 module = "flagmega.compiler.ops.moe.codegen.triton.kernels.platforms.ascend.c220.q4_0_routed_fused"
-symbol = "routed_q4_0_down_planar"
 family = "routed_bank_down"
 variant = "c220_q4_0_planar"
-operands = ["source_ptr", "weight_ptr", "ids_ptr", "scores_ptr", "result_ptr"]
-kwargs = { EXPERTS = "experts", WIDTH = "width", K = "k", TILE_N = "tile_n", SOURCE_ROUTE_STRIDE = "source_route_stride", SOURCE_FEATURE_STRIDE = "source_feature_stride", WEIGHT_EXPERT_STRIDE = "weight_expert_stride", WEIGHT_ROW_STRIDE = "weight_row_stride", IDS_STRIDE = "ids_stride", SCORES_STRIDE = "scores_stride", RESULT_FEATURE_STRIDE = "result_feature_stride", PLANAR = "planar?False", PLANAR_KMAJOR = "planar_kmajor?False" }
+phase_prefix = "routed_args"
+phases = { gemv = "routed_q4_0_down_planar", partials = "routed_q4_0_down_route_partials", reduce = "routed_q4_0_down_reduce" }
+
+

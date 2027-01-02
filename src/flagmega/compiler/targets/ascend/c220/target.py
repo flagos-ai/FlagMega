@@ -80,6 +80,10 @@ class Ascend910Target(ConfiguredTarget):
             from flagmega.compiler.ops.fused.hyper.fuse_injected_rms import preserve_injected_rms
 
             module = preserve_injected_rms(module)
+        if "q4_0_swiglu" in supported:
+            from flagmega.compiler.ops.fused.gated.fuse_q4_0_swiglu import preserve_q4_0_swiglu
+
+            module = preserve_q4_0_swiglu(module)
         return module
 
     def prefer_scalar_vectorization(self, node, module) -> bool:
@@ -88,6 +92,7 @@ class Ascend910Target(ConfiguredTarget):
             "hc_stream_collapse_operand",
             "gated_rms_candidate",
             "mixed_stream_candidate",
+            "q4_0_swiglu_candidate",
         )):
             return True
         return super().prefer_scalar_vectorization(node, module)

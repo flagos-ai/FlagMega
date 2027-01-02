@@ -24,6 +24,22 @@ standalone_tasks = true
 fusion_kinds = ["mixed_stream_residual"]
 facts = { required_codegen_backend = "triton", isolated_launch = true }
 
+[[implementations]]
+family = "q4_0_swiglu"
+variant = "c220_q4_0_swiglu"
+standalone_tasks = true
+fusion_kinds = ["q4_0_swiglu"]
+parameters = { tile_n = 64, vector_cores = "$vector_core_num", compute_num_warps = 1 }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[fusion_rules]]
+pattern = "matmul_epilogue"
+action = "prefer"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [256, 2048]
+rationale = "Fuse paired Q4_0 gate/up projections and SiLU*mul into a shared-prep SwiGLU kernel on Ascend C220."
+
 [[fusion_rules]]
 pattern = "residual_stream_mix"
 action = "prefer"

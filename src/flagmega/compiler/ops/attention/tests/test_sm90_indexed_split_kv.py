@@ -46,3 +46,13 @@ def test_sm90_fp32_indexed_attention_splits_kv(tmp_path, query_dtype, cache_dtyp
         assert all(kernel["program_kind"] == "ordinary" and "launch_recipe" not in kernel for kernel in phases)
     else:
         assert len(phases) == 1
+
+
+def test_ascend_c220_fp32_indexed_attention_splits_kv(tmp_path):
+    mod = indexed_module(ir.DType.FLOAT32, ir.DType.FLOAT16, 515)
+    result = Compiler(CompileOptions(target="ascend-910", topology="ascend-910c-24aic")).compile(mod).module
+    kernels = render_triton_package(result, tmp_path / "codegen")["kernels"]
+    phases = [kernel for kernel in kernels if "indexed_attention" in kernel["calls"]]
+    candidates = {selection.candidate_id for selection in result.selections}
+    assert "tir.ragged_paged_attention.c220_indexed_split_kv" in candidates
+    assert [kernel["grid"] for kernel in phases] == [[48, 1, 1], [32, 1, 1]]

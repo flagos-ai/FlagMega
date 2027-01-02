@@ -15,6 +15,14 @@ _HAS_EXTRACT_SLICE = tl.constexpr(extract_slice is not None)
 
 
 @triton.jit
+def _assert_routes_in_range(ids, EXPERTS: tl.constexpr, IDS_STRIDE: tl.constexpr, ROUTES: tl.constexpr = 8):
+    r_idx = tl.arange(0, ROUTES)
+    all_ids = tl.load(ids + r_idx * IDS_STRIDE).to(tl.int64)
+    bad = tl.sum(((all_ids < 0) | (all_ids >= EXPERTS)).to(tl.int32), axis=0)
+    tl.device_assert(bad == 0, "Routed expert index is outside the weight bank")
+
+
+@triton.jit
 def _slice_route_2d(table, route, BLOCKS: tl.constexpr):
     if _HAS_EXTRACT_SLICE:
         return extract_slice(table, (route, 0, 0), (1, BLOCKS, 16), (1, 1, 1)).reshape((BLOCKS, 16))
@@ -55,6 +63,129 @@ def _matrix_q4_dot_step(codes, scale, lo, hi, corr, TILE_N: tl.constexpr, GROUPS
 
 
 @triton.jit
+def routed_q4_0_gate_up_split_k(
+    source, gate, up, ids, partials,
+    EXPERTS: tl.constexpr, WIDTH: tl.constexpr, K: tl.constexpr,
+    TILE_N: tl.constexpr, K_SPLITS: tl.constexpr,
+    SOURCE_FEATURE_STRIDE: tl.constexpr,
+    GATE_EXPERT_STRIDE: tl.constexpr, UP_EXPERT_STRIDE: tl.constexpr,
+    IDS_STRIDE: tl.constexpr,
+):
+    tl.static_assert(K % 64 == 0)
+    ROUTES: tl.constexpr = 8
+    GROUPS: tl.constexpr = 2
+    n_tiles: tl.constexpr = WIDTH // TILE_N
+    k_groups: tl.constexpr = K // 32
+    steps: tl.constexpr = k_groups // GROUPS
+    _assert_routes_in_range(ids, EXPERTS, IDS_STRIDE, ROUTES)
+
+    lane16 = tl.arange(0, 16)
+    padded_k: tl.constexpr = triton.next_power_of_2(k_groups)
+    all_g = tl.arange(0, padded_k)
+    x_off = (all_g[:, None] * 32 + lane16[None, :]) * SOURCE_FEATURE_STRIDE
+    if k_groups == padded_k:
+        hoist_lo = tl.load(source + x_off).to(tl.float32)
+        hoist_hi = tl.load(source + x_off + 16 * SOURCE_FEATURE_STRIDE).to(tl.float32)
+    else:
+        g_mask = all_g[:, None] < k_groups
+        hoist_lo = tl.load(source + x_off, g_mask, 0.0).to(tl.float32)
+        hoist_hi = tl.load(source + x_off + 16 * SOURCE_FEATURE_STRIDE, g_mask, 0.0).to(tl.float32)
+    hoist_delta = hoist_hi - 16.0 * hoist_lo
+    hoist_bias = -8.0 * tl.sum(hoist_lo + hoist_hi, axis=1)
+
+    cols = tl.arange(0, TILE_N)
+    for task in tl.range(tl.program_id(0), ROUTES * n_tiles * K_SPLITS, tl.num_programs(0)):
+        route = task % ROUTES
+        tile_idx = (task // ROUTES) % n_tiles
+        split = task // (ROUTES * n_tiles)
+        expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
+        gate_bank = gate + expert * GATE_EXPERT_STRIDE
+        up_bank = up + expert * UP_EXPERT_STRIDE
+        acc_g = tl.zeros((GROUPS, TILE_N), tl.float32)
+        acc_u = tl.zeros((GROUPS, TILE_N), tl.float32)
+        for step in tl.range(split * steps // K_SPLITS, (split + 1) * steps // K_SPLITS, num_stages=1):
+            start = step * GROUPS
+            lo = _slice_grouped_2d(hoist_lo, start, GROUPS)
+            hi = _slice_grouped_2d(hoist_delta, start, GROUPS)
+            corr = _slice_grouped_1d(hoist_bias, start, GROUPS)
+            acc_g += _kmajor_q4_dot_step(gate_bank, tile_idx, start, lo, hi, corr, 1.0,
+                                         WIDTH, K, TILE_N, GROUPS)
+            acc_u += _kmajor_q4_dot_step(up_bank, tile_idx, start, lo, hi, corr, 1.0,
+                                         WIDTH, K, TILE_N, GROUPS)
+        rows = tile_idx * TILE_N + cols
+        base = partials + (split * ROUTES + route) * WIDTH + rows
+        tl.store(base, tl.sum(acc_g, axis=0))
+        tl.store(base + K_SPLITS * ROUTES * WIDTH, tl.sum(acc_u, axis=0))
+
+
+@triton.jit
+def routed_q4_0_gate_up_reduce_silu(
+    partials, result, ELEMENTS: tl.constexpr, K_SPLITS: tl.constexpr, TILE: tl.constexpr,
+):
+    offsets = tl.program_id(0) * TILE + tl.arange(0, TILE)
+    splits = tl.arange(0, triton.next_power_of_2(K_SPLITS))
+    lanes = splits[:, None] * ELEMENTS + offsets[None, :]
+    mask = (splits[:, None] < K_SPLITS) & (offsets[None, :] < ELEMENTS)
+    gate = tl.sum(tl.load(partials + lanes, mask, 0.0), axis=0)
+    up = tl.sum(tl.load(partials + K_SPLITS * ELEMENTS + lanes, mask, 0.0), axis=0)
+    tl.store(result + offsets, (gate * tl.sigmoid(gate)) * up, offsets < ELEMENTS)
+
+
+@triton.jit
+def routed_q4_0_down_route_partials(
+    source, weight, ids, scores, partials,
+    EXPERTS: tl.constexpr, WIDTH: tl.constexpr, K: tl.constexpr,
+    TILE_N: tl.constexpr, CORES: tl.constexpr,
+    SOURCE_ROUTE_STRIDE: tl.constexpr, SOURCE_FEATURE_STRIDE: tl.constexpr,
+    WEIGHT_EXPERT_STRIDE: tl.constexpr, IDS_STRIDE: tl.constexpr, SCORES_STRIDE: tl.constexpr,
+):
+    tl.static_assert(K % 128 == 0)
+    ROUTES: tl.constexpr = 8
+    GROUPS: tl.constexpr = 4
+    n_tiles: tl.constexpr = WIDTH // TILE_N
+    k_groups: tl.constexpr = K // 32
+    _assert_routes_in_range(ids, EXPERTS, IDS_STRIDE, ROUTES)
+
+    pid = tl.program_id(0)
+    route = pid % ROUTES
+    expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
+    score = tl.load(scores + route * SCORES_STRIDE).to(tl.float32)
+    bank = weight + expert * WEIGHT_EXPERT_STRIDE
+    scales = (bank + WIDTH * (K // 2)).to(tl.pointer_type(tl.float16))
+    src = source + route * SOURCE_ROUTE_STRIDE
+    cols = tl.arange(0, TILE_N)
+    lane = tl.arange(0, GROUPS * 16)
+    group_lanes = tl.arange(0, GROUPS)
+    step = CORES // ROUTES + (route < CORES % ROUTES)
+    for tile in tl.range(pid // ROUTES, n_tiles, step):
+        acc = tl.zeros((GROUPS * 16, TILE_N), tl.float32)
+        for start in tl.range(0, k_groups, GROUPS, num_stages=1):
+            block = tile * k_groups + start
+            packed = tl.load(bank + block * (16 * TILE_N) + lane[:, None] * TILE_N + cols[None, :]).to(tl.int16)
+            low = ((packed & 15).to(tl.float16) - 8.0).to(tl.float32)
+            high = ((packed >> 4).to(tl.float16) - 8.0).to(tl.float32)
+            k_off = ((start + lane // 16) * 32 + lane % 16) * SOURCE_FEATURE_STRIDE
+            x_lo = tl.load(src + k_off).to(tl.float32)
+            x_hi = tl.load(src + k_off + 16 * SOURCE_FEATURE_STRIDE).to(tl.float32)
+            scale = tl.load(scales + block * TILE_N + group_lanes[:, None] * TILE_N + cols[None, :]).to(tl.float32)
+            products = tl.fma(low, x_lo[:, None], high * x_hi[:, None]).reshape((GROUPS, 16, TILE_N))
+            acc = tl.fma(products, scale[:, None, :], acc.reshape((GROUPS, 16, TILE_N))).reshape((GROUPS * 16, TILE_N))
+        tl.store(partials + (tile * ROUTES + route) * TILE_N + cols, tl.sum(acc, axis=0) * score)
+
+
+@triton.jit
+def routed_q4_0_down_reduce(
+    partials, result, TILE_N: tl.constexpr, ROUTES: tl.constexpr, RESULT_FEATURE_STRIDE: tl.constexpr,
+):
+    tile = tl.program_id(0)
+    routes = tl.arange(0, triton.next_power_of_2(ROUTES))
+    cols = tl.arange(0, TILE_N)
+    values = tl.load(partials + (tile * ROUTES + routes[:, None]) * TILE_N + cols[None, :],
+                     routes[:, None] < ROUTES, 0.0)
+    tl.store(result + (tile * TILE_N + cols) * RESULT_FEATURE_STRIDE, tl.sum(values, axis=0))
+
+
+@triton.jit
 def routed_q4_0_gate_up_planar(
     source, gate, up, ids, result,
     EXPERTS: tl.constexpr, WIDTH: tl.constexpr, K: tl.constexpr,
@@ -68,6 +199,7 @@ def routed_q4_0_gate_up_planar(
     ROUTES: tl.constexpr = 8
     n_tiles: tl.constexpr = triton.cdiv(WIDTH, TILE_N)
     k_groups: tl.constexpr = K // 32
+    _assert_routes_in_range(ids, EXPERTS, IDS_STRIDE, ROUTES)
     lane16 = tl.arange(0, 16)
     padded_k: tl.constexpr = triton.next_power_of_2(k_groups)
     all_g = tl.arange(0, padded_k)
@@ -91,8 +223,6 @@ def routed_q4_0_gate_up_planar(
             route = task % ROUTES
             tile_idx = task // ROUTES
             expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
-            valid = (expert >= 0) & (expert < EXPERTS)
-            tl.device_assert(valid, "Routed expert index is outside the weight bank")
             gate_bank = gate + expert * GATE_EXPERT_STRIDE
             up_bank = up + expert * UP_EXPERT_STRIDE
             acc_g = tl.zeros((GROUPS, TILE_N), tl.float32)
@@ -120,8 +250,6 @@ def routed_q4_0_gate_up_planar(
         for task in tl.range(pid, ROUTES * n_tiles, num_progs):
             route = task // n_tiles
             expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
-            valid = (expert >= 0) & (expert < EXPERTS)
-            tl.device_assert(valid, "Routed expert index is outside the weight bank")
             gate_codes = gate + expert * GATE_EXPERT_STRIDE
             gate_scales = (gate_codes + scale_offset).to(tl.pointer_type(tl.float16))
             up_codes = up + expert * UP_EXPERT_STRIDE
@@ -129,7 +257,7 @@ def routed_q4_0_gate_up_planar(
             tile_row_start = (task % n_tiles) * TILE_N
             for sub in tl.range(0, TILE_N, SUB_N):
                 rows = tile_row_start + sub + tl.arange(0, SUB_N)
-                row_mask = (rows < WIDTH) & valid
+                row_mask = rows < WIDTH
                 acc_g = tl.zeros((SUB_N, GROUPS), tl.float32)
                 acc_u = tl.zeros((SUB_N, GROUPS), tl.float32)
                 for first_block in tl.range(0, k_groups, GROUPS, num_stages=2):
@@ -148,19 +276,17 @@ def routed_q4_0_gate_up_planar(
                 u_val = tl.sum(acc_u, axis=1)
                 out = (g_val * tl.sigmoid(g_val)) * u_val
                 dst = result + route * RESULT_ROUTE_STRIDE + rows * RESULT_FEATURE_STRIDE
-                tl.store(dst, out, rows < WIDTH)
+                tl.store(dst, out, row_mask)
     else:
         SUB_N: tl.constexpr = min(TILE_N, 8)
         groups = tl.arange(0, 8)
         for task in tl.range(pid, ROUTES * n_tiles, num_progs):
             route = task // n_tiles
             expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
-            valid = (expert >= 0) & (expert < EXPERTS)
-            tl.device_assert(valid, "Routed expert index is outside the weight bank")
             tile_row_start = (task % n_tiles) * TILE_N
             for sub in tl.range(0, TILE_N, SUB_N):
                 rows = tile_row_start + sub + tl.arange(0, SUB_N)
-                row_mask = (rows < WIDTH) & valid
+                row_mask = rows < WIDTH
                 g_base = expert * GATE_EXPERT_STRIDE + rows * GATE_ROW_STRIDE
                 u_base = expert * UP_EXPERT_STRIDE + rows * UP_ROW_STRIDE
                 acc_g = tl.zeros((SUB_N, 8), tl.float32)
@@ -191,7 +317,7 @@ def routed_q4_0_gate_up_planar(
                 u_val = tl.sum(acc_u, axis=1)
                 out = (g_val * tl.sigmoid(g_val)) * u_val
                 dst = result + route * RESULT_ROUTE_STRIDE + rows * RESULT_FEATURE_STRIDE
-                tl.store(dst, out, rows < WIDTH)
+                tl.store(dst, out, row_mask)
 
 
 @triton.jit
@@ -208,6 +334,7 @@ def routed_q4_0_down_planar(
     ROUTES: tl.constexpr = 8
     n_tiles: tl.constexpr = triton.cdiv(WIDTH, TILE_N)
     k_groups: tl.constexpr = K // 32
+    _assert_routes_in_range(ids, EXPERTS, IDS_STRIDE, ROUTES)
     lane16 = tl.arange(0, 16)
     pid = tl.program_id(0)
     num_progs = tl.num_programs(0)
@@ -237,8 +364,6 @@ def routed_q4_0_down_planar(
             acc = tl.zeros((GROUPS, TILE_N), tl.float32)
             for route in tl.range(0, ROUTES):
                 expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
-                valid = (expert >= 0) & (expert < EXPERTS)
-                tl.device_assert(valid, "Routed expert index is outside the weight bank")
                 score = tl.load(scores + route * SCORES_STRIDE).to(tl.float32)
                 expert_bank = weight + expert * WEIGHT_EXPERT_STRIDE
                 if HOIST_ROUTES:
@@ -276,13 +401,10 @@ def routed_q4_0_down_planar(
                 acc = tl.zeros((SUB_N, GROUPS), tl.float32)
                 for route in tl.range(0, ROUTES):
                     expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
-                    valid = (expert >= 0) & (expert < EXPERTS)
-                    tl.device_assert(valid, "Routed expert index is outside the weight bank")
                     score = tl.load(scores + route * SCORES_STRIDE).to(tl.float32)
                     src = source + route * SOURCE_ROUTE_STRIDE
                     expert_codes = weight + expert * WEIGHT_EXPERT_STRIDE
                     expert_scales = (expert_codes + scale_offset).to(tl.pointer_type(tl.float16))
-                    row_mask = row_valid & valid
                     for first_block in tl.range(0, k_groups, GROUPS, num_stages=2):
                         x_off = ((first_block + group_lanes[:, None]) * 32 + lane16[None, :]) * SOURCE_FEATURE_STRIDE
                         xlo = tl.load(src + x_off).to(tl.float32)
@@ -291,8 +413,8 @@ def routed_q4_0_down_planar(
                         corr = -8.0 * tl.sum(xlo + xhi, axis=1)
                         c_off = rows[:, None] * code_stride + first_block * 16 + code_lanes[None, :]
                         s_off = rows[:, None] * k_groups + first_block + group_lanes[None, :]
-                        codes = tl.load(expert_codes + c_off, row_mask[:, None], other=0)
-                        scale = tl.load(expert_scales + s_off, row_mask[:, None], other=0.0).to(tl.float32) * score
+                        codes = tl.load(expert_codes + c_off, row_valid[:, None], other=0)
+                        scale = tl.load(expert_scales + s_off, row_valid[:, None], other=0.0).to(tl.float32) * score
                         acc += _matrix_q4_dot_step(codes, scale, xlo, hi, corr, SUB_N, GROUPS)
                 tl.store(result + rows * RESULT_FEATURE_STRIDE, tl.sum(acc, axis=1), row_valid)
     else:
@@ -305,15 +427,12 @@ def routed_q4_0_down_planar(
                 acc = tl.zeros((SUB_N, 8), tl.float32)
                 for route in tl.range(0, ROUTES):
                     expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
-                    valid = (expert >= 0) & (expert < EXPERTS)
-                    tl.device_assert(valid, "Routed expert index is outside the weight bank")
                     score = tl.load(scores + route * SCORES_STRIDE).to(tl.float32)
                     src = source + route * SOURCE_ROUTE_STRIDE
-                    row_mask = row_valid & valid
                     row_base = expert * WEIGHT_EXPERT_STRIDE + rows * WEIGHT_ROW_STRIDE
                     for first_block in tl.range(0, k_groups, 8):
                         blocks = first_block + groups
-                        active = row_mask[:, None] & (blocks[None, :] < k_groups)
+                        active = row_valid[:, None] & (blocks[None, :] < k_groups)
                         hdr = weight + row_base[:, None] + blocks[None, :] * 18
                         scale = (
                             tl.load(hdr, active, 0).to(tl.int16) | (tl.load(hdr + 1, active, 0).to(tl.int16) << 8)

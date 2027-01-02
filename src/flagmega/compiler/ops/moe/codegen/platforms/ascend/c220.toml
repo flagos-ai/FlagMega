@@ -17,7 +17,7 @@ standalone_tasks = true
 fusion_kinds = ["routed_bank_gate_up"]
 parameters = { tile_n = 64, compute_num_warps = 1 }
 contract = { weight_encoding = "q4_0", vector_core_work_distribution = true }
-facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }
 
 [[implementations]]
 family = "routed_bank_down"
@@ -27,7 +27,7 @@ standalone_tasks = true
 fusion_kinds = ["routed_bank_down"]
 parameters = { tile_n = 64, compute_num_warps = 1 }
 contract = { weight_encoding = "q4_0", vector_core_work_distribution = true }
-facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }
 
 [[fusion_rules]]
 pattern = "routed_moe_mlp"

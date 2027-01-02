@@ -172,7 +172,7 @@ def _materialize_u8_as_f16(node, arguments, context):
     return encoded.view(np.float16)
 
 
-def q4_0_to_planar(value, *, layout="matrix", tile_n=None):
+def q4_0_to_planar(value, *, layout="matrix", tile_n=None, fp16_codes=False):
     if layout not in ("matrix", "tiled_k_major"):
         raise IRSchemaError(f"Unsupported q4_0_planar layout {layout!r}.")
     shape = tuple(int(dim) for dim in value.shape)
@@ -194,31 +194,45 @@ def q4_0_to_planar(value, *, layout="matrix", tile_n=None):
     else:
         codes_part = codes
         scales_part = scales
-    codes_flat = codes_part.reshape((*batch, rows * blocks * 16))
+    out_block_bytes = 34 if fp16_codes else block_bytes
+    out_shape = (*batch, rows, blocks * out_block_bytes)
     scales_flat = scales_part.reshape((*batch, rows * blocks * 2))
     if hasattr(value, "new_empty"):
         import torch
 
-        return torch.cat((codes_flat.contiguous(), scales_flat.contiguous()), dim=-1).reshape(shape).contiguous()
+        if fp16_codes:
+            encoded = ((codes_part.to(torch.int16) << 2) | 0x5C00).contiguous().view(torch.uint8)
+            codes_flat = encoded.reshape((*batch, rows * blocks * 32))
+        else:
+            codes_flat = codes_part.reshape((*batch, rows * blocks * 16)).contiguous()
+        return torch.cat((codes_flat, scales_flat.contiguous()), dim=-1).reshape(out_shape).contiguous()
     import numpy as np
 
+    if fp16_codes:
+        encoded = ((np.ascontiguousarray(codes_part).astype(np.uint16) << 2) | np.uint16(0x5C00)).view(np.uint8)
+        codes_flat = encoded.reshape((*batch, rows * blocks * 32))
+    else:
+        codes_flat = np.ascontiguousarray(codes_part.reshape((*batch, rows * blocks * 16)))
     return np.ascontiguousarray(
-        np.concatenate((np.ascontiguousarray(codes_flat), np.ascontiguousarray(scales_flat)), axis=-1).reshape(shape)
+        np.concatenate((codes_flat, np.ascontiguousarray(scales_flat)), axis=-1).reshape(out_shape)
     )
 
 
 def _q4_0_planar_options(attrs):
     layout = attrs["layout"]
     tile_n = attrs["tile_n"]
+    fp16_codes = attrs["fp16_codes"]
+    if type(fp16_codes) is not bool:
+        raise IRSchemaError("q4_0_planar fp16_codes must be a boolean.")
     if layout not in ("matrix", "tiled_k_major"):
         raise IRSchemaError(f"Unsupported q4_0_planar layout {layout!r}.")
     if layout == "tiled_k_major":
         if type(tile_n) is not int or tile_n <= 0:
             raise IRSchemaError("q4_0_planar tiled_k_major requires a positive integer tile_n.")
-        return {"layout": layout, "tile_n": tile_n}
+        return {"layout": layout, "tile_n": tile_n, **({"fp16_codes": True} if fp16_codes else {})}
     if tile_n is not None:
         raise IRSchemaError("q4_0_planar matrix layout does not accept tile_n.")
-    return {"layout": layout}
+    return {"layout": layout, **({"fp16_codes": True} if fp16_codes else {})}
 
 
 def _q4_0_planar_type(value, attrs):
@@ -232,6 +246,9 @@ def _q4_0_planar_type(value, attrs):
         tile_n = attrs.get("tile_n")
         if value.shape[-2].fixed_value % tile_n:
             raise IRSchemaError("q4_0_planar tiled_k_major requires rows divisible by tile_n.")
+    if attrs.get("fp16_codes"):
+        blocks = value.shape[-1].fixed_value // BLOCK_BYTES["Q4_0"]
+        return tensor_type(DType.UINT8, (*value.shape[:-1], blocks * 34))
     return value
 
 
@@ -351,7 +368,7 @@ _OPTIONS = {
     "unswizzle_block_scale": ({"rows", "groups"}, {"block_rows": 128}, dict),
     "swizzle_block_scale": ({"rows", "groups"}, {"block_rows": 128}, dict),
     "dequantize_nvfp4": ({"dtype"}, {"swizzled": False}, dict),
-    "q4_0_planar": (set(), {"layout": "matrix", "tile_n": None}, _q4_0_planar_options),
+    "q4_0_planar": (set(), {"layout": "matrix", "tile_n": None, "fp16_codes": False}, _q4_0_planar_options),
 }
 _DIRECT_WEIGHTS = frozenset({"int8", "nvfp4", "q4_0x8"})
 _BROADCAST_TRANSFORMS = frozenset({

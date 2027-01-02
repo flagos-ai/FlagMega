@@ -181,18 +181,22 @@ def ragged_paged_attention_call(raw):
             "num_stages": int(params.get("num_stages", 1)),
             "native_phases": phase_geometry,
         }
-    if raw.get("variant") == "indexed_split_kv":
+    if raw.get("variant") in ("indexed_split_kv", "c220_indexed_split_kv"):
         num_splits = int(params["num_splits"])
         merge_tile = int(params["merge_tile"])
+        merge_tiles = -(-result["width"] // merge_tile)
+        is_c220 = raw.get("variant") == "c220_indexed_split_kv"
         gqa_decode_extra = {
             "gqa_partial_m": _pointer(_buffer(raw, "workspaces", "gqa_partial_m")),
             "gqa_partial_l": _pointer(_buffer(raw, "workspaces", "gqa_partial_l")),
             "gqa_partial_acc": _pointer(_buffer(raw, "workspaces", "gqa_partial_acc")),
             "num_splits": num_splits,
+            "split_pad": _next_power_of_two(num_splits),
             "merge_tile": merge_tile,
+            "merge_tiles": merge_tiles,
             "native_phases": (
-                ("split_kv", (heads, num_splits, 1), 4, None),
-                ("merge_kv", (heads, -(-result["width"] // merge_tile), 1), 4, None),
+                ("split_kv", (heads * num_splits, 1, 1) if is_c220 else (heads, num_splits, 1), 4, None),
+                ("merge_kv", (heads * merge_tiles, 1, 1) if is_c220 else (heads, merge_tiles, 1), 4, None),
             ),
         }
     gqa_group = heads // result["heads"] if result["heads"] > 0 else 1

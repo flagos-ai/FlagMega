@@ -33,6 +33,15 @@ facts = { required_codegen_backend = "triton", isolated_launch = true, internal_
 
 [[implementations]]
 family = "ragged_paged_attention"
+variant = "c220_indexed_split_kv"
+priority = 310
+standalone_tasks = true
+parameters = { tile_kv = 32, num_splits = 3, merge_tile = 128 }
+contract = { kernel_scheme = "indexed_split_kv", min_index_width = 256, index_scan_tile = 256 }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "ragged_paged_attention"
 variant = "indexed_bounded"
 standalone_tasks = true
 parameters = { index_scan_tile = 256, tile_kv = 32 }

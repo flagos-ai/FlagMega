@@ -54,7 +54,7 @@ def _reserve_paged_sparse_index_workspaces(*, variant, module, node, candidate, 
 def _reserve_ragged_paged_attention_workspaces(*, variant, module, node, candidate, workspace, **_):
     if variant not in (
         "sm120_gqa_decode", "sm120_gqa_decode_packed", "sm120_gqa_decode_fp8", "sm120_gqa_decode_fp8_sparse",
-        "indexed_split_kv",
+        "indexed_split_kv", "c220_indexed_split_kv",
     ):
         return
     query = tensor_of(module.node_map[node.inputs[0]].type)
