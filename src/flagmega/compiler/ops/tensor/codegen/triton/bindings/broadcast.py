@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Explicit owner-local broadcasting, preserving outer/vector units."""
 
-import re
 from math import prod
 
 from flagmega.compiler.core.codegen.triton.families.bindings.common import (
@@ -16,10 +15,7 @@ from flagmega.compiler.core.codegen.triton.layout.fusion import (
     raw_semantics,
     triton_type,
 )
-from flagmega.compiler.core.codegen.triton.layout.physical_access import (
-    emit_local_scalar_offset,
-    emit_scalar_immediate,
-)
+from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_scalar_immediate
 from flagmega.errors import CodegenError
 from flagmega.ir import Node
 from flagmega.ir.fusion.op_fusion import has_ops
@@ -27,14 +23,20 @@ from flagmega.ir.ops.tensors.broadcast_to import BroadcastTo
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
-_ROW_SLICE_RE = re.compile(r"^offsets // (\d+) \* (\d+) \+ offsets % (\d+)(?: \+ (\d+))?$")
-
-
 def contiguous_slice_offset(expr: str, tile: int) -> str:
-    match = _ROW_SLICE_RE.match(expr.strip())
-    if not match:
+    parts = expr.strip().split()
+    if (
+        len(parts) not in (9, 11)
+        or parts[:2] != ["offsets", "//"]
+        or parts[3] != "*"
+        or parts[5:8] != ["+", "offsets", "%"]
+        or (len(parts) == 11 and parts[9] != "+")
+    ):
         return expr
-    width, stride, mod_width, col = (int(g) if g is not None else 0 for g in match.groups())
+    nums = (parts[2], parts[4], parts[8], parts[10] if len(parts) == 11 else "0")
+    if not all(item.isdigit() for item in nums):
+        return expr
+    width, stride, mod_width, col = (int(item) for item in nums)
     if width != mod_width or width <= 0 or tile <= 0 or width % tile != 0:
         return expr
     delta = stride - width
