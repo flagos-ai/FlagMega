@@ -68,7 +68,7 @@ def _prep_fp8_block(x):
     sub = ((tl.abs(v) + 16384.0) - 16384.0).to(tl.int32, bitcast=True)
     payload = tl.where(mag < 0x3c800000, sub, normal)
     rounded = ((bits & -2147483648) | payload).to(tl.float32, bitcast=True) * scale
-    return tl.where(x == x, rounded, x)
+    return tl.where(x == x, rounded, x)  # noqa: PLR0124
 
 
 @triton.jit
