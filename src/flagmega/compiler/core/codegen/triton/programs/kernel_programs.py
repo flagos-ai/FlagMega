@@ -2,11 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Kernel programs."""
 
-import ast
 import hashlib
-import io
-import re
-import tokenize
 from collections.abc import Mapping
 
 from flagmega.abi.formats.q8_0.schedule import q8_k256_tile as q8_k256_tile
@@ -24,6 +20,9 @@ from flagmega.compiler.core.codegen.triton.families.platforms.nvidia.sm120.proje
 )
 from flagmega.compiler.core.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
     nvfp4_gemv_task_geometry as nvfp4_gemv_task_geometry,
+)
+from flagmega.compiler.core.codegen.triton.programs.projection.program_phases import (
+    _prune_unused_ascend_arguments as _prune_unused_ascend_arguments,
 )
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError
 from flagmega.ir.formats.block_formats import Q5_V4_SPLIT_GEOMETRIES as Q5_V4_SPLIT_GEOMETRIES
@@ -84,89 +83,6 @@ def _project_inline_f16_arguments(projected):
                 )
             )
         launch.update(argument_bindings=bindings, dynamic_argument_indices=dynamic)
-    return projected
-
-
-_UNICODE_IDENT_RE = re.compile(r"[^\W\d]\w*")
-
-
-def _collect_identifiers(value, out: set[str]) -> None:
-    if isinstance(value, str):
-        try:
-            tree = ast.parse(value, mode="eval")
-        except SyntaxError:
-            try:
-                out.update(
-                    tok.string
-                    for tok in tokenize.generate_tokens(io.StringIO(value).readline)
-                    if tok.type == tokenize.NAME
-                )
-            except (tokenize.TokenError, IndentationError):
-                out.update(_UNICODE_IDENT_RE.findall(value))
-        else:
-            out.update(node.id for node in ast.walk(tree) if isinstance(node, ast.Name))
-    elif isinstance(value, Mapping):
-        for item in value.values():
-            _collect_identifiers(item, out)
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            _collect_identifiers(item, out)
-
-
-def _prune_ascend_program(program) -> list[int] | None:
-    if (
-        program.get("entry_alias")
-        or program.get("pipeline_schedule")
-        or program.get("device_functions")
-        or program.get("device_context_abi")
-        or any("cold_stage_phase" in call for call in program.get("render_calls", ()))
-    ):
-        return None
-    sig_args = list(program.get("signature_arguments", ()))
-    if len(sig_args) <= 1:
-        return None
-    used: set[str] = set(program.get("scalar_arguments", ()))
-    _collect_identifiers(program.get("entry_events", ()), used)
-    _collect_identifiers(program.get("init_norm_sum_sq"), used)
-    _collect_identifiers(program.get("ragged_state_advance"), used)
-    keep = [i for i, name in enumerate(sig_args) if name in used]
-    if not keep or len(keep) == len(sig_args):
-        return None
-    typed_args = list(program.get("typed_signature_arguments", sig_args))
-    kept_names = [sig_args[i] for i in keep]
-    kept_typed = [typed_args[i] for i in keep]
-    kept_set = set(kept_names)
-    program.update(
-        signature_arguments=kept_names,
-        typed_signature_arguments=kept_typed,
-        signature=",\n    ".join(kept_typed),
-        scalar_arguments=[n for n in program.get("scalar_arguments", ()) if n in kept_set],
-        scoped_entry_arguments=[a for a in program.get("scoped_entry_arguments", ()) if a["name"] in kept_set],
-    )
-    if "unspecialized_pointer_arguments" in program:
-        program["unspecialized_pointer_arguments"] = [
-            n for n in program["unspecialized_pointer_arguments"] if n in kept_set
-        ]
-    return keep
-
-
-def _prune_unused_ascend_arguments(projected):
-    """Drop unused enclosing-function parameters from Ascend kernel entrypoints."""
-    pruned = {
-        program["symbol"]: keep
-        for program in projected["programs"]
-        if (keep := _prune_ascend_program(program)) is not None
-    }
-    if not pruned:
-        return projected
-    for launch in projected["kernels"]:
-        keep = pruned.get(launch.get("entry_symbol"))
-        if keep is None:
-            continue
-        old_bindings = launch["argument_bindings"]
-        old_dynamic = set(launch.get("dynamic_argument_indices", ()))
-        launch["argument_bindings"] = [old_bindings[i] for i in keep]
-        launch["dynamic_argument_indices"] = [ni for ni, oi in enumerate(keep) if oi in old_dynamic]
     return projected
 
 

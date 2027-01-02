@@ -163,3 +163,22 @@ def test_ascend_routed_q4_0_saved_grid_compatibility():
         dn_outputs[grid] = out.cpu()
         torch.testing.assert_close(dn_outputs[grid], dn_expected, rtol=1e-4, atol=1e-4)
     assert torch.equal(dn_outputs[48], dn_outputs[128])
+
+
+def test_ascend_prepare_q4_fp8_preserves_nan():
+    import torch
+    import torch_npu  # noqa: F401
+
+    from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.q4_planar_gemv import (
+        prepare_q4_fp8_strided,
+    )
+
+    device = "npu:0"
+    x = torch.arange(64, dtype=torch.float32) * 0.1
+    x[3] = float("nan")
+    out = torch.zeros((64,), device=device, dtype=torch.float32)
+    prepare_q4_fp8_strided[(1,)](x.to(device), out, 64, 2, True)
+    torch.npu.synchronize()
+    result = out.cpu()
+    assert torch.isnan(result[3]).item()
+    assert torch.isfinite(result[32:]).all().item()
