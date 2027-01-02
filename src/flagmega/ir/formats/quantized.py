@@ -227,9 +227,37 @@ def decode_native_rows_fp16_hmx(weight, encoding, *, logical_k=None):
 def native_linear(value, weight, encoding, *, output_dtype=None):
     from flagmega.ir.formats.block_scaled import _torch
     torch = _torch()
-    decoded = decode_native_rows(weight, encoding, logical_k=value.shape[-1])
-    result = torch.matmul(value.float(), decoded.transpose(0, 1))
-    return result.to(output_dtype or value.dtype)
+    value_f32 = value.float()
+    dtype = output_dtype or value.dtype
+    # Bound the diagnostic decoder's temporary storage for vocabulary heads.
+    def project(rows):
+        decoded = decode_native_rows(rows, encoding, logical_k=value.shape[-1])
+        return torch.matmul(value_f32, decoded.transpose(0, 1)).to(dtype)
+
+    rows_per_chunk = max(1, (4 * 1024 * 1024) // value.shape[-1])
+    if weight.shape[0] <= rows_per_chunk:
+        return project(weight)
+    return torch.cat([project(rows) for rows in weight.split(rows_per_chunk)], dim=-1)
+
+
+def ggml_host_activation(value, encoding):
+    """Round to the activation block used by the GGML host dot product."""
+    from flagmega.ir.formats.block_scaled import _torch
+    torch = _torch()
+    width = block_elements(encoding)
+    blocks = value.float().reshape(*value.shape[:-1], -1, width)
+    maximum, index = blocks.abs().max(dim=-1, keepdim=True)
+    if width == 32:  # Q8_0 uses an FP16 scale.
+        scale = maximum / 127.0
+        inverse = torch.where(maximum == 0, 0.0, 127.0 / maximum)
+        codes = (blocks * inverse).round().clamp(-127, 127)
+        result = codes * scale.half().float()
+    else:  # Q8_K uses a signed FP32 scale and rounds ties to even.
+        largest = blocks.gather(-1, index)
+        inverse = torch.where(maximum == 0, 0.0, -127.0 / largest)
+        scale = torch.where(maximum == 0, 0.0, 1.0 / inverse)
+        result = (blocks * inverse).round().clamp(-127, 127) * scale
+    return result.reshape_as(value)
 
 
 def aligned_quantized_split(source, axis, alignment):

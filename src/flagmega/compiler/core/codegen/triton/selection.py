@@ -74,6 +74,8 @@ class TritonTirSelectionPolicy:
         return module
 
     def propose(self, module: IRModule, target) -> IRModule:
+        from flagmega.ir.tir.kernels.native_contracts import native_kernel_contract
+
         existing_points = {point.id: point for point in module.selection_points}
         existing = set(existing_points)
         context = TritonCandidateContext(
@@ -97,6 +99,10 @@ class TritonTirSelectionPolicy:
         mesh_hierarchy = target.distributed_placements(module)[0].hierarchy
         points: list[SelectionPoint] = []
         for node in module.nodes:
+            if node.op == "tir.kernel" and native_kernel_contract(str(node.attrs.get("semantic_op"))) is not None:
+                raise CodegenError(
+                    f"{node.attrs['semantic_op']} has a native compute profile unsupported by this target."
+                )
             if not compute_profile_supports_target(node.attrs, getattr(target, "codegen_platform", None),
                                                     getattr(target, "codegen_architecture", None)):
                 raise CodegenError(f"{node.op} has a native compute profile unsupported by this target.")

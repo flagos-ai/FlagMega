@@ -30,7 +30,10 @@ def _require_int(value: object, label: str, *, minimum: int = 1) -> int:
 def _require_float(value: object, label: str, *, allow_zero: bool = True) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise IRSchemaError(f"{label} must be a finite number, got {value!r}.")
-    parsed = float(value)
+    try:
+        parsed = float(value)
+    except OverflowError as error:
+        raise IRSchemaError(f"{label} overflows finite float range.") from error
     if not math.isfinite(parsed) or (parsed < 0.0 if allow_zero else parsed <= 0.0):
         bound = ">= 0" if allow_zero else "> 0"
         raise IRSchemaError(f"{label} must be finite and {bound}, got {value!r}.")

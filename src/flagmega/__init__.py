@@ -30,6 +30,12 @@ from flagmega.contracts.codegen import register_codegen_loaders as _register_cod
 _register_codegen_loaders(source_package=_load_source_package_services, backend_registry=_load_codegen_backend_registry)
 
 
+def _resolve_target(target_name):
+    from flagmega.compiler.targets import get_target
+
+    return get_target(target_name)
+
+
 def _load_target_implementation_catalog(target_name):
     from flagmega.compiler.targets import get_target, target_names
 
@@ -44,8 +50,12 @@ def _load_target_implementation_catalog(target_name):
 from flagmega.contracts.target import (
     register_target_implementation_catalog_loader as _register_target_implementation_catalog_loader,
 )
+from flagmega.contracts.target import (
+    register_target_resolver as _register_target_resolver,
+)
 
 _register_target_implementation_catalog_loader(_load_target_implementation_catalog)
+_register_target_resolver(_resolve_target)
 
 
 def _load_capability_snapshot(architecture):

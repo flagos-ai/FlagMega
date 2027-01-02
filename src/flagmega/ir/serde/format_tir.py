@@ -153,6 +153,49 @@ def _append_execution_functions(lines: list[str], module: IRModule) -> None:
         ))
         _print_tir_stmt(lines, function.body, 2)
         lines.append("}")
+    for plan in module.heterogeneous_plans:
+        lines.extend(("", f'T.HeterogeneousPlan("{plan.name}", protocol={plan.protocol!r}, slots={plan.slots}) {{'))
+        for value in plan.placements:
+            lines.append(
+                f"  {value.source_function}/{value.call_id}: {value.domain}, "
+                f"implementation={value.implementation!r}, projections={value.projections}"
+            )
+        for value in plan.resources:
+            lines.append(
+                f"  resource {value.name}: {_script_type_text(value.type)}@{value.memory_space}, "
+                f"alignment={value.alignment}, lifetime={value.lifetime.value}"
+            )
+        lines.append("}")
+    for program in module.heterogeneous_programs:
+        launch = program.launch
+        lines.extend(
+            (
+                "",
+                f'T.HeterogeneousProgram("{program.name}", plan={program.plan!r}) {{',
+                f"  launch host={launch.host_entry}, device={launch.device_entry}, epoch={launch.epoch_resource}",
+            )
+        )
+        for exchange in program.exchanges:
+            if exchange.kind == "value_exchange":
+                lines.append(
+                    f"  value_exchange {exchange.name}: {exchange.producer_domain}/{exchange.producer} -> "
+                    f"{exchange.consumer_domain}/{exchange.consumer}, word={exchange.state_word.to_data()!r}, "
+                    f"values={[value.name for value in exchange.values]!r}"
+                )
+            else:
+                lines.append(
+                    f"  exchange {exchange.name}: source={exchange.source_function}/{exchange.origin_call_id}, "
+                    f"projection={exchange.projection}, slot_stride_bytes={exchange.slot_stride_bytes}"
+                )
+        for worker in program.functions:
+            lines.append(
+                f"  worker {worker.function.name} domain={worker.domain} "
+                f"source={worker.source_function} phases={worker.phase_count} {{"
+            )
+            _print_tir_stmt(lines, worker.function.body, 4)
+            lines.append("  }")
+        lines.append(f"  drain after={program.drain.after!r}, epoch={program.drain.epoch_resource}")
+        lines.append("}")
 
 
 def _print_kernel_dispatch(lines: list[str], statement, prefix: str) -> None:
@@ -190,7 +233,45 @@ def _print_kernel_dispatch(lines: list[str], statement, prefix: str) -> None:
     )
 
 
+def _print_worker_statement(lines: list[str], statement, indent: int) -> None:
+    from flagmega.ir.tir.heterogeneous import ChannelBarrier, KernelPhaseInvoke, WorkerCall
+
+    prefix = " " * indent
+    if isinstance(statement, KernelPhaseInvoke):
+        lines.append(
+            f"{prefix}{statement.call_id}: T.KernelPhase({statement.phase!r}, "
+            f"origin={statement.origin_call_id!r}, projection={statement.projection}, "
+            f"exchange={statement.exchange!r}, after={statement.dependencies!r})"
+        )
+        return
+    if isinstance(statement, ChannelBarrier):
+        ranges = tuple(
+            (value.storage, value.physical_id, value.offset, value.nbytes, value.mode)
+            for value in statement.ranges
+        )
+        lines.append(
+            f"{prefix}{statement.call_id}: T.ChannelBarrier({statement.event!r}, exchange={statement.exchange!r}, "
+            f"sequence={statement.sequence}, epoch={statement.epoch_resource!r}, "
+            f"after={statement.after!r}, ranges={ranges!r})"
+        )
+        return
+    if isinstance(statement, WorkerCall):
+        lines.append(f"{prefix}T.WorkerCall(phase_offset={statement.phase_offset}) {{")
+        _print_tir_stmt(lines, statement.invocation, indent + 2)
+        lines.append(prefix + "}")
+        return
+
+
 def _print_tir_stmt(lines: list[str], statement, indent: int) -> None:
+    from flagmega.ir.tir.heterogeneous import ChannelBarrier, KernelPhaseInvoke, WorkerCall
+
+    if isinstance(statement, (KernelPhaseInvoke, ChannelBarrier, WorkerCall)):
+        _print_worker_statement(lines, statement, indent)
+    else:
+        _print_common_tir_stmt(lines, statement, indent)
+
+
+def _print_common_tir_stmt(lines: list[str], statement, indent: int) -> None:
     from flagmega.ir.tir import (
         Barrier,
         Block,
@@ -208,7 +289,6 @@ def _print_tir_stmt(lines: list[str], statement, indent: int) -> None:
         ProducerConsumerRegion,
         Sequential,
     )
-
     prefix = " " * indent
     if isinstance(statement, Sequential):
         for field in statement.fields:

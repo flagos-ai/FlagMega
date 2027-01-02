@@ -45,7 +45,7 @@ def _op_cpp_template_roots() -> dict[str, Path]:
     return dict(iter_op_cpp_template_roots())
 
 
-def _resolve_op_cpp_template_path(relative: str) -> Path | None:
+def op_cpp_template_path(relative: str) -> Path | None:
     roots = _op_cpp_template_roots()
     if relative.startswith("kernels/"):
         rest = relative[len("kernels/"):]
@@ -68,8 +68,8 @@ def _resolve_op_cpp_template_path(relative: str) -> Path | None:
     return None
 
 
-def _load_op_cpp_template(name: str) -> str | None:
-    path = _resolve_op_cpp_template_path(name)
+def load_op_cpp_template(name: str) -> str | None:
+    path = op_cpp_template_path(name)
     return None if path is None else path.read_text(encoding="utf-8")
 
 
@@ -81,9 +81,11 @@ class CppKernelTemplateSpec:
     variant: str
     platform: str | None = None
     architecture: str | None = None
+    isa_family: str | None = None
+    isa_profile: str | None = None
 
     def __post_init__(self) -> None:
-        for field_name in ("kernel", "variant", "platform", "architecture"):
+        for field_name in ("kernel", "variant", "platform", "architecture", "isa_family", "isa_profile"):
             value = getattr(self, field_name)
             if value is not None and not _SNAKE_NAME.fullmatch(value):
                 raise CodegenError(
@@ -91,6 +93,8 @@ class CppKernelTemplateSpec:
                 )
         if self.architecture is not None and self.platform is None:
             raise CodegenError("A C++ architecture specialization requires a platform.")
+        if self.isa_profile is not None and self.isa_family is None:
+            raise CodegenError("A C++ ISA profile specialization requires an isa_family.")
 
 
 class CppTemplateRegistry:
@@ -104,7 +108,7 @@ class CppTemplateRegistry:
         if not self._is_custom_root:
             loader = ChoiceLoader([
                 loader,
-                FunctionLoader(_load_op_cpp_template),
+                FunctionLoader(load_op_cpp_template),
                 FunctionLoader(self._builtin_source),
             ])
         self.environment = Environment(
@@ -135,6 +139,8 @@ class CppTemplateRegistry:
             spec.variant,
             spec.platform,
             spec.architecture,
+            spec.isa_family,
+            spec.isa_profile,
         )
         category = KERNEL_FAMILY_CATEGORIES.get(spec.kernel)
         bases = [f"kernels/{category}/{spec.kernel}"] if category is not None else []
@@ -145,8 +151,12 @@ class CppTemplateRegistry:
             prefixes.append(f"platforms/{spec.platform}/{spec.architecture}/")
         if spec.platform is not None:
             prefixes.append(f"platforms/{spec.platform}/")
+        if spec.isa_profile is not None:
+            prefixes.append(f"platforms/{spec.isa_family}/{spec.isa_profile}/")
+        if spec.isa_family is not None:
+            prefixes.append(f"platforms/{spec.isa_family}/")
         prefixes.append("")
-        return tuple(f"{base}/{prefix}{spec.variant}.cpp.jinja" for prefix in prefixes for base in bases)
+        return tuple(dict.fromkeys(f"{base}/{prefix}{spec.variant}.cpp.jinja" for prefix in prefixes for base in bases))
 
     @staticmethod
     def _builtin_source(name: str) -> str | None:
@@ -172,7 +182,7 @@ class CppTemplateRegistry:
         if self._is_custom_root:
             return False
         return (
-            _resolve_op_cpp_template_path(relative) is not None
+            op_cpp_template_path(relative) is not None
             or get_cpp_template_alias(relative) is not None
             or get_cpp_template_section(relative) is not None
         )

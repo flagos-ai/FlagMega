@@ -103,77 +103,8 @@ def op_definition(
     def decorate(definition: type[OpDefinition]) -> type[OpDefinition]:
         if op_name in _DEFINITIONS:
             raise ValueError(f"Op definition {op_name!r} is already registered.")
-        if (namespace is None) != (functional_name is None):
-            raise ValueError("Functional namespace and name must be provided together.")
-        declared_parameters = tuple(
-            (name, value)
-            for name, value in definition.__dict__.items()
-            if isinstance(value, ParameterInfo)
-        )
-        reserved_names = {
-            "pre_ops",
-            "post_ops",
-            "parameters",
-            "input_parameters",
-            "attribute_parameters",
-            "inplace_input_parameters",
-            "inplace_output_parameters",
-            "result_memory_effects",
-            "byte_preserving_input_parameters",
-            "reference_view_input_parameters",
-            "op_name",
-            "namespace",
-            "functional_name",
-            "display_name",
-        }
-        conflicting = sorted(name for name, _ in declared_parameters if name in reserved_names)
-        if conflicting:
-            raise TypeError(
-                f"Op {op_name!r} declares reserved ParameterInfo fields {conflicting}; "
-                "use a different Python field name and pass the IR name explicitly.")
-        parameters = tuple(value for _, value in declared_parameters)
-        input_parameters = tuple(value for value in parameters if value.kind == ParameterKind.INPUT)
-        attribute_parameters = tuple(value for value in parameters if value.kind == ParameterKind.ATTRIBUTE)
-        if sum(parameter.variadic for parameter in input_parameters) > 1:
-            raise TypeError(f"Op {op_name!r} can declare at most one variadic input.")
-        if any(parameter.variadic for parameter in input_parameters[:-1]):
-            raise TypeError(f"Op {op_name!r} variadic input must be the last input parameter.")
-        names = [parameter.name for parameter in parameters]
-        if len(names) != len(set(names)):
-            raise TypeError(f"Op {op_name!r} parameter names must be unique.")
-        invalid_names = sorted(name for name in names if not name.isidentifier() or keyword.iskeyword(name))
-        if invalid_names:
-            raise TypeError(f"Op {op_name!r} parameter names are not valid Python identifiers: {invalid_names}.")
-        if namespace is not None and {"name", "metadata"}.intersection(names):
-            raise TypeError(f"Functional op {op_name!r} cannot use reserved name/metadata parameter names.")
-        input_index = 0
-        for index, parameter in enumerate(parameters):
-            parameter.bind(
-                definition,
-                index=index,
-                input_index=input_index if parameter.kind == ParameterKind.INPUT else None,
-            )
-            if parameter.kind == ParameterKind.INPUT and not parameter.variadic:
-                input_index += 1
-        (
-            inplace_input_parameters,
-            inplace_output_parameters,
-            byte_preserving_input_parameters,
-            reference_view_input_parameters,
-            result_memory_effects,
-        ) = _verify_parameter_storage_contracts(definition, input_parameters, op_name)
-        definition.op_name = op_name
-        definition.namespace = namespace
-        definition.functional_name = functional_name
-        definition.display_name = display_name or op_name
-        definition.parameters = parameters
-        definition.input_parameters = input_parameters
-        definition.attribute_parameters = attribute_parameters
-        definition.inplace_input_parameters = inplace_input_parameters
-        definition.inplace_output_parameters = inplace_output_parameters
-        definition.result_memory_effects = result_memory_effects
-        definition.byte_preserving_input_parameters = byte_preserving_input_parameters
-        definition.reference_view_input_parameters = reference_view_input_parameters
+        bind_operator_signature(definition, op_name, namespace=namespace,
+                                functional_name=functional_name, display_name=display_name)
         from flagmega.ir.fusion.op_fusion import install_op_fusion
         install_op_fusion(definition)
         _DEFINITIONS[op_name] = definition
@@ -187,6 +118,82 @@ def op_definition(
         return definition
 
     return decorate
+
+
+def bind_operator_signature(definition, op_name, *, namespace=None, functional_name=None, display_name=None):
+    """Bind typed operands and physical effects to a semantic or native operation signature."""
+
+    if (namespace is None) != (functional_name is None):
+        raise ValueError("Functional namespace and name must be provided together.")
+    declared_parameters = tuple(
+        (name, value)
+        for name, value in definition.__dict__.items()
+        if isinstance(value, ParameterInfo)
+    )
+    reserved_names = {
+        "pre_ops",
+        "post_ops",
+        "parameters",
+        "input_parameters",
+        "attribute_parameters",
+        "inplace_input_parameters",
+        "inplace_output_parameters",
+        "result_memory_effects",
+        "byte_preserving_input_parameters",
+        "reference_view_input_parameters",
+        "op_name",
+        "namespace",
+        "functional_name",
+        "display_name",
+    }
+    conflicting = sorted(name for name, _ in declared_parameters if name in reserved_names)
+    if conflicting:
+        raise TypeError(
+            f"Op {op_name!r} declares reserved ParameterInfo fields {conflicting}; "
+            "use a different Python field name and pass the IR name explicitly.")
+    parameters = tuple(value for _, value in declared_parameters)
+    input_parameters = tuple(value for value in parameters if value.kind == ParameterKind.INPUT)
+    attribute_parameters = tuple(value for value in parameters if value.kind == ParameterKind.ATTRIBUTE)
+    if sum(parameter.variadic for parameter in input_parameters) > 1:
+        raise TypeError(f"Op {op_name!r} can declare at most one variadic input.")
+    if any(parameter.variadic for parameter in input_parameters[:-1]):
+        raise TypeError(f"Op {op_name!r} variadic input must be the last input parameter.")
+    names = [parameter.name for parameter in parameters]
+    if len(names) != len(set(names)):
+        raise TypeError(f"Op {op_name!r} parameter names must be unique.")
+    invalid_names = sorted(name for name in names if not name.isidentifier() or keyword.iskeyword(name))
+    if invalid_names:
+        raise TypeError(f"Op {op_name!r} parameter names are not valid Python identifiers: {invalid_names}.")
+    if namespace is not None and {"name", "metadata"}.intersection(names):
+        raise TypeError(f"Functional op {op_name!r} cannot use reserved name/metadata parameter names.")
+    input_index = 0
+    for index, parameter in enumerate(parameters):
+        parameter.bind(
+            definition,
+            index=index,
+            input_index=input_index if parameter.kind == ParameterKind.INPUT else None,
+        )
+        if parameter.kind == ParameterKind.INPUT and not parameter.variadic:
+            input_index += 1
+    (
+        inplace_input_parameters,
+        inplace_output_parameters,
+        byte_preserving_input_parameters,
+        reference_view_input_parameters,
+        result_memory_effects,
+    ) = _verify_parameter_storage_contracts(definition, input_parameters, op_name)
+    definition.op_name = op_name
+    definition.namespace = namespace
+    definition.functional_name = functional_name
+    definition.display_name = display_name or op_name
+    definition.parameters = parameters
+    definition.input_parameters = input_parameters
+    definition.attribute_parameters = attribute_parameters
+    definition.inplace_input_parameters = inplace_input_parameters
+    definition.inplace_output_parameters = inplace_output_parameters
+    definition.result_memory_effects = result_memory_effects
+    definition.byte_preserving_input_parameters = byte_preserving_input_parameters
+    definition.reference_view_input_parameters = reference_view_input_parameters
 
 
 def _verify_parameter_storage_contracts(definition, input_parameters, op_name):

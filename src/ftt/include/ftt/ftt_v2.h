@@ -35,8 +35,8 @@
 #include "distributed/topology.h"
 #include "ukernels.h"
 
-#if defined(FTT_ARCH_SPACEMIT_K3)
-#include "arch/spacemit/ukernels_rvv.h"
+#if defined(FTT_ARCH_RISCV64) || defined(FTT_ARCH_SPACEMIT_K3)
+#include "arch/riscv64/ukernels.h"
 #endif
 
 #include <ftt/ops/matmul/matmul.h>

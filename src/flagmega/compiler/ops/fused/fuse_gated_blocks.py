@@ -437,7 +437,10 @@ def _match_gated_residual_add(node: Node, node_map: Mapping[str, Node], uses: Co
     name="FuseGatedResidualNorm", pattern="residual_norm", egraph=False, multi_output=True, order=10,
 )
 def _match_gated_residual_norm(node: Node, node_map: Mapping[str, Node], uses: Counter[str], protected: set[str]):
-    if node.op != "nn.layer_norm" or has_ops(node.attrs) or not _is_single_owner_float(node.type):
+    if (
+        node.op != "nn.layer_norm" or node.attrs.get("variance_mode") is not None
+        or has_ops(node.attrs) or not _is_single_owner_float(node.type)
+    ):
         return None
     ln_t = logical_type(node.type)
     if ln_t.rank != 2 or not ln_t.shape[1].is_fixed or ln_t.shape[1].fixed_value > _MAX_SINGLE_PASS_NORM_DIM:

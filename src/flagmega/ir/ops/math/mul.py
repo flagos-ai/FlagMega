@@ -12,7 +12,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition("math.mul", namespace="math", functional_name="mul", display_name="Math.Mul")
-@pointwise_binary()
+@pointwise_binary(dense_f32_broadcast=True)
 class Mul(SameTypePointwiseOp):
     vectorizable_semantic = True
     const_evaluable = True

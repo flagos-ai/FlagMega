@@ -25,3 +25,17 @@ foreach(test tensor_shape quant_codecs kernels_pipeline distributed_memory vendo
     endif()
     add_test(NAME ${test} COMMAND test_${test})
 endforeach()
+
+# Hosted FTT row-operation tests (require <cmath> and exception handling).
+add_executable(test_quant_row_ops test_quant_row_ops.cpp)
+target_include_directories(test_quant_row_ops PRIVATE
+    "${FTT_INCLUDE_ROOT}"
+    "${FLAGMEGA_ABI_INCLUDE_DIR}"
+    ${OP_CPP_INCLUDE_DIRS}
+)
+target_compile_options(test_quant_row_ops PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+if(FTT_SANITIZE)
+    target_compile_options(test_quant_row_ops PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+    target_link_options(test_quant_row_ops PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+endif()
+add_test(NAME quant_row_ops COMMAND test_quant_row_ops)

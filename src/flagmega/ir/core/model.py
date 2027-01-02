@@ -276,6 +276,9 @@ def _semantic_payload(module: IRModule) -> str:
         fields["execution_functions"] = _semantic_array(
             module.execution_functions
         )
+    for name in ("heterogeneous_plans", "heterogeneous_programs"):
+        if getattr(module, name):
+            fields[name] = _semantic_array(getattr(module, name))
     return "{" + ",".join(
         _canonical_json(key) + ":" + fields[key]
         for key in sorted(fields)
@@ -341,7 +344,10 @@ class _SemanticHashCache:
         arrays = {name: getattr(module, name) for name in (
             "constant_recipes", "functions", "nodes", "selection_points", "selections",
         )}
-        for name in ("prim_functions", "kernel_definitions", "execution_functions"):
+        for name in (
+            "prim_functions", "kernel_definitions", "execution_functions",
+            "heterogeneous_plans", "heterogeneous_programs",
+        ):
             if getattr(module, name):
                 arrays[name] = getattr(module, name)
         scalar = {name: getattr(module, name) for name in ("dialect", "entry", "ir_version", "stage")}

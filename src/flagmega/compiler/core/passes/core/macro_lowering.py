@@ -66,6 +66,11 @@ def fuse_regions(module, target, hooks, *, preserve_sharded_views=False, require
     return hooks.require("tir_selection").propose(module, target)
 
 
+def plan_dispatch(module, target, hooks):
+    del target
+    return hooks.run("plan_dispatch", module)
+
+
 def lower_tir(module, target, hooks):
     module = hooks.require("tir_lowering").lower(hooks.run("prepare_tir_lowering", module), target)
     return replace(module, dialect="semantic_tir")

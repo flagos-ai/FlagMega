@@ -147,6 +147,7 @@ saturation over pure IR islands and extracts globally with OR-Tools CP-SAT:
   explicit `depends_on` concurrent program DAGs consumed directly by `bufferize` (with sound
   happens-before lifetime closure) and runtime `ProgramDAG`.
 
+<a id="heterogeneous-device-domain-and-explicit-graphs"></a>
 ### Heterogeneous `device_domain`, unified transfer/offload, and explicit device graphs
 
 FlagMega separates **heterogeneous MPMD domains** from **homogeneous SPMD meshes** along

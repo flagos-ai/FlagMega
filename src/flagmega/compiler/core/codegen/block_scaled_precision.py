@@ -9,10 +9,10 @@ from flagmega.ir.ops.compute_profile import compute_profile_supports_target
 def block_scaled_precision_supports_target(attrs, platform, architecture):
     if attrs.get("weight_encoding") == "NVFP4":
         return platform == "nvidia" and architecture == "sm120"
-    if attrs.get("weight_encoding") == "NVFP4":
-        return platform == "nvidia" and architecture == "sm120"
     if not compute_profile_supports_target(attrs, platform, architecture):
         return False
+    if attrs.get("native_compute_profile", "f32") != "f32":
+        return "activation_quantization" not in attrs
     if attrs.get("activation_quantization") in {Q8_0_RNE_F32, Q8_1_RNE_HP}:
         return (platform, architecture) == ("spacemit", "k3")
     if attrs.get("activation_quantization") == Q8_1_RNE:

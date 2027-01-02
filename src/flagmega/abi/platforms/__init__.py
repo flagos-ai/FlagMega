@@ -58,8 +58,25 @@ def collect_source_roots(
     return () if collector is None else tuple(collector(bindings))
 
 
+def validate_native_descriptor_for_platform(platform: str, manifest):
+    """Validate an executable descriptor through its owning native ABI."""
+    package = _load_platform(platform)
+    validate = getattr(package, "validate_native_descriptor", None)
+    if validate is None:
+        raise ValueError(f"Platform {platform!r} has no native descriptor validator.")
+    return validate(manifest)
+
+
+def native_operator_profile_modes(vendor, architecture):
+    """Read timing modes from the owning platform ABI."""
+    package = _load_platform(vendor)
+    lookup = getattr(package, "native_operator_profile_modes", None)
+    return () if lookup is None else lookup(architecture)
+
+
 __all__ = [
     "collect_source_roots",
     "pool_function_arguments_for_module",
     "pool_function_arguments_for_platform",
+    "validate_native_descriptor_for_platform",
 ]

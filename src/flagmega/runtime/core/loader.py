@@ -24,6 +24,7 @@ from flagmega.errors import ArtifactError
 from flagmega.io.artifact_paths import resolve_artifact_path
 from flagmega.runtime.core.registry import package_registry as package_registry
 from flagmega.runtime.core.registry import resolve_package_loader
+from flagmega.runtime.hal import validate_target_device
 from flagmega.runtime.programs.extension import validate_extension_adapters
 
 _SOURCE_LINES_LOCK = threading.RLock()
@@ -194,6 +195,9 @@ def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata
         artifact, verify_rdata_payload=False, expert_bank_pins=expert_bank_pins,
         trust_verified=trust_verified,
     )
+    if device is not None:
+        target = str(manifest.get("target", ""))
+        validate_target_device(device, target, resolve_hal(target))
     package_loader = resolve_package_loader(package)
     if package_loader is not None:
         return package_loader(
@@ -244,6 +248,8 @@ def _create_runtime(artifact, manifest, module, package, packages, resolve_hal, 
     options = {}
     if adapter.configure_host:
         hal = resolve_hal(target)
+        if hal is None:
+            raise ArtifactError(f"Runtime has no device HAL for target {target!r}.")
         hal.prepare_process_environment(target)
         hal.validate_artifact_storage(manifest, target)
         options = {"hal": hal, "package_descriptor": package}

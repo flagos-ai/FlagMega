@@ -8,7 +8,6 @@ import contextlib
 import keyword
 import os
 import re
-import runpy
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -29,6 +28,7 @@ from flagmega.ir.core.model import (
 from flagmega.ir.core.verify import verify_module
 from flagmega.ir.fusion.model import Fusion, iter_fusions
 from flagmega.ir.ops.core import NodeRef, get_definition
+from flagmega.ir.serde.checkpoint_execution import _execute_checkpoint
 from flagmega.ir.serde.dump_directory import _load_dump_directory
 from flagmega.ir.serde.printer import companion_suffix, text_source
 from flagmega.ir.serde.python_context import (
@@ -199,6 +199,10 @@ def _module_source(
             positional=(_tir_expr(function),),
         )
         lines.extend(_indent(expression, 8).splitlines())
+    for name in ("heterogeneous_plan", "heterogeneous_program"):
+        for value in getattr(module, name + "s"):
+            expression = _call_expr("self." + name, positional=(_tir_expr(value),))
+            lines.extend(_indent(expression, 8).splitlines())
     for node in module.nodes:
         expression = _node_expr(node, names)
         statement = f"{names[node.id]} = {expression}"
@@ -482,18 +486,3 @@ def load_module(
             )
         return module
     return verify_module(module, expected_stage=expected_stage, expected_dialect=expected_dialect)
-
-
-def _execute_checkpoint(checkpoint: Path, *, verify: bool = True) -> tuple[IRModule, dict[str, object]]:
-    try:
-        namespace = runpy.run_path(str(checkpoint))
-    except BaseException as error:
-        raise CheckpointError(f"Failed to execute trusted IR checkpoint {checkpoint}: {error}") from error
-    module = namespace.get("MODULE")
-    if not isinstance(module, IRModule):
-        raise CheckpointError(f"IR checkpoint {checkpoint} must define MODULE: IRModule.")
-    if namespace.get("FLAGMEGA_IR_VERSION") != module.ir_version:
-        raise CheckpointError(f"IR checkpoint {checkpoint} version header does not match MODULE.")
-    if namespace.get("DIALECT") != module.dialect or namespace.get("STAGE") != module.stage:
-        raise CheckpointError(f"IR checkpoint {checkpoint} dialect/stage headers do not match MODULE.")
-    return (verify_module(module) if verify else module), namespace

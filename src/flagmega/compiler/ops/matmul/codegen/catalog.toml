@@ -3,6 +3,7 @@
 # Declarative matmul Triton implementation catalog.
 
 declared_families = [
+    "block_scaled_matmul",
     "block_fp8",
     "dense_matmul_glu",
     "dense_matmul_residual",

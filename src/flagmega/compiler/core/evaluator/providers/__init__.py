@@ -69,6 +69,13 @@ class EvaluateProviderRegistry:
             raise EvaluationError(f"No evaluation provider for {op_name!r}.", node_id=node.id)
         return inherited.handler(definition, node, arguments, context)
 
+    def evaluate_bound(self, definition, node, arguments, context):
+        self._ensure_loaded()
+        provider = self._providers.get(definition.op_name)
+        if isinstance(provider, _FunctionProvider):
+            return provider.handler(definition, node, arguments, context)
+        return self.evaluate_op(definition.op_name, node, arguments, context)
+
     evaluate_fusion = staticmethod(evaluate_fusion)
     evaluate_fused_op = staticmethod(evaluate_fused_op)
 

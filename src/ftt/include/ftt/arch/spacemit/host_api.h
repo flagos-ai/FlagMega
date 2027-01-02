@@ -9,7 +9,7 @@
 #include "memory.h"
 #include "primitive_ops_threads.h"
 #include "ukernels_ime_q4.h"
-#include "ukernels_rvv_recurrent.h"
+#include "../riscv64/ukernels.h"
 #include "ukernels_ime_scores.h"
 
 #include <ctime>
@@ -319,7 +319,7 @@ inline const dispatch::policy host_policy{
         return !value || std::string_view(value) != "0";
     },
     [](void *state, const float *q, const float *k, const float *v, float beta, float decay, float *out) {
-        gdn_step_fp16(static_cast<_Float16 *>(state), q, k, v, beta, decay, out);
+        ftt::riscv64::gdn_step_fp16(static_cast<_Float16 *>(state), q, k, v, beta, decay, out);
     },
 #else
     nullptr, nullptr,

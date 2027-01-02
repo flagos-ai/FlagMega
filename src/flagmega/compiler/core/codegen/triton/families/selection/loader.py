@@ -306,7 +306,12 @@ def _is_excluded(
             return True
     if cfg.filter_by_cpp_template and cpp_template_available is not None:
         arch = getattr(capability, "arch", hardware.arch)
-        if not cpp_template_available(impl.family, impl.variant, hardware.vendor, arch):
+        isa_family = getattr(capability, "isa_family", None) or hardware.isa_family
+        isa_profile = getattr(capability, "isa_profile", None) or hardware.isa_profile
+        if not cpp_template_available(
+            impl.family, impl.variant, hardware.vendor, arch,
+            isa_family=isa_family, isa_profile=isa_profile,
+        ):
             return True
     return False
 

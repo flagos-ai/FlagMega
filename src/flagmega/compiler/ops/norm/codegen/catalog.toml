@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Declarative norm Triton implementation catalog.
 
-declared_families = ["add_rms_norm_q8", "dual_rms_norm_q8", "gather_reduce_add_norm_stats", "norm_apply_q8"]
+declared_families = ["norm_apply", "norm_stats", "add_rms_norm_q8", "dual_rms_norm_q8", "gather_reduce_add_norm_stats", "norm_apply_q8"]
 
 [[implementations]]
 family = "l2_normalization"

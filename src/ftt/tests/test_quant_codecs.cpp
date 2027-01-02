@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <ftt/ftt_v2.h>
+#include <ftt/quant/k_blocks.h>
 #include <ftt/quant/packed_blocks.h>
 #include <cassert>
 
@@ -215,8 +216,20 @@ static void test_prepacked_q8() {
     assert(restored.qs[1][1][0][1] == panel[0].qs[1][1][0][1]);
 }
 
+static void test_k_block_layouts() {
+    static_assert(sizeof(ftt::quant::block_q4_0) == 18);
+    static_assert(sizeof(ftt::quant::block_iq4_nl) == 18);
+    static_assert(sizeof(ftt::quant::block_q8_0) == 34);
+    static_assert(sizeof(ftt::quant::block_q8_K) == 292);
+    static_assert(sizeof(ftt::quant::block_iq4_xs) == 136);
+    static_assert(sizeof(ftt::quant::block_q4_K) == 144);
+    static_assert(sizeof(ftt::quant::block_q5_K) == 176);
+    static_assert(sizeof(ftt::quant::block_q6_K) == 210);
+}
+
 extern "C" int main() {
     test_prepacked_q8();
+    test_k_block_layouts();
     ggml_blocks();
     portable_blocks();
     roundtrip<q8_0>();

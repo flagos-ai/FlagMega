@@ -15,7 +15,7 @@ FTT_HOST_DEVICE constexpr void u_elementwise(Out &&output, F &&fn, const In &...
     });
 }
 
-template <class Arch> struct u_sigmoid_span {
+template <class Arch, class Enable = void> struct u_sigmoid_span {
     template <bool Silu, math_policy Policy = math_policy::exact>
     FTT_HOST_DEVICE static void apply(const float *source, float *target, dim_t count, const float *gate) {
         if constexpr (native_lanes_v<Arch, float> > 1) {

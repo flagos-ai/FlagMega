@@ -16,7 +16,7 @@ DIGEST_FIELD = "launch_contract_sha256"
 _FIELDS = (
     "kind", "kernel_program_schema", "kernels", "program_execution", "cpp_programs",
     "cpp_codegen_config", "cpp_counter_epoch_plan", "program_profile", "q8_schedule",
-    "native_runner",
+    "native_runner", "native_sha256", "device_sources",
     "sequence_launch_plan", "runtime_binding", "signature_arguments", "dynamic_argument_indices",
     "num_warps", "block_threads", "grid", "function_offset_tables",
     "device_context_abi", "distributed_device_dptr", "counter_slots", "counter_slot_argument",

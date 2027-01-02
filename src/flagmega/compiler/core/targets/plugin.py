@@ -155,7 +155,9 @@ class ConfiguredTarget(BaseTargetPlugin):
         for name in (
             "prepare_before_hoist",
             "prepare_pre_vectorize",
-            "prepare_distribution_search", "prepare_tir_lowering",
+            "prepare_distribution_search",
+            "plan_dispatch",
+            "prepare_tir_lowering",
         ):
             registry.add(name, getattr(self, name))
         registry.add_rewrites("post_decompose", self.register_post_decompose_passes)
@@ -177,6 +179,9 @@ class ConfiguredTarget(BaseTargetPlugin):
         registry.add("buffer_policy", self.bufferization_policy)
 
     def prepare_distribution_search(self, module):
+        return module
+
+    def plan_dispatch(self, module):
         return module
 
     def prepare_tir_lowering(self, module):

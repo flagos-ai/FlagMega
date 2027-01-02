@@ -47,6 +47,23 @@ def region_effect(module, region):
     return combine_effects(effects)
 
 
+def region_builder_effect(nodes, parameters, yields):
+    parameter_ids = {value.id if isinstance(value, Node) else str(value) for value in parameters}
+    pending = [value.id if isinstance(value, Node) else str(value) for value in yields]
+    node_map = {value.id: value for value in nodes}
+    seen = set(parameter_ids)
+    effects = []
+    while pending:
+        value = pending.pop()
+        if value in seen:
+            continue
+        seen.add(value)
+        node = node_map[value]
+        effects.append(node.effect)
+        pending.extend(node.inputs)
+    return combine_effects(effects)
+
+
 def combine_effects(effects):
     effects = tuple(effect for effect in effects if not effect.is_pure)
     if not effects:

@@ -6,7 +6,7 @@
 #include <cstdint>
 
 namespace ftt::quantized {
-enum class GGML { Q4_K, Q8_0, Q6_K, Q5_K, IQ4_NL, Q4_0 };
+enum class GGML { Q4_K, Q8_0, Q6_K, Q5_K, IQ4_NL, Q4_0, IQ4_XS };
 
 template <GGML Encoding> struct ggml_codec;
 template <> struct ggml_codec<GGML::Q4_K> { using type = quant::q4_k; };
@@ -15,6 +15,7 @@ template <> struct ggml_codec<GGML::Q6_K> { using type = quant::q6_k; };
 template <> struct ggml_codec<GGML::Q5_K> { using type = quant::q5_k; };
 template <> struct ggml_codec<GGML::IQ4_NL> { using type = quant::detail::iq4_nl; };
 template <> struct ggml_codec<GGML::Q4_0> { using type = quant::q4_0; };
+template <> struct ggml_codec<GGML::IQ4_XS> { using type = quant::iq4_xs; };
 template <GGML Encoding> using ggml_encoding = typename ggml_codec<Encoding>::type;
 
 template <GGML Encoding> inline constexpr int block_elements = ggml_encoding<Encoding>::block_elements;

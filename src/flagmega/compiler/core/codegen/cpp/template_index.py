@@ -119,6 +119,22 @@ def get_cpp_template_alias(name: str) -> TemplateAlias | HeaderCallAlias | None:
     return TEMPLATE_ALIASES.get(name)
 
 
+_NATIVE_RENDER_HANDLERS = {}
+
+
+def register_native_handler(platform, op, handler, *, flavor=None):
+    previous = _NATIVE_RENDER_HANDLERS.setdefault((platform, op, flavor), handler)
+    if previous is not handler:
+        raise ValueError(f"Duplicate {platform} native render handler for {op}.")
+
+
+def get_native_handler(platform, op, *, flavor=None):
+    from flagmega.compiler.ops import ensure_cpp_op_codegen_loaded
+
+    ensure_cpp_op_codegen_loaded()
+    return _NATIVE_RENDER_HANDLERS.get((platform, op, flavor))
+
+
 __all__ = [
     "HeaderCallAlias",
     "TEMPLATE_ALIASES",

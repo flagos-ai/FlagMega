@@ -135,3 +135,18 @@ def resolve_target_implementation_catalog(target_name: str) -> ImplementationCat
     if _target_implementation_catalog_loader is None:
         return None
     return _target_implementation_catalog_loader(target_name)
+
+
+_target_resolver: Callable[[str], Target] | None = None
+
+
+def register_target_resolver(resolver: Callable[[str], Target]) -> None:
+    """Register the host service that resolves an explicitly named target."""
+    global _target_resolver
+    _target_resolver = resolver
+
+
+def resolve_target(name: str) -> Target:
+    if _target_resolver is None:
+        raise RuntimeError("No target resolver is registered.")
+    return _target_resolver(name)

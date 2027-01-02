@@ -80,6 +80,14 @@ def evaluate_concat(cls, node, arguments, context):
 
 def evaluate_weight_storage_recipe(cls, node, arguments, context):
     transform = node.attrs["transform"]
+    if transform == "packed_rows":
+        return arguments[0][list(node.attrs["options"]["row_indices"])]
+    if transform == "iq4xs_rows":
+        from flagmega.ir.formats.matrix_rows import requantize_rows
+
+        weight, = arguments
+        result = requantize_rows(weight.detach().cpu().numpy(), **node.attrs["options"])
+        return context.torch.from_numpy(result).to(weight.device)
     if transform == "swap_nibbles":
         return swap_nibbles(arguments[0])
     if transform == "unswizzle_block_scale":

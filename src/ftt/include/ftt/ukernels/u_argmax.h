@@ -42,7 +42,7 @@ struct argmax_candidate {
 
 // Ordered comparison retains the first maximum, and retains the first value
 // if it is NaN. This preserves the behavior of single-row native sampling.
-template <class Arch> struct u_ordered_argmax {
+template <class Arch, class Enable = void> struct u_ordered_argmax {
     FTT_HOST_DEVICE static dim_t scan(const float *values, dim_t count) {
         dim_t best = 0;
         for (dim_t i = 1; i < count; ++i) if (values[i] > values[best]) best = i;

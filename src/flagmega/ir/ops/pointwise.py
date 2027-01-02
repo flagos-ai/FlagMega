@@ -2,12 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """The exact type relation shared by shape/dtype-preserving pointwise ops.
 
-Broadcasting remains explicit IR. This relation never supplies a reduction,
-conversion, or implicit broadcast to make incompatible operands agree.
+Individual binary ops can also opt in to dense FP32 broadcasting.
 """
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.core.model import DistributedType
+from flagmega.ir.core.model import DistributedType, DType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -16,7 +15,7 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_ir_type, tensor_of
 
 
 class SameTypePointwiseOp(OpDefinition):
@@ -49,12 +48,12 @@ def pointwise_unary(*, flops=1, inplace=False, dtypes=None, notes=()):
     return _pointwise(1, flops, inplace, dtypes, notes)
 
 
-def pointwise_binary(*, flops=1, inplace=False, dtypes=None, notes=()):
-    """Derive the contracts of a binary op with explicit broadcasting."""
-    return _pointwise(2, flops, inplace, dtypes, notes)
+def pointwise_binary(*, flops=1, inplace=False, dtypes=None, notes=(), dense_f32_broadcast=False):
+    """Derive the contracts of a binary op with optional dense FP32 broadcasting."""
+    return _pointwise(2, flops, inplace, dtypes, notes, dense_f32_broadcast=dense_f32_broadcast)
 
 
-def _pointwise(arity, flops, inplace, dtypes, notes):
+def _pointwise(arity, flops, inplace, dtypes, notes, *, dense_f32_broadcast=False):
     def decorate(cls):
         parameters = tuple(
             value for value in vars(cls).values()
@@ -66,7 +65,7 @@ def _pointwise(arity, flops, inplace, dtypes, notes):
         @classmethod
         def infer_type(definition, inputs, attrs):
             lhs = parameters[0].type_of(inputs)
-            if any(parameter.type_of(inputs) != lhs for parameter in parameters[1:]):
+            if not dense_f32_broadcast and any(parameter.type_of(inputs) != lhs for parameter in parameters[1:]):
                 raise IRSchemaError(
                     f"{definition.op_name} requires identical tensor types; broadcast operands explicitly."
                 )
@@ -74,7 +73,7 @@ def _pointwise(arity, flops, inplace, dtypes, notes):
                 raise IRSchemaError(f"{definition.op_name} requires scalar BF16/FP32 elements.")
             if dtypes is not None and isinstance(lhs, DistributedType) and lhs.partial is not None:
                 raise IRSchemaError(f"{definition.op_name} requires materialized input.")
-            return lhs
+            return pointwise_binary_type(lhs, parameters[1].type_of(inputs)) if dense_f32_broadcast else lhs
 
         @classmethod
         def cost(definition, node):
@@ -97,3 +96,32 @@ def _pointwise(arity, flops, inplace, dtypes, notes):
         return cls
 
     return decorate
+
+
+def pointwise_binary_type(lhs, rhs):
+    """Keep exact matches and admit rank-one/two dense FP32 broadcasting."""
+    if lhs == rhs:
+        return lhs
+    left, right = tensor_of(lhs), tensor_of(rhs)
+    if (left.dtype != right.dtype or left.dtype != DType.FLOAT32
+            or left.rank not in (1, 2) or right.rank not in (1, 2)
+            or left != tensor_type(left.dtype, left.shape) or right != tensor_type(right.dtype, right.shape)):
+        raise IRSchemaError("Pointwise operands need identical types or broadcastable dense FP32 shapes.")
+    shapes = [((None,) if value.rank == 1 else ()) + value.shape for value in (left, right)]
+    output = []
+    for a, b in zip(*shapes, strict=True):
+        if a == b:
+            output.append(a)
+        elif a is None or a.value == 1:
+            output.append(b)
+        elif b is None or b.value == 1:
+            output.append(a)
+        else:
+            raise IRSchemaError("Pointwise broadcast dimensions differ.")
+    result = tensor_type(left.dtype, tuple(dim for dim in output if dim is not None))
+    if isinstance(lhs, DistributedType) or isinstance(rhs, DistributedType):
+        if not (isinstance(lhs, DistributedType) and isinstance(rhs, DistributedType)
+                and lhs.placement == rhs.placement and all_broadcast(lhs) and all_broadcast(rhs)):
+            raise IRSchemaError("Pointwise broadcasting requires replicated inputs on one placement.")
+        return broadcast_ir_type(result, lhs.placement)
+    return result

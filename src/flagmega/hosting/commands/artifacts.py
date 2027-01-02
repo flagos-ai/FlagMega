@@ -58,6 +58,21 @@ def _handle_artifact_refresh(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_artifact_run(args: argparse.Namespace) -> dict[str, Any]:
+    from flagmega.hosting.runtime_host import default_runtime_host
+
+    run_artifact = default_runtime_host().artifact_runners.get(args.device)
+    if run_artifact is not None:
+        if args.steps != 1 or getattr(args, "dump_ttgir", None) is not None:
+            raise RuntimeContractError("This artifact runner supports one step and has no TTGIR capture.")
+        runtime = load_runtime(args.path, device=args.device)
+        try:
+            resources = run_artifact(runtime, args.inputs, args.output)
+            return _ok(
+                "artifact.run", input_semantic_hash=runtime.ir_module.semantic_hash,
+                outputs=[args.output], device=args.device, steps=1, prepare_count=1, resources=resources,
+            )
+        finally:
+            runtime.close()
     try:
         import torch
     except ImportError as error:

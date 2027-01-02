@@ -9,6 +9,7 @@ from struct import pack, unpack
 
 from flagmega.errors import IRSchemaError, IRVerificationError, NumpyMaterializationUnsupported
 from flagmega.ir.core.model import DistributedType, DType, TensorType, TupleType, tensor_type
+from flagmega.ir.formats.matrix_rows import iq4xs_type, packed_rows_type, requantize_rows
 from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
 from flagmega.ir.ops.core import (
     get_definition,
@@ -352,6 +353,8 @@ _TYPES = {
     "nvfp4": (1, _nvfp4_type),
     "q4_0x8": (1, _q4_0x8_type),
     "q6_k": (1, _q6_k_type),
+    "iq4xs_rows": (1, iq4xs_type),
+    "packed_rows": (1, packed_rows_type),
     "int8_projection": (2, _int8_projection_type),
     "fp8_pow2": (2, _fp8_type),
     "swap_nibbles": (1, _swap_nibbles_type),
@@ -362,6 +365,8 @@ _TYPES = {
     "q4_0_planar": (1, _q4_0_planar_type),
 }
 _OPTIONS = {
+    "iq4xs_rows": ({"encoding"}, {"first_row": 0, "rows": None}, dict),
+    "packed_rows": ({"row_indices"}, {}, dict),
     "int8": ({"block_k"}, {"scale_dtype": "float32", "bit_planes": False, "rounding": "default"}, _int8_options),
     "nvfp4": (set(), {"scale_policy": "amax"}, _nvfp4_options),
     "fp8_pow2": ({"block_n", "block_k"}, {"minimum_amax": 1e-4, "scale_division": "rn"}, _fp8_options),
@@ -372,8 +377,8 @@ _OPTIONS = {
 }
 _DIRECT_WEIGHTS = frozenset({"int8", "nvfp4", "q4_0x8"})
 _BROADCAST_TRANSFORMS = frozenset({
-    "int8_projection", "swap_nibbles", "unswizzle_block_scale", "swizzle_block_scale", "dequantize_nvfp4",
-    "q4_0_planar",
+    "iq4xs_rows", "packed_rows", "int8_projection", "swap_nibbles",
+    "unswizzle_block_scale", "swizzle_block_scale", "dequantize_nvfp4", "q4_0_planar",
 })
 
 
@@ -437,6 +442,10 @@ def _verify_closed_inputs(node, module, label):
 
 def materialize_weight_storage(node, arguments, context):
     name = node.attrs["transform"]
+    if name == "iq4xs_rows":
+        return requantize_rows(arguments[0], **node.attrs["options"])
+    if name == "packed_rows":
+        return arguments[0][list(node.attrs["options"]["row_indices"])]
     if name == "int8_projection":
         return _materialize_int8_projection(node, arguments, context)
     if name == "u8_as_f16":

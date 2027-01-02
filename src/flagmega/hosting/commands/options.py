@@ -102,6 +102,7 @@ def _compiler_options(parser: argparse.ArgumentParser) -> None:
         help="Physical placement, for example cyx=4x8x16/cbb",
     )
     parser.add_argument("--work-dir")
+    parser.add_argument("--heterogeneous-protocol", help="Override the target heterogeneous execution protocol")
     parser.add_argument(
         "--bufferize-opt-level",
         choices=("fast", "optimized"),
@@ -162,6 +163,7 @@ def _options(args: argparse.Namespace, module: IRModule | None = None) -> Compil
         work_dir=None if args.work_dir is None else Path(args.work_dir),
         dump_flags=DumpFlags(args.dump_flags),
         bufferize_opt_level=args.bufferize_opt_level,
+        heterogeneous_protocol=getattr(args, "heterogeneous_protocol", None),
         placement=args.placement,
         topology=getattr(args, "topology", None),
         codegen_backend=codegen_backend,

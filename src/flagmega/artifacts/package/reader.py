@@ -53,7 +53,7 @@ from flagmega.artifacts.package.multi_bucket import (
     verify_external_shape_contract,
     verify_shared_staging_requests,
 )
-from flagmega.contracts.codegen import CodegenBackend
+from flagmega.contracts.codegen import CodegenBackend, load_codegen_backend_registry, required_artifact_verifier
 from flagmega.errors import ArtifactError, CodegenError, IRSchemaError, IRVerificationError
 from flagmega.ir import IRModule, text_source, verify_buffer_plan
 from flagmega.ir.schemas.pinned_readonly import extract_pinned_readonly_plan
@@ -126,6 +126,11 @@ def _read_artifact(
     version = manifest.get("flagmega_artifact_version")
     if version != ARTIFACT_VERSION or schema != ARTIFACT_SCHEMA:
         raise ArtifactError(f"Unsupported FlagMega artifact version/schema {version!r}/{schema!r}.")
+    verifier = required_artifact_verifier(manifest)
+    if verifier is not None:
+        if backend is None:
+            backend = load_codegen_backend_registry().get(verifier)
+        trust_verified = False
     sections = parse_sections(manifest.get("sections"))
     rdata_descriptor = manifest.get("rdata")
     deferred_hashes = (

@@ -11,15 +11,38 @@ from dataclasses import replace
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import MemoryAllocationScope
+from flagmega.ir.bufferization.accesses.range_overlap import affine_span_tuple
 from flagmega.ir.core.graph_walk import function_nodes
 from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
 
 
-def physical_identity(plan, function_name, descriptor):
-    space = plan.memory_space_map[descriptor.mem_span.buffer.memory_space]
-    if space.supports_lifetime_reuse and space.allocation_scope.value == "function" and space.kind != "shared":
+def physical_allocation_identity(
+    plan,
+    function_name: str,
+    memory_space: str,
+    allocation_id: str | None = None,
+) -> str:
+    """Return the canonical arena identity for one physical allocation or pool frame."""
+    space = plan.memory_space_map.get(memory_space)
+    if (
+        space is not None
+        and space.supports_lifetime_reuse
+        and space.allocation_scope.value == "function"
+        and space.kind != "shared"
+    ):
         return f"{space.name}:@{function_name}"
-    return str(descriptor.physical_id)
+    if allocation_id is not None:
+        return str(allocation_id)
+    return f"{memory_space}:@{function_name}"
+
+
+def physical_identity(plan, function_name, descriptor):
+    return physical_allocation_identity(
+        plan,
+        function_name,
+        descriptor.mem_span.buffer.memory_space,
+        descriptor.physical_id,
+    )
 
 
 def outlined_routed_stage(module, function_plan):
@@ -139,19 +162,7 @@ class CallAccessResolver:
                             offset=actual_start + access.offset - start,
                             distributed_storage_kind=actual.distributed_storage_kind,
                             sharing_scope=self.plan.memory_space_map[actual.mem_span.buffer.memory_space].sharing_scope,
-                            affine_span=(
-                                None
-                                if actual.mem_span.buffer.affine is None
-                                else (
-                                    actual.mem_span.buffer.affine.symbol,
-                                    actual.mem_span.buffer.affine.start_base + (
-                                        actual.mem_span.start.fixed_value if actual.mem_span.start.is_fixed else 0
-                                    ) + (access.offset - start),
-                                    actual.mem_span.buffer.affine.start_stride,
-                                    actual.mem_span.buffer.affine.size_base,
-                                    actual.mem_span.buffer.affine.size_stride,
-                                )
-                            ),
+                            affine_span=affine_span_tuple(actual, extra_offset=access.offset - start),
                         )
                         break
                 if translated is None:
@@ -200,8 +211,15 @@ class CallAccessResolver:
                     0,
                 )
             result.append(
-                replace(access, node=node.id, storage=space, physical_id=f"{space}:@{function_name}",
-                        offset=pool.offset + access.offset, affine_span=translated_affine))
+                replace(
+                    access,
+                    node=node.id,
+                    storage=space,
+                    physical_id=physical_allocation_identity(self.plan, function_name, space, pool.allocation),
+                    offset=pool.offset + access.offset,
+                    affine_span=translated_affine,
+                )
+            )
         return tuple(result)
 
     def _summary(self, function_name):
@@ -221,4 +239,4 @@ class CallAccessResolver:
             self.active.remove(function_name)
 
 
-__all__ = ["CallAccessResolver", "physical_identity"]
+__all__ = ["CallAccessResolver", "physical_allocation_identity", "physical_identity"]

@@ -137,6 +137,7 @@ def verify_executable(
         artifact, manifest, module, backend_name, sections, records,
         trust_verified=trust_verified,
         allow_retired_source_imports=allow_retired_source_imports,
+        backend=backend,
     )
     if backend is not None and not trust_verified:
         backend.verify_manifest_codegen(artifact, manifest, sections)
@@ -148,7 +149,7 @@ def verify_executable(
 
 def _verify_executable_abi(
     artifact, manifest, module, backend_name, sections, records, *,
-    trust_verified=False, allow_retired_source_imports=False,
+    trust_verified=False, allow_retired_source_imports=False, backend=None,
 ):
     section = sections.get(PACKAGE_ABI_SECTION)
     codegen = manifest["codegen"]
@@ -176,14 +177,18 @@ def _verify_executable_abi(
                 raise ArtifactError("Program options/resources differ from the rebuilt typed package ABI.")
             return VerifiedExecutionPackage(parsed_abi, codegen[DIGEST_FIELD])
         data = parsed_abi.to_data()
-        abi = describe_execution_package(
-            module,
-            pool_function_arguments=False if backend_name == "cpp" else None,
-        )
-        if data != abi.to_data():
-            raise ArtifactError("Execution package ABI differs from the artifact IR launch contract.")
-        if builtin:
-            verify_launch_resources(codegen, abi, backend=backend_name)
+        verify_package_abi = getattr(backend, "verify_package_abi", None)
+        if verify_package_abi is not None and verify_package_abi(manifest, module, data):
+            abi = parsed_abi
+        else:
+            abi = describe_execution_package(
+                module,
+                pool_function_arguments=False if backend_name == "cpp" else None,
+            )
+            if data != abi.to_data():
+                raise ArtifactError("Execution package ABI differs from the artifact IR launch contract.")
+            if builtin:
+                verify_launch_resources(codegen, abi, backend=backend_name)
         digest = _verify_launch_section(artifact, manifest, module, sections, records, required=builtin)
         if not builtin:
             return None

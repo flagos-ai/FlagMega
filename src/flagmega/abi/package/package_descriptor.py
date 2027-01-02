@@ -101,6 +101,7 @@ def _thaw(value):
 def describe_execution_package(
     module: IRModule, *, pool_function_arguments: bool | None = None,
     capability_snapshot: Mapping[str, object] | None = None,
+    package_plan: Mapping[str, object] | None = None,
 ) -> ExecutionPackageDescriptor:
     """Project verified TIR and its launch plan into a portable ABI.
 
@@ -121,7 +122,8 @@ def describe_execution_package(
         pool_function_arguments = pool_function_arguments_for_module(module)
     platform = str(target.get("platform", ""))
     architecture = str(target.get("architecture", ""))
-    package_plan = require_package_plan(module, "tir_call_graph")
+    if package_plan is None:
+        package_plan = require_package_plan(module, "tir_call_graph")
     launch = module.metadata.get("launch_contract")
     if not isinstance(launch, Mapping):
         raise CodegenError("Bufferized TIR has no target launch contract.", stage=module.stage)

@@ -392,6 +392,8 @@ class LayerNormCandidateProvider:
         )
         from flagmega.ir.types.distributed_inference import tensor_of
 
+        if node.attrs.get("variance_mode") == "centered":
+            return None
         row_tile = None
         out_tensor = tensor_of(node.type)
         if out_tensor.rank >= 2 and all(dim.is_fixed for dim in out_tensor.shape[:-1]):

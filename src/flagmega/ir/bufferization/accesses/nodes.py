@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import MemorySharingScope
 from flagmega.ir.bufferization.accesses.partition import _resolve_access_partition
+from flagmega.ir.bufferization.accesses.range_overlap import affine_span_tuple
 from flagmega.ir.bufferization.call_accesses import physical_identity
 from flagmega.ir.core.memory_effect import (
     MemoryAccessDomain,
@@ -154,19 +155,7 @@ def _node_accesses(module, plan, function_name, node, bindings):
              or publishes or bool(previous and previous.requires_full_chip)),
             plan.memory_space_map[descriptor.mem_span.buffer.memory_space].sharing_scope,
             descriptor.component_stride_bytes,
-            (
-                None
-                if descriptor.mem_span.buffer.affine is None
-                else (
-                    descriptor.mem_span.buffer.affine.symbol,
-                    descriptor.mem_span.buffer.affine.start_base + (
-                        descriptor.mem_span.start.fixed_value if descriptor.mem_span.start.is_fixed else 0
-                    ),
-                    descriptor.mem_span.buffer.affine.start_stride,
-                    descriptor.mem_span.buffer.affine.size_base,
-                    descriptor.mem_span.buffer.affine.size_stride,
-                )
-            ),
+            affine_span_tuple(descriptor),
         )
 
     argument_names = (

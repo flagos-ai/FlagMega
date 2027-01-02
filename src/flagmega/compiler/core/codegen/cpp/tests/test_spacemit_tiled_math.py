@@ -224,9 +224,9 @@ int main() {
         const auto vl = __riscv_vsetvl_e32m4(std::min<Index>(128, steps + 1 - i));
         for (Index j = 0; j < Index(vl); ++j) input[j] = 87.f * float(i + j) / steps;
         const auto magnitude = __riscv_vle32_v_f32m4(input, vl);
-        __riscv_vse32_v_f32m4(exp_result, exp_negative_rvv(magnitude, vl), vl);
+        __riscv_vse32_v_f32m4(exp_result, ftt::riscv64::exp_negative_rvv(magnitude, vl), vl);
         for (Index j = 0; j < Index(vl); ++j) input[j] = 160.f * float(i + j) / steps - 80.f;
-        __riscv_vse32_v_f32m4(sigmoid_result, sigmoid_rvv(__riscv_vle32_v_f32m4(input, vl), vl), vl);
+        __riscv_vse32_v_f32m4(sigmoid_result, ftt::riscv64::sigmoid_rvv(__riscv_vle32_v_f32m4(input, vl), vl), vl);
         for (Index j = 0; j < Index(vl); ++j) {
             const float exp_input = 87.f * float(i + j) / steps;
             const auto exp_ref = std::exp(-double(exp_input));

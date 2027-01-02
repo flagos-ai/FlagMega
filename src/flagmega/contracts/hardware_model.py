@@ -284,6 +284,8 @@ class HardwareModel:
     supported_backends: frozenset[str]
     compute: ComputeUnitSpec
     memory_hierarchy: tuple[MemoryTierSpec, ...]
+    isa_family: str | None = None
+    isa_profile: str | None = None
     features: frozenset[str] = frozenset()
     interconnect_gbps: float = 0.0
     calibration: CostCalibration = CostCalibration()
@@ -316,6 +318,8 @@ class HardwareModel:
             raise ValueError("Memory hierarchy must contain uniquely named tiers.")
         if self.interconnect_gbps != 0:
             _positive(self.interconnect_gbps, "Interconnect bandwidth")
+        if self.isa_profile is not None and not self.isa_family:
+            raise ValueError("Hardware model isa_profile requires isa_family.")
 
     def memory_tier(self, name: str) -> MemoryTierSpec:
         for tier in self.memory_hierarchy:

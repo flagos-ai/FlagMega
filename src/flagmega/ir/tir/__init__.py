@@ -22,6 +22,21 @@ from flagmega.ir.tir.execution.execution_kind import (
     kernel_execution_kind_for_call,
 )
 from flagmega.ir.tir.functional import T
+from flagmega.ir.tir.heterogeneous import (
+    ChannelBarrier,
+    ExecutionPlacement,
+    HeterogeneousDrain,
+    HeterogeneousLaunch,
+    HeterogeneousPlan,
+    HeterogeneousProgram,
+    KernelPhaseInvoke,
+    PipelineExchange,
+    ValueExchange,
+    WorkerCall,
+    WorkerFunction,
+    heterogeneous_source_hash,
+    verify_heterogeneous_programs,
+)
 from flagmega.ir.tir.kernels.kernel_definition import KernelDefinition
 from flagmega.ir.tir.kernels.kernel_dispatch import KernelDispatch, kernel_dispatch_for_call, kernel_dispatch_of
 from flagmega.ir.tir.kernels.kernel_invoke import KernelInvoke
@@ -93,6 +108,9 @@ __all__ = [
     "TIRInplaceTransferPartition",
     "KernelDefinition",
     "KernelInvoke",
+    "ChannelBarrier", "ExecutionPlacement", "HeterogeneousDrain", "HeterogeneousLaunch",
+    "HeterogeneousPlan", "HeterogeneousProgram", "KernelPhaseInvoke", "PipelineExchange", "ValueExchange",
+    "WorkerCall", "WorkerFunction", "heterogeneous_source_hash", "verify_heterogeneous_programs",
     "AliasInfo",
     "AliasKind",
     "Barrier",

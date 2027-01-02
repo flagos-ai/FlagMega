@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -127,7 +128,28 @@ def write_artifact(
         )
     if emit_executable and checkpoint is None and module.metadata.get("host_staging_tables") is not None:
         raise ArtifactError("Executable artifacts with host staging require a checkpoint to snapshot lookup tables.")
-    destination = Path(output_dir)
+    output = Path(output_dir)
+    staging = nullcontext(output)
+    if emit_executable and getattr(backend, "requires_atomic_publish", lambda _target: False)(target):
+        from flagmega.artifacts.package.atomic_publish import stage_executable
+
+        staging = stage_executable(output)
+    with staging as destination:
+        _write_artifact_contents(
+            module, destination, plan=plan, checkpoint=checkpoint, target=target, backend=backend,
+            emit_executable=emit_executable, emit_source=emit_source, options=options, dumper=dumper,
+            codegen_backend=codegen_backend, rdata_cache_dir=rdata_cache_dir, readonly_source=readonly_source,
+            require_reflink=require_reflink, expert_bank_manifest=expert_bank_manifest,
+            expert_bank_grid=expert_bank_grid, expert_bank_pins=expert_bank_pins,
+        )
+    return output
+
+
+def _write_artifact_contents(
+    module, destination, *, plan, checkpoint, target, backend, emit_executable, emit_source, options,
+    dumper, codegen_backend, rdata_cache_dir, readonly_source, require_reflink,
+    expert_bank_manifest, expert_bank_grid, expert_bank_pins,
+):
     destination.mkdir(parents=True, exist_ok=expert_bank_pins is None)
     bank = None if plan is None else plan.expert_bank
     bank_descriptor, bank_sections = _pack_expert_assets(

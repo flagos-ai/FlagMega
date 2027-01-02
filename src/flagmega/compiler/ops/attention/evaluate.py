@@ -14,7 +14,7 @@ from flagmega.ir.types import VectorType
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
-def _evaluate_paged_attention(cls, node, arguments, context, *, probability_rounding):
+def _evaluate_paged_attention(cls, node, arguments, context, *, probability_rounding, allow_committed_last_query=False):
     require_host_reference(node)
     query_type = tensor_of(context.types[cls.q.read(node.inputs)])
     result = paged_attention_scalar_value(
@@ -28,7 +28,8 @@ def _evaluate_paged_attention(cls, node, arguments, context, *, probability_roun
         probability_rounding=probability_rounding,
         softmax_block_size=node.attrs.get("softmax_block_size", 64),
         softmax_traversal=node.attrs.get("softmax_traversal", "forward"),
-        indices=arguments[3] if len(arguments) == 4 else None,
+        indices=arguments[3] if len(arguments) == 4 and not allow_committed_last_query else None,
+        allow_committed_last_query=allow_committed_last_query,
     )
     if isinstance(query_type.dtype, VectorType):
         from flagmega.ir.schemas.paged_attention_layout import pack_dim_from_scalar
@@ -48,6 +49,15 @@ def evaluate_paged_attention(cls, node, arguments, context):
     )
 
 
+@register_evaluator("nn.gated_paged_attention")
+def evaluate_gated_paged_attention(cls, node, arguments, context):
+    attended = _evaluate_paged_attention(
+        cls, node, arguments, context, probability_rounding=node.attrs.get("probability_rounding", "normalized"),
+        allow_committed_last_query=True,
+    )
+    return attended * context.torch.sigmoid(cls.gate.read(arguments))
+
+
 @register_evaluator_helper
 def paged_attention_scalar_value(
     query_value,
@@ -62,6 +72,7 @@ def paged_attention_scalar_value(
     softmax_block_size=64,
     softmax_traversal="forward",
     indices=None,
+    allow_committed_last_query=False,
 ):
     """Evaluate attention as scalar elements, independent of vector packing."""
 
@@ -85,7 +96,12 @@ def paged_attention_scalar_value(
         base_position = int(state.slot_mapping[0].item())
         if base_position < 0:
             raise EvaluationError("PagedAttention query chunk base must be non-negative.")
-        batches = ((0, 0, query_value.shape[0], base_position + query_value.shape[0]),)
+        tokens = query_value.shape[0]
+        if allow_committed_last_query and tokens == 1 and int(state.query_start_loc[0]) == 0:
+            chunk_rows = int(state.query_start_loc[1])
+            if chunk_rows > 1 and state.sequence_length == base_position + chunk_rows:
+                base_position = state.sequence_length - 1
+        batches = ((0, 0, tokens, base_position + tokens),)
     results = []
     for seq, begin, end, length in batches:
         keys, values = state.gather(layer_id=layer_id, length=length, sequence=seq)

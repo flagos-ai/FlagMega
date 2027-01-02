@@ -1,4 +1,5 @@
-recursive-include src/ftt/include *.h
+# Include the standalone FTT tree, including shared ISA bindings under ftt/arch/riscv64/.
+recursive-include src/ftt/include *.h *.inc
 include src/ftt/THIRD-PARTY-LICENSE
 include src/ftt/README.md
 include src/ftt/CMakeLists.txt

@@ -10,6 +10,7 @@ from typing import Any
 
 from flagmega.ir.core.model import Node
 from flagmega.ir.ops.core import construction_scope, definitions, register_op_listener
+from flagmega.ir.serde.constructors import checkpoint_constructor
 
 Metadata = Mapping[str, Any] | None
 
@@ -36,6 +37,10 @@ def _storage_transform_constructor(transform):
     return construct
 
 
+def _legacy_clamp(value, min_val=None, max_val=None, *, name=None, metadata=None):
+    return F.math.clamp(value, minimum=min_val, maximum=max_val, name=name, metadata=metadata)
+
+
 class _FunctionalNamespace(type):
     def __getattr__(owner, name):
         definitions()
@@ -43,7 +48,13 @@ class _FunctionalNamespace(type):
             value = vars(owner)[name]
             return value.__get__(None, owner) if isinstance(value, staticmethod) else value
         except KeyError:
-            transform = _STORAGE_TRANSFORMS.get((owner.__name__.removeprefix("_"), name))
+            namespace = owner.__name__.removeprefix("_")
+            if namespace == "nn" and name == "clamp":
+                return _legacy_clamp
+            migration = checkpoint_constructor(f"{namespace}.{name}", compatibility_surface=True)
+            if migration is not None:
+                return migration
+            transform = _STORAGE_TRANSFORMS.get((namespace, name))
             if transform is not None:
                 return _storage_transform_constructor(transform)
             raise AttributeError(name) from None

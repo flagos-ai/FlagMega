@@ -74,8 +74,12 @@ class Kernel(OpDefinition):
             raise IRVerificationError(f"tir.kernel requires attributes {sorted(required)}.", node_id=node.id)
         from flagmega.ir.core.model import type_device_domains
         from flagmega.ir.ops.core import get_definition
+        from flagmega.ir.tir.kernels.native_contracts import native_kernel_contract
 
         semantic_op = str(node.attrs["semantic_op"])
+        native = native_kernel_contract(semantic_op)
+        if native is not None:
+            native.verify(node, module)
         try:
             semantic_def = get_definition(semantic_op)
             allows_cross = bool(getattr(semantic_def, "cross_device_domain", False))

@@ -16,6 +16,7 @@ from flagmega.ir.ops.core import (
     op_definition,
 )
 from flagmega.ir.ops.nn.norm.norm_common import is_float_dtype, normalize_axis
+from flagmega.ir.types.data_type import DType
 from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.types.distributed_type import SBPBroadCast
 from flagmega.ir.types.type_pattern import is_tensor
@@ -36,12 +37,18 @@ class LayerNorm(OpDefinition):
     epsilon = attribute_parameter()
     use_mean = attribute_parameter(default=True)
     round_before_scale = attribute_parameter(default=False)
+    variance_mode = attribute_parameter(default="moments")
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
         attrs = super().normalize_attrs(attributes)
         if type(attrs["axis"]) is not int or float(attrs["epsilon"]) <= 0:
             raise IRSchemaError("LayerNorm requires an integer axis and positive epsilon.")
+        mode = attrs["variance_mode"]
+        if mode == "moments":
+            attrs.pop("variance_mode")
+        elif mode != "centered" or not attrs["use_mean"]:
+            raise IRSchemaError("Centered LayerNorm variance requires mean subtraction.")
         return attrs
 
     @classmethod
@@ -51,6 +58,10 @@ class LayerNorm(OpDefinition):
         axis = normalize_axis(attrs["axis"], value.rank)
         if not all(is_float_dtype(item.dtype) for item in (value, scale, bias)):
             raise IRSchemaError("LayerNorm requires floating-point operands.")
+        if attrs.get("variance_mode") == "centered" and any(
+            item.dtype != DType.FLOAT32 for item in (value, scale, bias)
+        ):
+            raise IRSchemaError("Centered LayerNorm currently requires scalar FP32 operands.")
         if scale.shape != value.shape[axis:] or bias.shape != scale.shape:
             raise IRSchemaError("LayerNorm scale and bias must match the normalized suffix.")
         if placement_of(*types) is not None and (

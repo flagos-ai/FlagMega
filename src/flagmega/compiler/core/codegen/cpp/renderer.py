@@ -61,11 +61,35 @@ from flagmega.errors import CodegenError
 from flagmega.ir import IRModule, verify_buffer_plan, verify_module
 
 
+def _template_isa(snapshot: Mapping[str, object] | None) -> tuple[str | None, str | None]:
+    if not isinstance(snapshot, Mapping):
+        return None, None
+    raw_family = snapshot.get("isa_family")
+    raw_profile = snapshot.get("isa_profile")
+    isa_family = str(raw_family) if isinstance(raw_family, str) and raw_family else None
+    isa_profile = str(raw_profile) if isinstance(raw_profile, str) and raw_profile else None
+    if isa_family is None:
+        return None, None
+    return isa_family, isa_profile
+
+
+def _capability_snapshot_for(
+    module: IRModule, architecture: str, capability_snapshot: Mapping[str, object] | None,
+) -> Mapping[str, object] | None:
+    snapshot = capability_snapshot or module.metadata.get("target_capability")
+    if isinstance(snapshot, Mapping):
+        return snapshot
+    return resolve_capability_snapshot(architecture) if architecture else None
+
+
 def describe_cpp_package(
     module: IRModule, *, config: CppCodegenConfig | None = None,
     capability_snapshot: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Extend the shared TIR descriptor with the C++ package's own facts."""
+    if module.heterogeneous_plans or module.heterogeneous_programs:
+        raise CodegenError("Generic codegen cannot emit heterogeneous TIR.", stage=module.stage)
+
 
     # The C++ device-function ABI passes one pointer per buffer and types every
     # formal from the ABI of the kernel call that binds it. The pooled calling
@@ -82,9 +106,24 @@ def describe_cpp_package(
         return describe(module, abi, active)
     registry = CppTemplateRegistry()
 
+    worker_policy = (
+        abi.target_platform == "cpu"
+        and module.metadata.get("execution_policy") == CPU_WORKER_EXECUTION_POLICY
+    )
+
     def resolve_templates(specs, platform, architecture):
-        templates = (CppKernelTemplateSpec(str(spec["kernel"]), str(spec["variant"]), platform, architecture)
-                     for spec in specs)
+        isa_family, isa_profile = (
+            (None, None)
+            if worker_policy
+            else _template_isa(_capability_snapshot_for(module, architecture, capability_snapshot))
+        )
+        templates = (
+            CppKernelTemplateSpec(
+                str(spec["kernel"]), str(spec["variant"]), platform, architecture,
+                isa_family=isa_family, isa_profile=isa_profile,
+            )
+            for spec in specs
+        )
         return tuple(registry.resolve(spec) if registry.available(spec) else None for spec in templates)
 
     descriptor = project_source_package(
@@ -169,12 +208,16 @@ def _describe_cpp_entry(module, descriptor, *, config: CppCodegenConfig, capabil
     worker_count = int(module.metadata.get("worker_count", 0))
     if worker_execution:
         _validate_cpu_worker_entry(descriptor, module.stage)
+    snapshot = _capability_snapshot_for(module, architecture, capability_snapshot)
+    isa_family, isa_profile = (None, None) if worker_execution else _template_isa(snapshot)
     specs = tuple(
         CppKernelTemplateSpec(
             str(value["kernel"]),
             str(value["variant"]),
             "cpu_worker" if worker_execution else (platform or None),
             architecture or None,
+            isa_family=isa_family,
+            isa_profile=isa_profile,
         )
         for value in descriptor.get("kernel_template_specs", ())
     )
@@ -195,9 +238,6 @@ def _describe_cpp_entry(module, descriptor, *, config: CppCodegenConfig, capabil
     # The flat SME ISA and FIFO count waits are an ivcore11 capability.
     from types import SimpleNamespace
 
-    snapshot = capability_snapshot or module.metadata.get("target_capability")
-    if not isinstance(snapshot, Mapping):
-        snapshot = resolve_capability_snapshot(architecture)
     if snapshot is None:
         raise CodegenError(f"No registered C++ capability for {architecture!r}.")
     capability = SimpleNamespace(**snapshot)
