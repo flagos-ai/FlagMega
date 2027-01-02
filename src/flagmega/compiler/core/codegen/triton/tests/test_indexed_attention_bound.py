@@ -117,3 +117,93 @@ def test_trims_after_actual_last_visible_index(tmp_path, platform, architecture,
         [sys.executable, str(path)], env={**os.environ, "TRITON_INTERPRET": "1"}, capture_output=True, text=True,
     )
     assert completed.returncode == 0, completed.stderr
+
+
+def test_c220_indexed_split_kv_bound_is_split_local(tmp_path):
+    pytest.importorskip("triton")
+    pytest.importorskip("torch")
+    registry = TritonTemplateRegistry()
+    common = dict(
+        family="ragged_paged_attention", query="q", cache="cache", indices="indices", slots="slots", pages="pages",
+        output="output", query_offset="head * 32 + dim", output_offset="head * 32 + dim", index_offset="begin + row",
+        index_width=2051, index_scan_tile=256, index_scan_offset="scan_position", width=32, tile_d=32, tile_kv=32,
+        storage_rows=16, block=16, page_width=2, sequences=1, heads=1, query_heads=2, layer=0, layers=1,
+        online=False, is_ragged_state=False, quantized_cache=False, scale=0.125, query_dtype="tl.float32",
+        num_splits=3, split_pad=4, merge_tile=32, merge_tiles=1,
+        gqa_partial_m="partial_m", gqa_partial_l="partial_l", gqa_partial_acc="partial_acc",
+    )
+    ctx = {"distributed_entry": False, "dynamic_execution": True, "num_warps": 4, "mesh_hierarchy": (1,)}
+    ref = registry.render_kernel(
+        KernelTemplateSpec("ragged_paged_attention", "portable", "ascend", "c220"),
+        {**ctx, "render_calls": [{**common, "variant": "portable", "symbol": "attend_ref",
+                                  "signature": "q, cache, indices, slots, pages, output"}]},
+    ).source
+    split_kv = registry.render_kernel(
+        KernelTemplateSpec("ragged_paged_attention", "c220_indexed_split_kv", "ascend", "c220"),
+        {**ctx, "render_calls": [{**common, "variant": "c220_indexed_split_kv", "native_phase": "split_kv",
+                                  "symbol": "attend_split_kv",
+                                  "signature": "q, cache, indices, slots, pages, partial_m, partial_l, partial_acc"}]},
+    ).source
+    merge_kv = registry.render_kernel(
+        KernelTemplateSpec("ragged_paged_attention", "c220_indexed_split_kv", "ascend", "c220"),
+        {**ctx, "render_calls": [{**common, "variant": "c220_indexed_split_kv", "native_phase": "merge_kv",
+                                  "symbol": "attend_merge_kv",
+                                  "signature": "partial_m, partial_l, partial_acc, output"}]},
+    ).source
+    assert "scan_position = scan_chunk * 256 + scan_lane" in split_kv
+    assert "(((scan_position // 32) % 3) == split)" in split_kv
+
+    source = "\n".join([
+        dedent("""
+            import torch
+            import triton
+            import triton.language as tl
+            from triton.runtime import interpreter
+
+            original_patch_lang_tensor = interpreter._patch_lang_tensor
+
+            def patch_lang_tensor(tensor, *args, **kwargs):
+                original_patch_lang_tensor(tensor, *args, **kwargs)
+                tensor.__index__ = lambda value: int(value.handle.data.item())
+
+            interpreter._patch_lang_tensor = patch_lang_tensor
+        """),
+        ref,
+        split_kv,
+        merge_kv,
+        dedent("""
+            generator = torch.Generator().manual_seed(409)
+            q = torch.randn((1, 2, 32), generator=generator)
+            cache = torch.randn((2, 1, 2, 16, 1, 32), generator=generator).half()
+            slots = torch.tensor([20], dtype=torch.int32)
+            pages = torch.tensor([1, 0], dtype=torch.int32)
+
+            # Single visible slot at 2050 belongs to tile 64 -> split 1 (64 % 3 == 1); splits 0 and 2 stay empty.
+            indices = torch.full((2051,), -1, dtype=torch.int32)
+            indices[2050] = 20
+            partial_m = torch.empty((2, 3), dtype=torch.float32)
+            partial_l = torch.empty((2, 3), dtype=torch.float32)
+            partial_acc = torch.empty((2, 3, 32), dtype=torch.float32)
+            baseline, merged = torch.empty_like(q), torch.empty_like(q)
+            attend_ref[(2,)](q, cache, indices, slots, pages, baseline)
+            attend_split_kv[(6,)](q, cache, indices, slots, pages, partial_m, partial_l, partial_acc)
+            attend_merge_kv[(2,)](partial_m, partial_l, partial_acc, merged)
+            assert torch.all(partial_l[:, 0] == 0.0) and torch.all(partial_l[:, 2] == 0.0)
+            assert torch.all(torch.isneginf(partial_m[:, 0])) and torch.all(torch.isneginf(partial_m[:, 2]))
+            assert torch.all(partial_l[:, 1] > 0.0)
+            torch.testing.assert_close(merged, baseline, rtol=1e-5, atol=1e-5)
+
+            # Scattered + duplicate visible slots across all splits match the reference.
+            indices[3], indices[17], indices[529] = 20, 4, 20
+            attend_ref[(2,)](q, cache, indices, slots, pages, baseline)
+            attend_split_kv[(6,)](q, cache, indices, slots, pages, partial_m, partial_l, partial_acc)
+            attend_merge_kv[(2,)](partial_m, partial_l, partial_acc, merged)
+            torch.testing.assert_close(merged, baseline, rtol=1e-5, atol=1e-5)
+        """),
+    ])
+    path = tmp_path / "c220_split_kv_bound.py"
+    path.write_text(source)
+    completed = subprocess.run(
+        [sys.executable, str(path)], env={**os.environ, "TRITON_INTERPRET": "1"}, capture_output=True, text=True,
+    )
+    assert completed.returncode == 0, completed.stderr

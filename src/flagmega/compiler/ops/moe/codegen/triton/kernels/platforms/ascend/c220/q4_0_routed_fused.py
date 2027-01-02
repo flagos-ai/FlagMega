@@ -126,26 +126,27 @@ def routed_q4_0_gate_up_split_k(
     _assert_routes_in_range(ids, EXPERTS, IDS_STRIDE, ROUTES)
 
     hoist_lo, hoist_hi = _load_routed_x(source, K, SOURCE_FEATURE_STRIDE)
-    task = tl.program_id(0)
-    bank_id = task & 1
-    t = task >> 1
-    route = t % ROUTES
-    tile_idx = (t // ROUTES) % n_tiles
-    split = t // (ROUTES * n_tiles)
-    expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
-    rows = tile_idx * TILE_N + tl.arange(0, TILE_N)
-    base = partials + ((bank_id * K_SPLITS + split) * ROUTES + route) * WIDTH + rows
-    if bank_id == 0:
-        out = _routed_bank_split_dot(
-            gate + expert * GATE_EXPERT_STRIDE, hoist_lo, hoist_hi, tile_idx, split,
-            WIDTH, K, TILE_N, K_SPLITS, GROUPS,
-        )
-    else:
-        out = _routed_bank_split_dot(
-            up + expert * UP_EXPERT_STRIDE, hoist_lo, hoist_hi, tile_idx, split,
-            WIDTH, K, TILE_N, K_SPLITS, GROUPS,
-        )
-    tl.store(base, out)
+    total_tasks: tl.constexpr = 2 * ROUTES * n_tiles * K_SPLITS
+    for task in tl.range(tl.program_id(0), total_tasks, tl.num_programs(0)):
+        bank_id = task & 1
+        t = task >> 1
+        route = t % ROUTES
+        tile_idx = (t // ROUTES) % n_tiles
+        split = t // (ROUTES * n_tiles)
+        expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
+        rows = tile_idx * TILE_N + tl.arange(0, TILE_N)
+        base = partials + ((bank_id * K_SPLITS + split) * ROUTES + route) * WIDTH + rows
+        if bank_id == 0:
+            out = _routed_bank_split_dot(
+                gate + expert * GATE_EXPERT_STRIDE, hoist_lo, hoist_hi, tile_idx, split,
+                WIDTH, K, TILE_N, K_SPLITS, GROUPS,
+            )
+        else:
+            out = _routed_bank_split_dot(
+                up + expert * UP_EXPERT_STRIDE, hoist_lo, hoist_hi, tile_idx, split,
+                WIDTH, K, TILE_N, K_SPLITS, GROUPS,
+            )
+        tl.store(base, out)
 
 
 @triton.jit
@@ -175,27 +176,28 @@ def routed_q4_0_down_route_partials(
     k_groups: tl.constexpr = K // 32
     _assert_routes_in_range(ids, EXPERTS, IDS_STRIDE, ROUTES)
 
-    task = tl.program_id(0)
-    route = task % ROUTES
-    tile = task // ROUTES
-    expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
-    score = tl.load(scores + route * SCORES_STRIDE).to(tl.float32)
-    bank = weight + expert * WEIGHT_EXPERT_STRIDE
-    scales = (bank + WIDTH * (K // 2)).to(tl.pointer_type(tl.float16))
-    x_lo, x_hi = _load_routed_x(source + route * SOURCE_ROUTE_STRIDE, K, SOURCE_FEATURE_STRIDE)
     cols = tl.arange(0, TILE_N)
     lane = tl.arange(0, GROUPS * 16)
     group_lanes = tl.arange(0, GROUPS)
-    acc = tl.zeros((GROUPS, TILE_N), tl.float32)
-    for start in tl.range(0, k_groups, GROUPS):
-        block = tile * k_groups + start
-        ci = tl.load(bank + block * (16 * TILE_N) + lane[:, None] * TILE_N + cols[None, :]).to(tl.int16)
-        scale = tl.load(scales + block * TILE_N + group_lanes[:, None] * TILE_N + cols[None, :]).to(tl.float32)
-        lo = _slice_grouped_2d(x_lo, start, GROUPS).reshape((GROUPS * 16,))
-        hi = _slice_grouped_2d(x_hi, start, GROUPS).reshape((GROUPS * 16,))
-        products = tl.fma(((ci >> 4) - 8).to(tl.float32), hi[:, None], ((ci & 15) - 8).to(tl.float32) * lo[:, None])
-        acc = tl.fma(tl.sum(products.reshape((GROUPS, 16, TILE_N)), axis=1), scale, acc)
-    tl.store(partials + (tile * ROUTES + route) * TILE_N + cols, tl.sum(acc, axis=0) * score)
+    total_tasks: tl.constexpr = ROUTES * (WIDTH // TILE_N)
+    for task in tl.range(tl.program_id(0), total_tasks, tl.num_programs(0)):
+        route = task % ROUTES
+        tile = task // ROUTES
+        expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
+        score = tl.load(scores + route * SCORES_STRIDE).to(tl.float32)
+        bank = weight + expert * WEIGHT_EXPERT_STRIDE
+        scales = (bank + WIDTH * (K // 2)).to(tl.pointer_type(tl.float16))
+        x_lo, x_hi = _load_routed_x(source + route * SOURCE_ROUTE_STRIDE, K, SOURCE_FEATURE_STRIDE)
+        acc = tl.zeros((GROUPS, TILE_N), tl.float32)
+        for start in tl.range(0, k_groups, GROUPS):
+            block = tile * k_groups + start
+            ci = tl.load(bank + block * (16 * TILE_N) + lane[:, None] * TILE_N + cols[None, :]).to(tl.int16)
+            scale = tl.load(scales + block * TILE_N + group_lanes[:, None] * TILE_N + cols[None, :]).to(tl.float32)
+            lo = _slice_grouped_2d(x_lo, start, GROUPS).reshape((GROUPS * 16,))
+            hi = _slice_grouped_2d(x_hi, start, GROUPS).reshape((GROUPS * 16,))
+            products = tl.fma(((ci >> 4) - 8).to(tl.float32), hi[:, None], ((ci & 15) - 8).to(tl.float32) * lo[:, None])
+            acc = tl.fma(tl.sum(products.reshape((GROUPS, 16, TILE_N)), axis=1), scale, acc)
+        tl.store(partials + (tile * ROUTES + route) * TILE_N + cols, tl.sum(acc, axis=0) * score)
 
 
 @triton.jit

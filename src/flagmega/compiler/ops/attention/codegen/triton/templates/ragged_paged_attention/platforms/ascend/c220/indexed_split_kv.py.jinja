@@ -19,7 +19,7 @@ def {{ name }}({{ call.signature }}):
 {% else %}
     prefix = tl.load({{ call.slots }}).to(tl.int32) + 1
 {% endif %}
-{{ index_bound(call, split=false) }}
+{{ index_bound(call, split=false, split_filter=true) }}
     query_value = tl.load({{ call.query }} + ({{ call.query_offset }}), dim < {{ call.width }}, other=0.0).to(tl.float32)
     maximum = -float("inf")
     denominator = 0.0

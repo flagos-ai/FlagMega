@@ -245,7 +245,11 @@ def simplify_tiled_affine_offset(expression: str, index_var: str, base_var: str,
         if (divisor := _is_var_divmod(node, index_var, ast.Mod, tile)) is not None:
             changed = True
             q = ast.BinOp(ast.Name(base_var, ast.Load()), ast.FloorDiv(), ast.Constant(divisor))
-            return ast.BinOp(ast.Name(index_var, ast.Load()), ast.Sub(), ast.BinOp(q, ast.Mult(), ast.Constant(divisor)))
+            return ast.BinOp(
+                ast.Name(index_var, ast.Load()),
+                ast.Sub(),
+                ast.BinOp(q, ast.Mult(), ast.Constant(divisor)),
+            )
         if isinstance(node, ast.BinOp):
             return ast.BinOp(rewrite(node.left), node.op, rewrite(node.right))
         if isinstance(node, ast.UnaryOp):
