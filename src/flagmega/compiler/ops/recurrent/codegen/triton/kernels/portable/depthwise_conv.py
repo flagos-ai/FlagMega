@@ -33,10 +33,7 @@ def _depthwise_state_conv_step1(
     for tap in tl.static_range(0, KERNEL):
         index = (tap + KERNEL - 1) % KERNEL if CURRENT_FIRST else tap
         pos = index * DILATION - HISTORY_SIZE
-        if pos < 0:
-            value = tl.sum(tl.where(h_idx[None, :] == (pos + HISTORY_SIZE), h, 0.0), axis=1)
-        else:
-            value = x_cur
+        value = tl.sum(tl.where(h_idx[None, :] == (pos + HISTORY_SIZE), h, 0.0), axis=1) if pos < 0 else x_cur
         weight = tl.sum(tl.where(w_idx[None, :] == index, w, 0.0), axis=1)
         if ROUND_PRODUCTS:
             result += (value * weight).to(DTYPE).to(tl.float32)
