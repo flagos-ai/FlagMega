@@ -55,4 +55,4 @@ def test_ascend_c220_fp32_indexed_attention_splits_kv(tmp_path):
     phases = [kernel for kernel in kernels if "indexed_attention" in kernel["calls"]]
     candidates = {selection.candidate_id for selection in result.selections}
     assert "tir.ragged_paged_attention.c220_indexed_split_kv" in candidates
-    assert [kernel["grid"] for kernel in phases] == [[48, 1, 1], [32, 1, 1]]
+    assert [kernel["grid"] for kernel in phases] == [[48, 1, 1], [16, 1, 1]]

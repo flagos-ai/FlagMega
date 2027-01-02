@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Explicit owner-local broadcasting, preserving outer/vector units."""
 
+import re
 from math import prod
 
 from flagmega.compiler.core.codegen.triton.families.bindings.common import (
@@ -21,6 +22,22 @@ from flagmega.ir import Node
 from flagmega.ir.fusion.op_fusion import has_ops
 from flagmega.ir.ops.tensors.broadcast_to import BroadcastTo
 from flagmega.ir.types.distributed_inference import tensor_of
+
+
+_ROW_SLICE_RE = re.compile(r"^offsets // (\d+) \* (\d+) \+ offsets % (\d+)(?: \+ (\d+))?$")
+
+
+def contiguous_slice_offset(expr: str, tile: int) -> str:
+    match = _ROW_SLICE_RE.match(expr.strip())
+    if not match:
+        return expr
+    width, stride, mod_width, col = (int(g) if g is not None else 0 for g in match.groups())
+    if width != mod_width or width <= 0 or tile <= 0 or width % tile != 0:
+        return expr
+    delta = stride - width
+    prefix = f"start // {width} * ({delta}) + " if delta else ""
+    suffix = f" + {col}" if col else ""
+    return f"{prefix}offsets{suffix}"
 
 
 @register_builtin_family_encoder('broadcast_to')

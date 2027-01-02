@@ -176,21 +176,27 @@ def _tiled_planar_q4_0_tile(weight, x_lo, x_hi_delta, bias, tile, col_start,
             products = tl.fma(packed, lo[:, :, None], high_code * hi[:, :, None])
             acc = tl.fma(tl.sum(products, axis=1) + correction[:, None], scale, acc)
         return tl.sum(acc, axis=0)
-    EXPAND_SCALES: tl.constexpr = WIDTH < 128
-    acc = tl.zeros((groups * 16, WIDTH), tl.float32) if EXPAND_SCALES else tl.zeros((groups, WIDTH), tl.float32)
+    if blocks == groups:
+        block = block_base
+        codes = tl.load(code_base + block * (16 * TILE_N) + code_lanes[:, None] * TILE_N + cols[None, :]).to(tl.int16)
+        scale = tl.load(scales + block * TILE_N + group_lanes[:, None] * TILE_N + cols[None, :]).to(tl.float32)
+        lo = x_lo.reshape((groups * 16,))
+        hi = x_hi_delta.reshape((groups * 16,))
+        products = tl.fma(
+            ((codes >> 4) - 8).to(tl.float32), hi[:, None], ((codes & 15) - 8).to(tl.float32) * lo[:, None]
+        )
+        return tl.sum(tl.sum(tl.reshape(products, (groups, 16, WIDTH)), axis=1) * scale, axis=0)
+    acc = tl.zeros((groups, WIDTH), tl.float32)
     for group in tl.range(0, blocks, groups, num_stages=STAGES if STAGES > 0 else None):
         block = block_base + group
         codes = tl.load(code_base + block * (16 * TILE_N) + code_lanes[:, None] * TILE_N + cols[None, :]).to(tl.int16)
         scale = tl.load(scales + block * TILE_N + group_lanes[:, None] * TILE_N + cols[None, :]).to(tl.float32)
         lo = _slice_planar_2d(x_lo, group, groups, 16).reshape((groups * 16,))
         hi = _slice_planar_2d(x_hi_delta, group, groups, 16).reshape((groups * 16,))
-        products = ((codes & 15) - 8).to(tl.float32) * lo[:, None]
-        products = tl.fma(((codes >> 4) - 8).to(tl.float32), hi[:, None], products)
-        if EXPAND_SCALES:
-            expanded = tl.reshape(tl.broadcast_to(scale[:, None, :], (groups, 16, WIDTH)), (groups * 16, WIDTH))
-            acc = tl.fma(products, expanded, acc)
-        else:
-            acc = tl.fma(tl.sum(tl.reshape(products, (groups, 16, WIDTH)), axis=1), scale, acc)
+        products = tl.fma(
+            ((codes >> 4) - 8).to(tl.float32), hi[:, None], ((codes & 15) - 8).to(tl.float32) * lo[:, None]
+        )
+        acc = tl.fma(tl.sum(tl.reshape(products, (groups, 16, WIDTH)), axis=1), scale, acc)
     return tl.sum(acc, axis=0)
 
 

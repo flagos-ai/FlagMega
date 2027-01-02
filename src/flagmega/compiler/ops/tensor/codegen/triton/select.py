@@ -249,24 +249,23 @@ def tensor_transform_call(raw):
         if raw["parameters"].get("corex_tensor_tiles") is True
         else {}
     )
+    from flagmega.compiler.ops.tensor.codegen.triton.bindings.broadcast import contiguous_slice_offset
+    out_tile = fixed_tile or raw["parameters"].get("task_mapping", {}).get("tile_size", tile)
+    src_off = emit_local_scalar_offset(
+        input_abi, coordinates, lane_coordinate=domain["lane_coordinate"], bounded_vars=domain.get("bounded_vars"))
     return {
         **({"tile_task": True} if "task_mapping" in raw["parameters"] else {}),
         **corex_fields,
         **({"task_partition": fixed_tensor_partition(domain["capacity"], fixed_tile)} if fixed_tile else {}),
-        "source": _pointer(source),
-        "result": _pointer(result),
-        "capacity": domain["capacity"],
+        "source": _pointer(source), "result": _pointer(result), "capacity": domain["capacity"],
         **({"active_elements": _active_prefix_size(output_abi, None, scale=output_abi["scalar_lane_count"])}
            if output_abi.get("active_shape_data") else {}),
-        "active": domain["active"],
-        "input_active": " & ".join(masks) or "True",
-        "source_offset": emit_local_scalar_offset(
-            input_abi, coordinates, lane_coordinate=domain["lane_coordinate"], bounded_vars=domain.get("bounded_vars")),
+        "active": domain["active"], "input_active": " & ".join(masks) or "True",
+        "source_offset": contiguous_slice_offset(src_off, out_tile),
         "result_offset": emit_local_scalar_offset(
             output_abi, domain["local_coordinates"], lane_coordinate=domain["lane_coordinate"],
             bounded_vars=domain.get("bounded_vars")),
-        "pad_value": _transform_fill(input_abi, attrs.get("pad_value", 0)),
-        "tile": fixed_tile or raw["parameters"].get("task_mapping", {}).get("tile_size", tile),
+        "pad_value": _transform_fill(input_abi, attrs.get("pad_value", 0)), "tile": out_tile,
     }
 
 

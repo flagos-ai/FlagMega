@@ -15,6 +15,28 @@ def {{ call.symbol }}({{ call.signature }}):
     _softmax_topk({{ call.logits }}, {{ call.indices }}, {{ call.weights }}, _fm_expert, _fm_route,
                   {{ call.per_group }}, {{ call.topk }}, {{ call.route_tile }},
                   {{ "True" if call.normalize else "False" }}, {{ call.weight_scale }})
+{% elif call.group_count == 1 and not call.bias and call.score_fn == "softmax" %}
+    _fm_expert = tl.arange(0, {{ call.expert_tile }})
+    _fm_valid = _fm_expert < {{ call.per_group }}
+    _fm_scores = tl.load({{ call.logits }}, _fm_valid, other=-float("inf")).to(tl.float32)
+    _fm_peak = tl.max(_fm_scores, 0)
+    _fm_exp = tl.where(_fm_valid, tl.exp(_fm_scores - _fm_peak), 0.0)
+    _fm_scores = _fm_exp / tl.sum(_fm_exp, 0)
+    _fm_total = 0.0
+    for _fm_route in tl.static_range({{ call.topk }}):
+        _fm_masked = tl.where(_fm_valid, _fm_scores, -float("inf"))
+        _fm_selected = tl.argmax(_fm_masked, 0).to(tl.int32)
+        _fm_weight = tl.max(_fm_masked, 0)
+        _fm_valid &= _fm_expert != _fm_selected
+        _fm_total += _fm_weight
+        tl.store({{ call.indices }}, _fm_selected)
+        tl.store({{ call.weights }}, _fm_weight{{ " * " ~ call.weight_scale if not call.normalize else "" }})
+{% if call.normalize %}
+    _fm_route = tl.arange(0, {{ call.route_tile }})
+    _fm_valid_route = _fm_route < {{ call.topk }}
+    _fm_weight = tl.load({{ call.weights }}, _fm_valid_route, other=0)
+    tl.store({{ call.weights }}, _fm_weight / tl.where(_fm_total != 0.0, _fm_total, 1.0) * {{ call.weight_scale }}, _fm_valid_route)
+{% endif %}
 {% else %}
     _fm_group = tl.arange(0, {{ call.group_tile }})
     _fm_lane = tl.arange(0, {{ call.expert_tile }})

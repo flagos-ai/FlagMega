@@ -9,6 +9,37 @@ import triton.language as tl
 
 
 @triton.jit
+def _ple_short_conv_step1(
+    source_ptr, weight_ptr, history_ptr, result_ptr, updated_ptr,
+    channel, valid, DTYPE: tl.constexpr, ROUND_BEFORE_ACTIVATION: tl.constexpr,
+):
+    x_cur = tl.load(source_ptr + channel, valid, 0).to(tl.float32)
+    w_idx = tl.arange(0, 4)
+    w = tl.load(weight_ptr + channel[:, None] * 4 + w_idx[None, :], valid[:, None], 0).to(tl.float32)
+    h_idx = tl.arange(0, 16)
+    h_mask = valid[:, None] & (h_idx[None, :] < 9)
+    h = tl.load(history_ptr + channel[:, None] * 9 + h_idx[None, :], h_mask, 0).to(tl.float32)
+    t0 = tl.sum(tl.where(h_idx[None, :] == 0, h, 0.0), axis=1)
+    t1 = tl.sum(tl.where(h_idx[None, :] == 3, h, 0.0), axis=1)
+    t2 = tl.sum(tl.where(h_idx[None, :] == 6, h, 0.0), axis=1)
+    w0 = tl.sum(tl.where(w_idx[None, :] == 0, w, 0.0), axis=1)
+    w1 = tl.sum(tl.where(w_idx[None, :] == 1, w, 0.0), axis=1)
+    w2 = tl.sum(tl.where(w_idx[None, :] == 2, w, 0.0), axis=1)
+    w3 = tl.sum(tl.where(w_idx[None, :] == 3, w, 0.0), axis=1)
+    res = tl.fma(t0, w0, tl.fma(t1, w1, tl.fma(t2, w2, x_cur * w3)))
+    if ROUND_BEFORE_ACTIVATION:
+        res = res.to(DTYPE).to(tl.float32)
+    tl.store(result_ptr + channel, res * tl.sigmoid(res), valid)
+    h_next = tl.load(
+        history_ptr + channel[:, None] * 9 + (h_idx[None, :] + 1),
+        valid[:, None] & (h_idx[None, :] < 8),
+        0,
+    ).to(tl.float32)
+    upd = tl.where(h_idx[None, :] == 8, x_cur[:, None], h_next)
+    tl.store(updated_ptr + channel[:, None] * 9 + h_idx[None, :], upd, h_mask)
+
+
+@triton.jit
 def depthwise_state_convolution_kernel(
     source_ptr,
     weight_ptr,
@@ -38,6 +69,20 @@ def depthwise_state_convolution_kernel(
 ):
     channel = tl.program_id(0) * 64 + tl.arange(0, 64)
     valid = channel < CHANNELS
+    if (
+        not TRANSACTIONAL_VERIFY and not ROUND_PRODUCTS and not CURRENT_FIRST
+        and KERNEL == 4 and HISTORY_SIZE == 9 and DILATION == 3
+        and HISTORY_STRIDE_0 == 9 and HISTORY_STRIDE_1 == 1
+        and UPDATED_STRIDE_0 == 9 and UPDATED_STRIDE_1 == 1
+        and SOURCE_STRIDE_1 == 1 and RESULT_STRIDE_1 == 1
+        and WEIGHT_STRIDE_0 == 4 and WEIGHT_STRIDE_LAST == 1
+    ):
+        if tokens == 1:
+            _ple_short_conv_step1(
+                source_ptr, weight_ptr, history_ptr, result_ptr, updated_ptr,
+                channel, valid, DTYPE, ROUND_BEFORE_ACTIVATION,
+            )
+            return
     for token in tl.range(0, tokens):
         result = tl.full((64,), 0.0, tl.float32)
         for tap in tl.static_range(0, KERNEL):

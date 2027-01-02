@@ -3,6 +3,15 @@
 # ascend/c220 implementations and schedule rules for matmul operators.
 
 [[implementations]]
+id = "tir.dense_matmul.ascend_scalar_dot_bk2048"
+family = "dense_matmul"
+variant = "gemv"
+priority = 285
+parameters = { block_k = 2048, tile_n = 1 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", maximum_local_output_extent = 1, requires_full_reduction_tiles = true }
+facts = { portable_triton = true }
+
+[[implementations]]
 id = "tir.dense_matmul.ascend_rounded_gemv"
 family = "dense_matmul"
 variant = "warp_gemv"
