@@ -40,7 +40,7 @@ jobs:
           FLAGMEGA_DOCS_GITHUB_REF: ${{ github.sha }}
       - uses: actions/configure-pages@v5
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         with:
           path: site
