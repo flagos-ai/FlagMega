@@ -182,3 +182,51 @@ def test_ascend_prepare_q4_fp8_preserves_nan():
     result = out.cpu()
     assert torch.isnan(result[3]).item()
     assert torch.isfinite(result[32:]).all().item()
+
+
+@pytest.mark.parametrize("current_first", [False, True])
+@pytest.mark.parametrize("in_place", [False, True])
+def test_ascend_depthwise_conv_step1_successive_and_inplace(current_first, in_place):
+    import torch
+    import torch_npu  # noqa: F401
+    import triton.language as tl
+
+    from flagmega.compiler.ops.recurrent.codegen.triton.kernels.portable.depthwise_conv import (
+        depthwise_state_convolution_kernel,
+    )
+
+    device = "npu:0"
+    gen = torch.Generator().manual_seed(41)
+    channels, kernel, dilation = 130, 4, 1
+    history_size = (kernel - 1) * dilation
+    weight = torch.randn((channels, kernel), generator=gen, dtype=torch.float32)
+    history = torch.randn((channels, history_size), generator=gen, dtype=torch.float32)
+    w_dev = weight.to(device)
+    hist_dev = history.clone().to(device)
+    ref_hist = history.clone()
+
+    for _ in range(2):
+        src = torch.randn((1, channels), generator=gen, dtype=torch.float32)
+        src_dev = src.to(device)
+        out_dev = torch.empty((1, channels), device=device, dtype=torch.float32)
+        upd_dev = hist_dev if in_place else torch.empty_like(hist_dev)
+        grid = ((channels + 63) // 64,)
+        depthwise_state_convolution_kernel[grid](
+            src_dev, w_dev, hist_dev, out_dev, upd_dev, 1,
+            channels, history_size, kernel, dilation,
+            history_size, 1, history_size, 1, channels, 1, kernel, 1, channels, 1,
+            tl.float32, False, False, current_first,
+        )
+        torch.npu.synchronize()
+
+        window = torch.cat((ref_hist, src.T), dim=1)
+        taps = [window[:, (t + kernel - 1) % kernel if current_first else t] for t in range(kernel)]
+        expected_out = sum(
+            taps[t] * weight[:, (t + kernel - 1) % kernel if current_first else t] for t in range(kernel)
+        ).unsqueeze(0)
+        expected_out = expected_out * torch.sigmoid(expected_out)
+        expected_hist = window[:, 1:].clone()
+        torch.testing.assert_close(out_dev.cpu(), expected_out, rtol=1e-5, atol=1e-5)
+        torch.testing.assert_close(upd_dev.cpu(), expected_hist, rtol=0.0, atol=0.0)
+        hist_dev = upd_dev
+        ref_hist = expected_hist

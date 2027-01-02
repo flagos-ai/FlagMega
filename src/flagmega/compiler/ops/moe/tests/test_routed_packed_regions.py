@@ -72,3 +72,54 @@ def test_ascend_c220_q4_0_routed_expert_regions(tmp_path):
     assert "routed_q4_0_gate_up_reduce_silu" in source
     assert "routed_q4_0_down_route_partials" in source
     assert "routed_q4_0_down_reduce" in source
+
+
+def test_moe_route_rejects_fully_masked_row(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from textwrap import dedent
+
+    pytest.importorskip("triton")
+    pytest.importorskip("torch")
+    from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+
+    registry = TritonTemplateRegistry()
+    call = dict(
+        family="moe_route", variant="portable", symbol="route_kernel",
+        signature="logits_ptr, indices_ptr, weights_ptr",
+        logits="logits_ptr + _fm_token * 2 + _fm_expert",
+        indices="indices_ptr + _fm_token * 2 + _fm_route",
+        weights="weights_ptr + _fm_token * 2 + _fm_route",
+        group_count=1, per_group=2, expert_tile=4, route_tile=4,
+        topk=2, topk_group=1, group_tile=1, score_fn="softmax",
+        bias=None, normalize=True, weight_scale=1.0, group_score="max",
+    )
+    rendered = registry.render_kernel(
+        KernelTemplateSpec("moe_route", "portable", "generic", None),
+        {"render_calls": [call], "distributed_entry": False, "dynamic_execution": True,
+         "num_warps": 4, "mesh_hierarchy": (1,)},
+    ).source
+    script = "\n".join([
+        "import torch\nimport triton\nimport triton.language as tl\n",
+        rendered,
+        dedent("""
+            logits = torch.tensor([[-float("inf"), -float("inf")], [1.0, 2.0]], dtype=torch.float32)
+            indices = torch.full((2, 2), -1, dtype=torch.int32)
+            weights = torch.full((2, 2), -1.0, dtype=torch.float32)
+            route_kernel[(2,)](logits, indices, weights)
+            # Fully masked row emits out-of-range sentinel (per_group=2) and zero weights, not duplicate IDs.
+            assert indices[0].tolist() == [2, 2], indices[0].tolist()
+            assert weights[0].tolist() == [0.0, 0.0], weights[0].tolist()
+            # Valid row selects experts in descending probability order with normalized weights.
+            assert indices[1].tolist() == [1, 0], indices[1].tolist()
+            probs = torch.softmax(logits[1], dim=0)
+            torch.testing.assert_close(weights[1], probs[[1, 0]], rtol=1e-5, atol=1e-5)
+        """),
+    ])
+    path = tmp_path / "moe_route_masked.py"
+    path.write_text(script)
+    completed = subprocess.run(
+        [sys.executable, str(path)], env={**os.environ, "TRITON_INTERPRET": "1"}, capture_output=True, text=True,
+    )
+    assert completed.returncode == 0, completed.stderr

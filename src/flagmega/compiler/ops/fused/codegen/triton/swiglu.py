@@ -104,7 +104,7 @@ def propose_q4_0_swiglu_region(node: Node, context, _hint: Mapping[str, object])
 
 @register_builtin_family_encoder("q4_0_swiglu")
 def q4_0_swiglu_call(raw) -> dict[str, object]:
-    from flagmega.compiler.ops.matmul.codegen.triton.bindings.platforms.ascend.c220.vocab import (
+    from flagmega.compiler.core.codegen.triton.families.platforms.ascend.c220.geometry import (
         prep_fp8_schedule,
         split_k_group_tile,
     )

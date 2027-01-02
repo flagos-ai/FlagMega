@@ -123,3 +123,28 @@ def ascend_planar_q4_parameters(width: int, k: int, vector_cores: int, *, hardwa
         elif width % 16 == 0 and width // 16 >= wide_min_tasks:
             parameters.update(planar_q4_tile_n=16, planar_q4_loop_stages=1)
     return parameters
+
+
+def prep_fp8_schedule(k: int, vector_cores: int) -> tuple[int, int]:
+    """Choose a low-grid 1-wave vectorized FP8 preparation grid and group tile."""
+    groups = k // 32
+    if groups >= 128:
+        group_tile = 16
+    elif groups >= 32:
+        group_tile = 8
+    else:
+        raw = max(1, -(-groups // vector_cores))
+        group_tile = min(8, 1 << (raw - 1).bit_length())
+    return min(vector_cores, -(-groups // group_tile)), group_tile
+
+
+def split_k_group_tile(groups: int, tile_n: int, split_k: int) -> int:
+    """Choose the largest power-of-two K group tile whose splits partition groups cleanly."""
+    candidates = (8, 4, 2, 1) if tile_n <= 64 else ((2, 1) if tile_n <= 128 else (1,))
+    for group_tile in candidates:
+        if groups % group_tile:
+            continue
+        tiles_per_split = -(-(groups // group_tile) // split_k)
+        if tiles_per_split * group_tile * (split_k - 1) < groups:
+            return group_tile
+    return 1

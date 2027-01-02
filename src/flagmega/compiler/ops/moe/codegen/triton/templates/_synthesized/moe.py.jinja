@@ -22,11 +22,14 @@ def {{ call.symbol }}({{ call.signature }}):
     _fm_peak = tl.max(_fm_scores, 0)
     _fm_exp = tl.where(_fm_valid, tl.exp(_fm_scores - _fm_peak), 0.0)
     _fm_scores = _fm_exp / tl.sum(_fm_exp, 0)
+    _fm_valid &= (_fm_scores == _fm_scores) & (_fm_scores >= 0.0)
     _fm_total = 0.0
     for _fm_route in tl.static_range({{ call.topk }}):
         _fm_masked = tl.where(_fm_valid, _fm_scores, -float("inf"))
-        _fm_selected = tl.argmax(_fm_masked, 0).to(tl.int32)
         _fm_weight = tl.max(_fm_masked, 0)
+        _fm_has_valid = tl.where(_fm_weight == _fm_weight, _fm_weight > -float("inf"), False)
+        _fm_selected = tl.where(_fm_has_valid, tl.argmax(_fm_masked, 0).to(tl.int32), {{ call.per_group }})
+        _fm_weight = tl.where(_fm_has_valid, _fm_weight, 0.0)
         _fm_valid &= _fm_expert != _fm_selected
         _fm_total += _fm_weight
         tl.store({{ call.indices }}, _fm_selected)
