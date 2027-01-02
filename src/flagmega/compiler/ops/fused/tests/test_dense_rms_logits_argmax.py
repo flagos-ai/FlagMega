@@ -153,7 +153,7 @@ def test_ascend_constant_q4_0_swiglu_fuses_with_shared_fp8_prep(tmp_path):
     compiled = Compiler(CompileOptions(target="ascend-910", codegen_backend="triton")).compile(imported).module
     assert any(sel.candidate_id == "tir.q4_0_swiglu.c220_q4_0_swiglu" for sel in compiled.selections)
     package = render_triton_package(compiled, tmp_path)
-    assert [k["grid"] for k in package["kernels"]] == [[32, 1, 1], [48, 1, 1], [8, 1, 1]]
+    assert [k["grid"] for k in package["kernels"]] == [[8, 1, 1], [48, 1, 1], [8, 1, 1]]
     source = read_program_sources(tmp_path, package)
     ast.parse(source)
     assert "q4_0_swiglu_f16_split_k" in source

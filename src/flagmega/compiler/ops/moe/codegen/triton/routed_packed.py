@@ -100,10 +100,10 @@ def _bind_gate_up(raw):
             elements = 8 * bound["width"]
             reduce_tile = 256
             reduce_grid = -(-elements // reduce_tile)
-            tasks = 8 * (bound["width"] // bound["tile_n"]) * split_k
+            tasks = 2 * 8 * (bound["width"] // bound["tile_n"]) * split_k
             bound.update(
                 native_phases=(
-                    ("partials", (min(cores, tasks), 1, 1), bound["warps"], None),
+                    ("partials", (tasks, 1, 1), bound["warps"], None, {"phase_launch_options": {"num_stages": 2}}),
                     ("reduce", (reduce_grid, 1, 1), bound["warps"], None),
                 ),
                 routed_args={
@@ -153,7 +153,7 @@ def _bind_down(raw):
             tiles = bound["width"] // bound["tile_n"]
             bound.update(
                 native_phases=(
-                    ("partials", (cores, 1, 1), bound["warps"], None),
+                    ("partials", (8 * tiles, 1, 1), bound["warps"], None, {"phase_launch_options": {"num_stages": 2}}),
                     ("reduce", (tiles, 1, 1), bound["warps"], None),
                 ),
                 routed_args={

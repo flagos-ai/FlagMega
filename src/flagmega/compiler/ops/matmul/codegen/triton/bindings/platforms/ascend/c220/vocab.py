@@ -7,10 +7,15 @@ from flagmega.errors import CodegenError
 
 
 def prep_fp8_schedule(k: int, vector_cores: int) -> tuple[int, int]:
-    """Choose a 1-wave vectorized FP8 preparation grid and group tile."""
+    """Choose a low-grid 1-wave vectorized FP8 preparation grid and group tile."""
     groups = k // 32
-    raw = max(1, -(-groups // vector_cores))
-    group_tile = min(8, 1 << (raw - 1).bit_length())
+    if groups >= 128:
+        group_tile = 16
+    elif groups >= 32:
+        group_tile = 8
+    else:
+        raw = max(1, -(-groups // vector_cores))
+        group_tile = min(8, 1 << (raw - 1).bit_length())
     return min(vector_cores, -(-groups // group_tile)), group_tile
 
 
@@ -48,12 +53,21 @@ def _encode_split_k_q4_vocab(raw, source, codes, prepared, result, width, k, vec
     groups = k // 32
     group_tile = split_k_group_tile(groups, tile, split_k)
     prep_grid, prep_group_tile = prep_fp8_schedule(k, vector_cores)
-    gemv_opts = {"num_stages": 2, "enable_ubuf_saving": tile <= 64 and group_tile >= 4}
+    gemv_opts = (
+        None
+        if tile >= 512 and split_k >= 10
+        else {"num_stages": 2, "enable_ubuf_saving": tile <= 64 and group_tile >= 4}
+    )
+    gemv_phase = (
+        ("gemv", (tiles * split_k, 1, 1), warps, None, {"phase_launch_options": gemv_opts})
+        if gemv_opts is not None
+        else ("gemv", (tiles * split_k, 1, 1), warps, None)
+    )
     return {
         "width": width, "k": k, "tile": tile, "block_tile": params["vocab_block_tile"],
         "cores": tiles * split_k, "planar_layout": "tiled_k_major",
         "planar_fp16_codes": True, "planar_split_k": split_k,
-        "planar_group_tile": group_tile, "planar_stages": 0,
+        "planar_group_tile": group_tile, "planar_stages": 0 if gemv_opts is not None else 1,
         "planar_tile_k": group_tile * 32, "planar_tail_n": 0, "planar_inline_prep": False,
         "planar_prep_group_tile": prep_group_tile,
         "planar_prep_single_wave": prep_grid * prep_group_tile >= groups,
@@ -62,7 +76,7 @@ def _encode_split_k_q4_vocab(raw, source, codes, prepared, result, width, k, vec
         "output_ptr": _pointer(result),
         "native_phases": (
             ("prepare", (prep_grid, 1, 1), warps, None),
-            ("gemv", (tiles * split_k, 1, 1), warps, None, {"phase_launch_options": gemv_opts}),
+            gemv_phase,
             ("reduce", (tiles, 1, 1), warps, None),
         ),
     }

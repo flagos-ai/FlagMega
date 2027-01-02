@@ -63,6 +63,54 @@ def _matrix_q4_dot_step(codes, scale, lo, hi, corr, TILE_N: tl.constexpr, GROUPS
 
 
 @triton.jit
+def _load_routed_x(source, K: tl.constexpr, SOURCE_FEATURE_STRIDE: tl.constexpr):
+    k_groups: tl.constexpr = K // 32
+    padded_k: tl.constexpr = triton.next_power_of_2(k_groups)
+    if SOURCE_FEATURE_STRIDE == 1 and k_groups == padded_k and _HAS_EXTRACT_SLICE:
+        x = tl.load(source + tl.arange(0, K)).to(tl.float32).reshape((k_groups, 32))
+        return (
+            extract_slice(x, (0, 0), (k_groups, 16), (1, 1)),
+            extract_slice(x, (0, 16), (k_groups, 16), (1, 1)),
+        )
+    lane16 = tl.arange(0, 16)
+    all_g = tl.arange(0, padded_k)
+    x_off = (all_g[:, None] * 32 + lane16[None, :]) * SOURCE_FEATURE_STRIDE
+    if k_groups == padded_k:
+        lo = tl.load(source + x_off).to(tl.float32)
+        hi = tl.load(source + x_off + 16 * SOURCE_FEATURE_STRIDE).to(tl.float32)
+    else:
+        g_mask = all_g[:, None] < k_groups
+        lo = tl.load(source + x_off, g_mask, 0.0).to(tl.float32)
+        hi = tl.load(source + x_off + 16 * SOURCE_FEATURE_STRIDE, g_mask, 0.0).to(tl.float32)
+    return lo, hi
+
+
+@triton.jit
+def _routed_bank_split_dot(
+    bank, hoist_lo, hoist_hi, tile_idx, split,
+    WIDTH: tl.constexpr, K: tl.constexpr, TILE_N: tl.constexpr,
+    K_SPLITS: tl.constexpr, GROUPS: tl.constexpr,
+):
+    k_groups: tl.constexpr = K // 32
+    steps: tl.constexpr = k_groups // GROUPS
+    cols = tl.arange(0, TILE_N)
+    code_lanes = tl.arange(0, GROUPS * 16)
+    group_lanes = tl.arange(0, GROUPS)
+    scales = (bank + WIDTH * (K // 2)).to(tl.pointer_type(tl.float16))
+    acc = tl.zeros((GROUPS, TILE_N), tl.float32)
+    for step in tl.range(split * steps // K_SPLITS, (split + 1) * steps // K_SPLITS):
+        start = step * GROUPS
+        block = tile_idx * k_groups + start
+        ci = tl.load(bank + block * (16 * TILE_N) + code_lanes[:, None] * TILE_N + cols[None, :]).to(tl.int16)
+        scale = tl.load(scales + block * TILE_N + group_lanes[:, None] * TILE_N + cols[None, :]).to(tl.float32)
+        lo = _slice_grouped_2d(hoist_lo, start, GROUPS).reshape((GROUPS * 16,))
+        hi = _slice_grouped_2d(hoist_hi, start, GROUPS).reshape((GROUPS * 16,))
+        products = tl.fma(((ci >> 4) - 8).to(tl.float32), hi[:, None], ((ci & 15) - 8).to(tl.float32) * lo[:, None])
+        acc = tl.fma(tl.sum(products.reshape((GROUPS, 16, TILE_N)), axis=1), scale, acc)
+    return tl.sum(acc, axis=0)
+
+
+@triton.jit
 def routed_q4_0_gate_up_split_k(
     source, gate, up, ids, partials,
     EXPERTS: tl.constexpr, WIDTH: tl.constexpr, K: tl.constexpr,
@@ -75,47 +123,29 @@ def routed_q4_0_gate_up_split_k(
     ROUTES: tl.constexpr = 8
     GROUPS: tl.constexpr = 2
     n_tiles: tl.constexpr = WIDTH // TILE_N
-    k_groups: tl.constexpr = K // 32
-    steps: tl.constexpr = k_groups // GROUPS
     _assert_routes_in_range(ids, EXPERTS, IDS_STRIDE, ROUTES)
 
-    lane16 = tl.arange(0, 16)
-    padded_k: tl.constexpr = triton.next_power_of_2(k_groups)
-    all_g = tl.arange(0, padded_k)
-    x_off = (all_g[:, None] * 32 + lane16[None, :]) * SOURCE_FEATURE_STRIDE
-    if k_groups == padded_k:
-        hoist_lo = tl.load(source + x_off).to(tl.float32)
-        hoist_hi = tl.load(source + x_off + 16 * SOURCE_FEATURE_STRIDE).to(tl.float32)
+    hoist_lo, hoist_hi = _load_routed_x(source, K, SOURCE_FEATURE_STRIDE)
+    task = tl.program_id(0)
+    bank_id = task & 1
+    t = task >> 1
+    route = t % ROUTES
+    tile_idx = (t // ROUTES) % n_tiles
+    split = t // (ROUTES * n_tiles)
+    expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
+    rows = tile_idx * TILE_N + tl.arange(0, TILE_N)
+    base = partials + ((bank_id * K_SPLITS + split) * ROUTES + route) * WIDTH + rows
+    if bank_id == 0:
+        out = _routed_bank_split_dot(
+            gate + expert * GATE_EXPERT_STRIDE, hoist_lo, hoist_hi, tile_idx, split,
+            WIDTH, K, TILE_N, K_SPLITS, GROUPS,
+        )
     else:
-        g_mask = all_g[:, None] < k_groups
-        hoist_lo = tl.load(source + x_off, g_mask, 0.0).to(tl.float32)
-        hoist_hi = tl.load(source + x_off + 16 * SOURCE_FEATURE_STRIDE, g_mask, 0.0).to(tl.float32)
-    hoist_delta = hoist_hi - 16.0 * hoist_lo
-    hoist_bias = -8.0 * tl.sum(hoist_lo + hoist_hi, axis=1)
-
-    cols = tl.arange(0, TILE_N)
-    for task in tl.range(tl.program_id(0), ROUTES * n_tiles * K_SPLITS, tl.num_programs(0)):
-        route = task % ROUTES
-        tile_idx = (task // ROUTES) % n_tiles
-        split = task // (ROUTES * n_tiles)
-        expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
-        gate_bank = gate + expert * GATE_EXPERT_STRIDE
-        up_bank = up + expert * UP_EXPERT_STRIDE
-        acc_g = tl.zeros((GROUPS, TILE_N), tl.float32)
-        acc_u = tl.zeros((GROUPS, TILE_N), tl.float32)
-        for step in tl.range(split * steps // K_SPLITS, (split + 1) * steps // K_SPLITS, num_stages=1):
-            start = step * GROUPS
-            lo = _slice_grouped_2d(hoist_lo, start, GROUPS)
-            hi = _slice_grouped_2d(hoist_delta, start, GROUPS)
-            corr = _slice_grouped_1d(hoist_bias, start, GROUPS)
-            acc_g += _kmajor_q4_dot_step(gate_bank, tile_idx, start, lo, hi, corr, 1.0,
-                                         WIDTH, K, TILE_N, GROUPS)
-            acc_u += _kmajor_q4_dot_step(up_bank, tile_idx, start, lo, hi, corr, 1.0,
-                                         WIDTH, K, TILE_N, GROUPS)
-        rows = tile_idx * TILE_N + cols
-        base = partials + (split * ROUTES + route) * WIDTH + rows
-        tl.store(base, tl.sum(acc_g, axis=0))
-        tl.store(base + K_SPLITS * ROUTES * WIDTH, tl.sum(acc_u, axis=0))
+        out = _routed_bank_split_dot(
+            up + expert * UP_EXPERT_STRIDE, hoist_lo, hoist_hi, tile_idx, split,
+            WIDTH, K, TILE_N, K_SPLITS, GROUPS,
+        )
+    tl.store(base, out)
 
 
 @triton.jit
@@ -142,35 +172,30 @@ def routed_q4_0_down_route_partials(
     tl.static_assert(K % 128 == 0)
     ROUTES: tl.constexpr = 8
     GROUPS: tl.constexpr = 4
-    n_tiles: tl.constexpr = WIDTH // TILE_N
     k_groups: tl.constexpr = K // 32
     _assert_routes_in_range(ids, EXPERTS, IDS_STRIDE, ROUTES)
 
-    pid = tl.program_id(0)
-    route = pid % ROUTES
+    task = tl.program_id(0)
+    route = task % ROUTES
+    tile = task // ROUTES
     expert = tl.load(ids + route * IDS_STRIDE).to(tl.int64)
     score = tl.load(scores + route * SCORES_STRIDE).to(tl.float32)
     bank = weight + expert * WEIGHT_EXPERT_STRIDE
     scales = (bank + WIDTH * (K // 2)).to(tl.pointer_type(tl.float16))
-    src = source + route * SOURCE_ROUTE_STRIDE
+    x_lo, x_hi = _load_routed_x(source + route * SOURCE_ROUTE_STRIDE, K, SOURCE_FEATURE_STRIDE)
     cols = tl.arange(0, TILE_N)
     lane = tl.arange(0, GROUPS * 16)
     group_lanes = tl.arange(0, GROUPS)
-    step = CORES // ROUTES + (route < CORES % ROUTES)
-    for tile in tl.range(pid // ROUTES, n_tiles, step):
-        acc = tl.zeros((GROUPS * 16, TILE_N), tl.float32)
-        for start in tl.range(0, k_groups, GROUPS, num_stages=1):
-            block = tile * k_groups + start
-            packed = tl.load(bank + block * (16 * TILE_N) + lane[:, None] * TILE_N + cols[None, :]).to(tl.int16)
-            low = ((packed & 15).to(tl.float16) - 8.0).to(tl.float32)
-            high = ((packed >> 4).to(tl.float16) - 8.0).to(tl.float32)
-            k_off = ((start + lane // 16) * 32 + lane % 16) * SOURCE_FEATURE_STRIDE
-            x_lo = tl.load(src + k_off).to(tl.float32)
-            x_hi = tl.load(src + k_off + 16 * SOURCE_FEATURE_STRIDE).to(tl.float32)
-            scale = tl.load(scales + block * TILE_N + group_lanes[:, None] * TILE_N + cols[None, :]).to(tl.float32)
-            products = tl.fma(low, x_lo[:, None], high * x_hi[:, None]).reshape((GROUPS, 16, TILE_N))
-            acc = tl.fma(products, scale[:, None, :], acc.reshape((GROUPS, 16, TILE_N))).reshape((GROUPS * 16, TILE_N))
-        tl.store(partials + (tile * ROUTES + route) * TILE_N + cols, tl.sum(acc, axis=0) * score)
+    acc = tl.zeros((GROUPS, TILE_N), tl.float32)
+    for start in tl.range(0, k_groups, GROUPS):
+        block = tile * k_groups + start
+        ci = tl.load(bank + block * (16 * TILE_N) + lane[:, None] * TILE_N + cols[None, :]).to(tl.int16)
+        scale = tl.load(scales + block * TILE_N + group_lanes[:, None] * TILE_N + cols[None, :]).to(tl.float32)
+        lo = _slice_grouped_2d(x_lo, start, GROUPS).reshape((GROUPS * 16,))
+        hi = _slice_grouped_2d(x_hi, start, GROUPS).reshape((GROUPS * 16,))
+        products = tl.fma(((ci >> 4) - 8).to(tl.float32), hi[:, None], ((ci & 15) - 8).to(tl.float32) * lo[:, None])
+        acc = tl.fma(tl.sum(products.reshape((GROUPS, 16, TILE_N)), axis=1), scale, acc)
+    tl.store(partials + (tile * ROUTES + route) * TILE_N + cols, tl.sum(acc, axis=0) * score)
 
 
 @triton.jit

@@ -65,34 +65,32 @@ def _narrow_planar_q4_gemv(prepared, weight, output, K: tl.constexpr, N: tl.cons
             q_scale = tl.where(maximum > 0, 1.0 / inverse, 0.0)
             x = _round_q8_1_half(x, inverse, q_scale)
         x_lo, x_hi = _split_narrow_lo_hi(x, groups)
-        x_hi_delta = x_hi - 16.0 * x_lo
-        bias = -8.0 * tl.sum(x_lo + x_hi, axis=1)
         code_lanes = tl.arange(0, code_stride)
         if TILE_N > 1:
             for row_base in tl.range(tl.program_id(0) * TILE_N, N, tl.num_programs(0) * TILE_N):
                 rows = row_base + tl.arange(0, TILE_N)
                 row_mask = rows < N
                 if N % TILE_N:
-                    codes = tl.load(weight + rows[:, None] * code_stride + code_lanes[None, :],
-                                    row_mask[:, None], other=0)
+                    ci = tl.load(weight + rows[:, None] * code_stride + code_lanes[None, :],
+                                 row_mask[:, None], other=0).to(tl.int16).reshape((TILE_N, groups, 16))
                     scale = tl.load(scales + rows[:, None] * groups + group[None, :],
                                     row_mask[:, None], other=0.0).to(tl.float32)
                 else:
-                    codes = tl.load(weight + rows[:, None] * code_stride + code_lanes[None, :])
+                    ci = tl.load(weight + rows[:, None] * code_stride + code_lanes[None, :]).to(tl.int16).reshape(
+                        (TILE_N, groups, 16)
+                    )
                     scale = tl.load(scales + rows[:, None] * groups + group[None, :]).to(tl.float32)
-                packed = codes.to(tl.float16).to(tl.float32).reshape((TILE_N, groups, 16))
-                high_code = (codes.to(tl.int16) >> 4).to(tl.float16).to(tl.float32).reshape((TILE_N, groups, 16))
-                products = tl.fma(packed, x_lo[None, :, :], high_code * x_hi_delta[None, :, :])
-                tl.store(output + rows, tl.sum((tl.sum(products, axis=2) + bias[None, :]) * scale, axis=1),
+                products = tl.fma(
+                    ((ci >> 4) - 8).to(tl.float32), x_hi[None, :, :], ((ci & 15) - 8).to(tl.float32) * x_lo[None, :, :]
+                )
+                tl.store(output + rows, tl.sum(tl.sum(products, axis=2) * scale, axis=1),
                          mask=row_mask if N % TILE_N else None)
         else:
             for row in tl.range(tl.program_id(0), N, tl.num_programs(0)):
-                codes = tl.load(weight + row * code_stride + code_lanes)
+                ci = tl.load(weight + row * code_stride + code_lanes).to(tl.int16).reshape((groups, 16))
                 scale = tl.load(scales + row * groups + group).to(tl.float32)
-                packed = codes.to(tl.float16).to(tl.float32).reshape((groups, 16))
-                high_code = (codes.to(tl.int16) >> 4).to(tl.float16).to(tl.float32).reshape((groups, 16))
-                products = tl.fma(packed, x_lo, high_code * x_hi_delta)
-                tl.store(output + row, tl.sum((tl.sum(products, axis=1) + bias) * scale, axis=0))
+                products = tl.fma(((ci >> 4) - 8).to(tl.float32), x_hi, ((ci & 15) - 8).to(tl.float32) * x_lo)
+                tl.store(output + row, tl.sum(tl.sum(products, axis=1) * scale, axis=0))
     else:
         tile_groups: tl.constexpr = min(groups & -groups, 32)
         group_lane = tl.arange(0, tile_groups)

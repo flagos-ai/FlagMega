@@ -61,7 +61,13 @@ def _prep_fp8_block(x):
     maximum = tl.max(tl.abs(x), axis=1)[:, None]
     scale = tl.where(maximum > 0, maximum * 0.002232142857142857, 1.0)
     inv_scale = tl.where(maximum > 0, 448.0 / maximum, 1.0)
-    return fp8_roundtrip(tl.clamp(x * inv_scale, -448.0, 448.0)) * scale
+    v = tl.clamp(x * inv_scale, -448.0, 448.0)
+    bits = v.to(tl.int32, bitcast=True)
+    mag = bits & 0x7fffffff
+    normal = (mag + 0x7ffff + ((mag >> 20) & 1)) & 0x7ff00000
+    sub = ((tl.abs(v) + 16384.0) - 16384.0).to(tl.int32, bitcast=True)
+    payload = tl.where(mag < 0x3c800000, sub, normal)
+    return ((bits & -2147483648) | payload).to(tl.float32, bitcast=True) * scale
 
 
 @triton.jit
