@@ -5,12 +5,16 @@
 from math import e, log2
 
 from flagmega.compiler.core.codegen.triton.families.bindings.common import (
-    _buffer, _next_power_of_two, _pointer, _scalar_expression, _static_shape, _triton_dtype,
+    _buffer,
+    _next_power_of_two,
+    _pointer,
+    _scalar_expression,
+    _static_shape,
+    _triton_dtype,
     register_builtin_family_encoder,
 )
-from flagmega.compiler.core.codegen.triton.layout.physical_access import (
-    emit_active_extent, emit_local_scalar_offset, simplify_affine_index,
-)
+from flagmega.compiler.core.codegen.triton.layout.affine_index import simplify_affine_index
+from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.compiler.ops.attention.codegen.triton.workspaces import uses_fp8_union_schedule
 from flagmega.ir import type_from_data
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
@@ -38,13 +42,11 @@ def _axis(buffer, axis=0):
 
 
 def _attention_offset(raw, buffer, token, head, dim):
-    axes = {"seq": token, "head": head, "dim": dim}
     lanes = int(buffer["abi"].get("scalar_lane_count", 1))
-    if lanes > 1:
-        axes["dim"] = f"(({dim}) // {lanes})"
-    coordinates = tuple(axes[axis] for axis in raw["semantic_attrs"]["layout"])
+    axes = {"seq": token, "head": head, "dim": f"(({dim}) // {lanes})" if lanes > 1 else dim}
+    coords = tuple(axes[axis] for axis in raw["semantic_attrs"]["layout"])
     lane = None if lanes == 1 else f"(({dim}) % {lanes})"
-    offset = emit_local_scalar_offset(buffer["abi"], coordinates, lane_coordinate=lane)
+    offset = emit_local_scalar_offset(buffer["abi"], coords, lane_coordinate=lane)
     return simplify_affine_index(offset, _truncating=True) if lanes > 1 else offset
 
 

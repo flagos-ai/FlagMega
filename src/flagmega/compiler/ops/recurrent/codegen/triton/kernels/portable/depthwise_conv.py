@@ -69,7 +69,7 @@ def depthwise_state_convolution_kernel(
 ):
     channel = tl.program_id(0) * 64 + tl.arange(0, 64)
     valid = channel < CHANNELS
-    if (
+    if (  # noqa: SIM102
         not TRANSACTIONAL_VERIFY and not ROUND_PRODUCTS and not CURRENT_FIRST
         and KERNEL == 4 and HISTORY_SIZE == 9 and DILATION == 3
         and HISTORY_STRIDE_0 == 9 and HISTORY_STRIDE_1 == 1

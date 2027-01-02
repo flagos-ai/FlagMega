@@ -16,7 +16,10 @@ from flagmega.compiler.core.codegen.triton.layout.fusion import (
     raw_semantics,
     triton_type,
 )
-from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_scalar_immediate
+from flagmega.compiler.core.codegen.triton.layout.physical_access import (
+    emit_local_scalar_offset,
+    emit_scalar_immediate,
+)
 from flagmega.errors import CodegenError
 from flagmega.ir import Node
 from flagmega.ir.fusion.op_fusion import has_ops
