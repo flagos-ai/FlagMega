@@ -6,13 +6,13 @@ import os
 
 import pytest
 
-pytestmark = [
-    pytest.mark.gpu,
-    pytest.mark.skipif(
-        not os.environ.get("ASCEND_RT_VISIBLE_DEVICES"),
-        reason="requires a visible Ascend device",
-    ),
-]
+pytestmark = [pytest.mark.gpu]
+
+
+@pytest.fixture(autouse=True)
+def _require_ascend_device():
+    if not os.environ.get("ASCEND_RT_VISIBLE_DEVICES"):
+        pytest.skip("requires a visible Ascend device")
 
 
 def _encode_q4_0_raw(torch, q_lo, q_hi, scales):
