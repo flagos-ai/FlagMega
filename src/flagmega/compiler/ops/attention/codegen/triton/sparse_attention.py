@@ -58,7 +58,11 @@ def propose_indexed_paged_attention(node, context, query, seq_axis, head_axis):
     scan_eligible = (scalar == DType.FLOAT32 and state.cache_dtype == DType.FLOAT16
                      and node.attrs.get("probability_rounding", "normalized") == "normalized")
     split = next((impl for impl in candidates if impl.contract.get("kernel_scheme") == "indexed_split_kv"), None)
-    if split is not None and scan_eligible and index_width > split.contract["min_index_width"]:
+    if (
+        split is not None and scan_eligible
+        and index_width > split.contract["min_index_width"]
+        and heads >= split.contract.get("min_query_heads", 1)
+    ):
         return propose_ragged(
             node, context, "ragged_paged_attention", 1,
             implementations=(split,), semantic_parameters={"index_scan_tile": split.contract["index_scan_tile"]},
