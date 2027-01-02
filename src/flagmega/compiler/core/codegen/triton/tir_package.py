@@ -89,6 +89,11 @@ def describe_tir_package(
     readonly_layout_policy=None,
 ) -> dict[str, object]:
     """Derive source-generation facts from executable TIR contracts."""
+    if module.heterogeneous_plans or module.heterogeneous_programs:
+        from flagmega.errors import CodegenError
+
+        raise CodegenError("Generic codegen cannot emit heterogeneous TIR.", stage=module.stage)
+
     platform, architecture = module_template_target(module)
     pool_function_arguments = pool_function_arguments and pool_function_arguments_for_module(module)
     abi = describe_execution_package(module, pool_function_arguments=pool_function_arguments)

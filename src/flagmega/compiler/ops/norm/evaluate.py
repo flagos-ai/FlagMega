@@ -20,6 +20,12 @@ from flagmega.ir.types.axis import normalize_axis
 def evaluate_layer_norm(cls, node, arguments, context):
     del context
     value = cls.value.read(arguments)
+    if node.attrs.get("variance_mode") == "centered":
+        axis = normalize_axis(int(node.attrs["axis"]), value.ndim)
+        dims = tuple(range(axis, value.ndim))
+        centered = value - value.mean(dim=dims, keepdim=True)
+        rstd = (centered.square().mean(dim=dims, keepdim=True) + float(node.attrs["epsilon"])).rsqrt()
+        return centered * rstd * cls.scale.read(arguments) + cls.bias.read(arguments)
     stats = norm_stats_value(
         value,
         axis=int(node.attrs["axis"]),

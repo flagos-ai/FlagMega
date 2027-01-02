@@ -96,9 +96,8 @@ def _handle_import(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_stage(args: argparse.Namespace) -> dict[str, Any]:
-    stage = get_stage(args.stage)
-    if stage.output_dialect == "artifact":
-        return _handle_artifact_stage(args, stage)
+    if args.stage in {"emit-code", "package"}:
+        return _handle_artifact_stage(args, get_stage(args.stage))
     module = load_module(args.input)
     plan = None if args.decisions is None else load_plan(args.decisions)
     compiler = Compiler(_options(args, module))
@@ -149,9 +148,12 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
         args.cpp_max_registers, target=args.target, codegen_backend=codegen_backend,
         emit_executable=args.emit_executable)
     if args.cpp_operator_profile is not None:
-        from flagmega.compiler.core.codegen.cpp.operator_profile import validate_option
-        validate_option(args.cpp_operator_profile, target=args.target,
-                        codegen_backend=codegen_backend, emit_executable=args.emit_executable)
+        from flagmega.compiler.core.codegen.backend_options import validate_cli_operator_profile
+
+        validate_cli_operator_profile(
+            args.cpp_operator_profile, target=args.target, protocol=options.heterogeneous_protocol,
+            codegen_backend=codegen_backend, emit_executable=args.emit_executable,
+        )
     from_model = args.command == "compile" and args.model is not None
     source = _import_from_args(args) if from_model else load_module(args.input)
     if args.command == "compile" and not from_model:

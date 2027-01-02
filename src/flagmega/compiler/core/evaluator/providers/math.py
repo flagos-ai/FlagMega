@@ -11,6 +11,8 @@ from flagmega.compiler.core.evaluator.providers.registry import (
     register_evaluator,
     register_weight_transform,
 )
+from flagmega.errors import EvaluationError
+from flagmega.ir.formats.block_scaled import block_scaled_linear
 from flagmega.ir.ops.math.matmul import matmul_value
 from flagmega.ir.ops.math.vectorized_binary import operand_pack_axes
 from flagmega.ir.types import VectorType
@@ -36,6 +38,29 @@ def evaluate_pack_int8_projection_weight(cls, node, arguments, context):
     quantized = (dequantized / scales[:, :, None]).round().to(torch.int8)
     return torch.cat((quantized.reshape(-1, 8192).view(torch.uint8), scales.view(torch.uint8)), dim=1)
 
+
+@register_evaluator("math.block_scaled_matmul")
+def evaluate_block_scaled_matmul(cls, node, arguments, context):
+    profile = node.attrs.get("native_compute_profile", "f32")
+    if profile != "f32":
+        raise EvaluationError(
+            f"BlockScaledMatMul native_compute_profile={profile!r} requires a validated hardware reference; "
+            "no software evaluator is registered."
+        )
+    dtype = tensor_of(node.type).dtype
+    output = block_scaled_linear(
+        cls.value.read(arguments),
+        cls.weight.read(arguments),
+        cls.weight_scale.read(arguments),
+        block_n=int(cls.weight_block_n.read(arguments, node.attrs)),
+        block_k=int(cls.weight_block_k.read(arguments, node.attrs)),
+        output_dtype=context.torch_dtype(dtype.elem_type if isinstance(dtype, VectorType) else dtype),
+        activation_quantization=node.attrs.get("activation_quantization", "dynamic_fp8"),
+        weight_dequant_dtype=node.attrs.get("weight_dequant_dtype"),
+        weight_encoding=node.attrs.get("weight_encoding"),
+    )
+    lanes = tuple(node.attrs.get("output_lanes", ()))
+    return output.reshape(output.shape[0], output.shape[1] // prod(lanes), *lanes)
 
 @register_evaluator('math.div')
 def evaluate_div(cls, node, arguments, context):

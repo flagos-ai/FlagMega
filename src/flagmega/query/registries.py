@@ -218,10 +218,10 @@ def _call_name(node: ast.AST) -> str:
     return ""
 
 
-def _stage_calls(tree: ast.Module):
+def _stage_calls(tree: ast.Module, *, registrar: str = "register_stage"):
     for node in tree.body:
         if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
-                and _call_name(node.value.func) == "register_stage" and node.value.args):
+                and _call_name(node.value.func) == registrar and node.value.args):
             stage = node.value.args[0]
             if isinstance(stage, ast.Call) and _call_name(stage.func) == "Stage":
                 yield stage
@@ -337,13 +337,15 @@ def _target_hooks(graph: CodebaseGraph) -> dict[str, list[dict]]:
     return hooks
 
 
-def _stage_records(tree: ast.Module, graph: CodebaseGraph, root: Path, path: str) -> dict[str, dict]:
+def _stage_records(
+    tree: ast.Module, graph: CodebaseGraph, root: Path, path: str, *, registrar: str = "register_stage",
+) -> dict[str, dict]:
     bindings = module_bindings(tree, "flagmega")
     local = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
     registrations = _target_stage_registrations(graph, root)
     target_hooks = _target_hooks(graph)
     records = {}
-    for call in _stage_calls(tree):
+    for call in _stage_calls(tree, registrar=registrar):
         name, input_stage, output_stage = map(literal, call.args[:3])
         options = {kw.arg: kw.value for kw in call.keywords}
         transform = call.args[3]
@@ -353,6 +355,7 @@ def _stage_records(tree: ast.Module, graph: CodebaseGraph, root: Path, path: str
             module = bindings.get(transform.value.id)
             if module is not None:
                 references.add(f"{module}.{transform.attr}")
+                hooks.add(transform.attr)
         passes = [entry for ref in sorted(references) if (entry := _definition(ref, graph, root)) is not None]
         passes.extend(entry for hook in sorted(hooks) for entry in target_hooks.get(hook, ()))
         compatible = options.get("compatible_input_stages")
@@ -377,6 +380,7 @@ def query_stage(graph: CodebaseGraph, repo_root: Path | str, name: str | None = 
     path = graph.modules[_STAGE_MODULE].path
     tree = read_tree(root, path)
     records = _stage_records(tree, graph, root, path)
+    extension_records = _stage_records(tree, graph, root, path, registrar="register_target_extension_stage")
     output_dialects = {"imported": "high_level"}
     ordered = []
     for index, key in enumerate(_stage_order(records), 1):
@@ -387,8 +391,15 @@ def query_stage(graph: CodebaseGraph, repo_root: Path | str, name: str | None = 
         item.update(order=index, input_dialect=input_dialect, output_dialect=output_dialect,
                     aliases=[])
         ordered.append(item)
+    extensions = []
+    for item in extension_records.values():
+        input_dialect = output_dialects.get(item["input_stage"], "high_level")
+        output_dialect = item["output_dialect"] or input_dialect
+        item.update(order=None, input_dialect=input_dialect, output_dialect=output_dialect, aliases=[])
+        extensions.append(item)
+    all_records = {**records, **extension_records}
     if name is None:
-        return {"stages": ordered, "aliases": {}}
-    if name not in records:
-        raise ValueError(f"Unknown stage {name!r}; available: {', '.join(records)}.")
-    return records[name]
+        return {"stages": ordered, "target_extension_stages": extensions, "aliases": {}}
+    if name not in all_records:
+        raise ValueError(f"Unknown stage {name!r}; available: {', '.join(all_records)}.")
+    return all_records[name]

@@ -1,0 +1,39 @@
+{% if op.kind == "mul" %}
+        const float * lhs = {{ ptr(i.lhs) }};
+        const float * rhs = {{ ptr(i.rhs) }};
+        float * output = {{ ptr(o.result, "float", false) }};
+#if defined(__riscv_vector) && defined(__riscv_zvfh)
+        for (size_t index = 0; index < ({{ active_element_count | default(op.elements) }});) {
+            const size_t vl = __riscv_vsetvl_e32m8(({{ active_element_count | default(op.elements) }}) - index);
+{% for operand, stride in [("lhs", op.lhs_stride), ("rhs", op.rhs_stride)] %}
+{% if stride == 0 %}
+            const auto {{ operand }}_v = __riscv_vfmv_v_f_f32m8(*{{ operand }}, vl);
+{% elif stride == 1 %}
+            const auto {{ operand }}_v = __riscv_vle32_v_f32m8({{ operand }} + index, vl);
+{% else %}
+            const auto {{ operand }}_v = __riscv_vlse32_v_f32m8({{ operand }} + index * {{ stride }},
+                                                              {{ stride }} * sizeof(float), vl);
+{% endif %}
+{% endfor %}
+            __riscv_vse32_v_f32m8(output + index, __riscv_vfmul_vv_f32m8(lhs_v, rhs_v, vl), vl);
+            index += vl;
+        }
+#else
+        for (size_t index = 0; index < ({{ active_element_count | default(op.elements) }}); ++index) {
+            output[index] = lhs[index * {{ op.lhs_stride }}] * rhs[index * {{ op.rhs_stride }}];
+        }
+#endif
+{% else  %}
+        const float * input = {{ ptr(i.value) }};
+        float * output = {{ ptr(o.result, "float", false) }};
+#if defined(__riscv_vector) && defined(__riscv_zvfh)
+        ftt::riscv64::sigmoid_or_silu_span<ftt::canaan::k230_math_policy>(
+            input, output, ({{ active_element_count | default(op.elements) }}),
+            {{ "true" if op.kind == "silu" else "false" }});
+#else
+        for (size_t index = 0; index < ({{ active_element_count | default(op.elements) }}); ++index) {
+            const float x = input[index];
+            output[index] = {{ "x" if op.kind == "silu" else "1.0f" }} / (1.0f + std::exp(-x));
+        }
+#endif
+{% endif %}

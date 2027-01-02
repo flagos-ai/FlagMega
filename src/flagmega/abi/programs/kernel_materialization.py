@@ -30,7 +30,9 @@ from flagmega.ir.tir import (
 _LEGACY_MODULE_KIND = "triton"
 
 
-def materialize_kernel_definitions(module: IRModule, *, module_kind: str = _LEGACY_MODULE_KIND) -> IRModule:
+def materialize_kernel_definitions(
+    module: IRModule, *, module_kind: str = _LEGACY_MODULE_KIND, semantic_definition=get_definition,
+) -> IRModule:
     """Intern one typed kernel contract per implementation/physical ABI.
 
     Graph references share immutable selection data. Later KernelInvoke nodes
@@ -55,7 +57,9 @@ def materialize_kernel_definitions(module: IRModule, *, module_kind: str = _LEGA
         if node.op != "tir.kernel":
             nodes.append(node)
             continue
-        function, identity = _kernel_definition(node, module, module_kind=module_kind)
+        function, identity = _kernel_definition(
+            node, module, module_kind=module_kind, semantic_definition=semantic_definition,
+        )
         existing = identities.get(identity)
         if existing is None:
             name = function.name
@@ -101,10 +105,10 @@ def _native_formal_alignment(node, name):
 
 
 def _kernel_definition(
-    node: Node, module: IRModule, *, module_kind: str = _LEGACY_MODULE_KIND
+    node: Node, module: IRModule, *, module_kind: str = _LEGACY_MODULE_KIND, semantic_definition=get_definition,
 ) -> tuple[KernelDefinition, str]:
 
-    definition = get_definition(str(node.attrs["semantic_op"]))
+    definition = semantic_definition(str(node.attrs["semantic_op"]))
     parameter_infos = tuple(_parameter_info(definition.input_parameters, index) for index in range(len(node.inputs)))
     parameter_names = _unique_parameter_names(parameter_infos)
     has_state_out = "state_out" in parameter_names and definition.op_name in {

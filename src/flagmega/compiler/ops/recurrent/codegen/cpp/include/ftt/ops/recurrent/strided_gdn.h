@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #pragma once
+#include <ftt/arch/riscv64/ukernels.h>
 #include <ftt/ops/matmul/strided_matmul.h>
 #include <ftt/ops/conv/conv1d.h>
 #include <ftt/ops/recurrent/gated_delta_rule.h>
@@ -114,22 +115,9 @@ inline void gdn_step(float *state, const float *q, const float *k, const float *
 
 // The projection observes the incoming FP16 state. The output projection
 // uses the updated FP32 values before narrowing them for the next token.
-[[gnu::noinline]] inline void gdn_step_fp16(_Float16 *state_tcm, const float *q, const float *k, const float *v,
+inline void gdn_step_fp16(_Float16 *state_tcm, const float *q, const float *k, const float *v,
                           float beta, float decay, float *y) {
-    constexpr Index width = 128;
-    for (Index j = 0; j < width; ++j) {
-        float projection[4]{}, result = 0.f;
-        for (Index i = 0; i < width; ++i)
-            projection[i % 4] = std::fma(k[i], float(state_tcm[i * width + j]), projection[i % 4]);
-        const float delta = (v[j] - decay * ((projection[0] + projection[2]) + (projection[1] + projection[3]))) * beta;
-        for (Index i = 0; i < width; ++i) {
-            auto &old = state_tcm[i * width + j];
-            const float next = std::fma(k[i], delta, decay * float(old));
-            result = std::fma(q[i], next, result);
-            old = static_cast<_Float16>(next);
-        }
-        y[j] = result;
-    }
+    ftt::riscv64::gdn_step_fp16(state_tcm, q, k, v, beta, decay, y);
 }
 
 inline constexpr Index gdn_chunk_size = 32;

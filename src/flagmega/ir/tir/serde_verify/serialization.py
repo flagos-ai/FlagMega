@@ -38,6 +38,16 @@ _ENUMS = {
 }
 
 
+_WIRE_FIELDS: dict[str, dict[str, str]] = {}
+
+
+def register_tir_wire_fields(kind: str, fields: Mapping[str, str]) -> None:
+    """Register the on-disk spelling of renamed TIR fields."""
+    if kind in _WIRE_FIELDS or len(set(fields.values())) != len(fields):
+        raise ValueError(f"Invalid or duplicate field aliases for {kind!r}.")
+    _WIRE_FIELDS[kind] = dict(fields)
+
+
 def tir_to_data(node: TIRNode) -> dict[str, object]:
     result = {
         "kind": node.kind,
@@ -72,7 +82,10 @@ def tir_to_data(node: TIRNode) -> dict[str, object]:
         result.pop("call_id", None)
     if node.kind == "pipeline_stage" and getattr(node, "source_readiness", None) is None:
         result.pop("source_readiness", None)
-    return result
+    if node.kind == "pipeline_exchange" and not getattr(node, "slot_stride_bytes", 0):
+        result.pop("slot_stride_bytes", None)
+    aliases = _WIRE_FIELDS.get(node.kind, {})
+    return {aliases.get(name, name): value for name, value in result.items()}
 
 
 def tir_from_data(data: Mapping[str, object]) -> TIRNode:
@@ -92,6 +105,16 @@ def tir_from_data(data: Mapping[str, object]) -> TIRNode:
         "memory_pools" not in data or {"workspace_offset", "workspace_nbytes"} & data.keys()
     ):
         raise IRSchemaError("PrimFunctionCall requires memory_pools.")
+    aliases = {encoded: name for name, encoded in _WIRE_FIELDS.get(cls.kind, {}).items()}
+    if aliases:
+        decoded = {aliases.get(name, name): value for name, value in data.items()}
+        if len(decoded) != len(data):
+            raise ValueError(f"Duplicate field aliases for {cls.kind!r}.")
+        data = decoded
+    if cls.__module__ == "flagmega.ir.tir.heterogeneous":
+        unknown = set(data) - {"kind", *(field.name for field in fields(cls))}
+        if unknown:
+            raise ValueError(f"Unknown heterogeneous TIR fields {sorted(unknown)!r}.")
     values = {
         field.name: _decode(data[field.name])
         for field in fields(cls)

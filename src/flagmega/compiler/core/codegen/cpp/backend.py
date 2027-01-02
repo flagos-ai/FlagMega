@@ -6,6 +6,7 @@ from flagmega.abi.package.package_descriptor import describe_execution_package
 from flagmega.compiler.core.codegen.artifact_sections import verify_program_source_sections
 from flagmega.compiler.core.codegen.backend_options import validate_builtin_options
 from flagmega.compiler.core.codegen.cpp.package import render_cpp_package_artifact
+from flagmega.compiler.core.codegen.cpp.platforms import artifact_platform, verify_platform_manifest
 from flagmega.compiler.core.codegen.cpp.platforms.espressif.esp32p4.package import RUNNER_NAME, TARGET
 from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3.build import is_riscv_elf
 from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3.package import (
@@ -32,7 +33,16 @@ class CppCodegenBackend:
         )
 
     def supports_source_layout(self, target):
-        return target != TARGET
+        platform = artifact_platform(target)
+        return target != TARGET if platform is None else platform.supports_source_layout
+
+    def requires_atomic_publish(self, target):
+        platform = artifact_platform(target)
+        return platform is not None and platform.requires_atomic_publish
+
+    def accepts_operator_profile(self, mode, *, target, protocol):
+        platform = artifact_platform(target)
+        return platform is not None and platform.validate_operator_profile(mode, protocol=protocol)
 
     def supports_expert_bank(self, target):
         return False
@@ -41,7 +51,17 @@ class CppCodegenBackend:
         return target.plan_execution_programs(module, kernels)
 
     def describe_package_abi(self, module):
+        platform = artifact_platform(module.metadata.get("target"))
+        if platform is not None:
+            return platform.describe_package_abi(module)
         return describe_execution_package(module, pool_function_arguments=False).to_data()
+
+    def verify_package_abi(self, manifest, module, data):
+        platform = artifact_platform(manifest.get("target"))
+        if platform is None:
+            return False
+        platform.verify_package_abi(module, data)
+        return True
 
     def render_artifact(self, request: CodegenRenderRequest):
         codegen = render_cpp_package_artifact(
@@ -50,7 +70,11 @@ class CppCodegenBackend:
             cpp_operator_profile=request.backend_options.get("cpp_operator_profile"),
             dumper=request.dumper, capability_snapshot=request.capability_snapshot,
         )
-        return codegen, (ArtifactSectionSpec("codegen.library", _LIBRARY_KIND, codegen["library"]),)
+        extra = [ArtifactSectionSpec("codegen.library", _LIBRARY_KIND, codegen["library"])]
+        platform = artifact_platform(request.target_name)
+        if platform is not None:
+            extra.extend(platform.extra_sections(codegen))
+        return codegen, tuple(extra)
 
     def required_sections(self, manifest):
         del manifest
@@ -82,6 +106,7 @@ class CppCodegenBackend:
                     raise ArtifactError("ESP32-P4 requires a contiguous readonly data image.")
         else:
             raise ArtifactError(f"C++ target {manifest['target']!r} requires a built library.")
+        verify_platform_manifest(manifest, sections_by_name)
         if codegen.get("triton_readonly_layout") is not None or "codegen.readonly_layout" in sections_by_name:
             raise ArtifactError("Readonly layout section requires the Triton codegen backend.")
 
@@ -91,7 +116,10 @@ class CppCodegenBackend:
         ):
             raise ArtifactError("Artifact Q8_0 schedule requires the Triton codegen backend.")
 
-        if manifest["target"] in {TARGET, K3_TARGET}:
+        platform = artifact_platform(manifest["target"])
+        if platform is not None:
+            platform.verify_module_binding(manifest, module)
+        elif manifest["target"] in {TARGET, K3_TARGET}:
             self._verify_runner_layout(manifest["codegen"], module)
         elif manifest["codegen"].get("platform") == "hexagon" or str(manifest.get("target", "")).startswith("hexagon-"):
             self._verify_hexagon_execution_plan(manifest["codegen"], module)

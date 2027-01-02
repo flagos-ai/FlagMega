@@ -2,6 +2,8 @@
 target_name = "spacemit-k3"
 vendor = "spacemit"
 arch = "k3"
+isa_family = "riscv64"
+isa_profile = "rvv"
 execution_model = "simd"
 default_backend = "cpp"
 supported_backends = ["cpp"]

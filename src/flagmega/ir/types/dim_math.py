@@ -27,6 +27,7 @@ from flagmega.ir.types.dim_expr import (
     dim,
     dim_expr,
     dim_mod,
+    dim_mul,
     floor_div,
 )
 
@@ -158,6 +159,14 @@ def try_div_exactly(value: DimensionLike, divisor: DimensionLike) -> Dimension |
     if isinstance(divisor, DimConst) and divisor.fixed <= 0:
         raise IRSchemaError("Exact dimension divisor must be positive.")
     value = simplify_dim(value)
+    if isinstance(divisor, DimConst) and isinstance(value, DimExpr) and value.op == "mul":
+        # The local simplifier combines fixed factors. Cancel them without
+        # requiring a symbolic algebra package or assumptions about the other factors.
+        factors = tuple(factor for factor in value.operands if not isinstance(factor, DimConst))
+        constant = next((factor.fixed for factor in value.operands if isinstance(factor, DimConst)), 1)
+        quotient, remainder = divmod(constant, divisor.fixed)
+        if remainder == 0:
+            return dim_mul(*factors, quotient)
     remainder = dim_mod(value, divisor)
     if isinstance(remainder, DimConst) and remainder.fixed == 0:
         return floor_div(value, divisor)

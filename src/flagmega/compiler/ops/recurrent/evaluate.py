@@ -27,6 +27,7 @@ def evaluate_gdn_convolution(cls, node, arguments, context):
         torch=context.torch,
         state_out=None if node.attrs.get("token_states") else (outputs[0] if outputs else None),
         token_states=outputs if node.attrs.get("token_states") else (),
+        readonly_state=node.attrs.get("readonly_state", False),
     )
 
 
@@ -44,6 +45,7 @@ def gated_delta_net_convolution(
     torch=None,
     state_out=None,
     token_states=(),
+    readonly_state=False,
 ):
     torch = torch or reference_torch("Gated delta net evaluation requires PyTorch.")
     history_size = (conv_kernel_size - 1) * dilation
@@ -55,7 +57,7 @@ def gated_delta_net_convolution(
                 qkv=qkv[begin:end], state=state.slot_view(slot), conv_weight=conv_weight,
                 conv_kernel_size=conv_kernel_size, dilation=dilation, round_products=round_products,
                 round_before_activation=round_before_activation, accumulation_order=accumulation_order,
-                torch=torch, state_out=target.slot_view(slot),
+                torch=torch, state_out=target.slot_view(slot), readonly_state=readonly_state,
             )[0]
             for slot, (begin, end) in state.sequence_ranges(qkv.shape[0])
         ]
@@ -96,6 +98,8 @@ def gated_delta_net_convolution(
         if token < len(token_states):
             token_states[token].update_convolution_layer(conv_state, 0)
     state_out = state if state_out is None else state_out
+    if readonly_state:
+        return torch.stack(outputs), state
     if isinstance(state_out, GatedDeltaNetState):
         state_out.update_convolution_layer(conv_state, 0)
     elif isinstance(state_out, PleState):

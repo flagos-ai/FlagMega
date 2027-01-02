@@ -93,6 +93,23 @@ class _math:
     @staticmethod
     def add(lhs: Node, rhs: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
+    def block_scaled_matmul(
+        value: Node,
+        weight: Node,
+        weight_scale: Node,
+        *,
+        weight_block_n: Any,
+        weight_block_k: Any,
+        weight_encoding: Any = ...,
+        output_data_type: Any = ...,
+        output_lanes: Any = ...,
+        activation_quantization: Any = ...,
+        weight_dequant_dtype: Any = ...,
+        native_compute_profile: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def clamp(
         value: Node,
         *,
@@ -345,6 +362,7 @@ class _nn:
         round_before_activation: bool = ...,
         accumulation_order: str = ...,
         token_states: Sequence[Node] = ...,
+        readonly_state: bool | None = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -392,6 +410,7 @@ class _nn:
         epsilon: Any,
         use_mean: Any = ...,
         round_before_scale: Any = ...,
+        variance_mode: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

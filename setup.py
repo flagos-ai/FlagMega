@@ -15,7 +15,7 @@ _FTT_ROOT = _REPO_ROOT / "src" / "ftt"
 
 
 class build_py(_build_py):
-    """Mirror src/ftt headers into flagmega/_ftt inside the built wheel (excluding tests)."""
+    """Mirror the FTT include tree, including ISA bindings, into flagmega/_ftt in the wheel."""
 
     def run(self) -> None:
         super().run()
@@ -24,7 +24,7 @@ class build_py(_build_py):
         target_root = Path(self.build_lib) / "flagmega" / "_ftt"
         include_src = _FTT_ROOT / "include"
         if include_src.is_dir():
-            for header in sorted(include_src.rglob("*.h")):
+            for header in sorted((*include_src.rglob("*.h"), *include_src.rglob("*.inc"))):
                 rel = header.relative_to(_FTT_ROOT)
                 dest = target_root / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)

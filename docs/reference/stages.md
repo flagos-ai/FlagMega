@@ -12,6 +12,7 @@ checkpoint that you can inspect, verify, edit and resume. Run
 | `plan-layout` | `high_level` | Propose and apply vectorization and weight packing. |
 | `distribute` | `high_level` | Propagate layouts through function boundaries, freeze constants and solve placement and sharding. |
 | `fuse-regions` | `high_level` | Fuse distributed operators and epilogues, finalize readonly recipes and propose TIR variants. |
+| `plan-dispatch` | `high_level` | Optional target-extended dispatch stage that forms multi-domain or native providers and records their selections before lowering to TIR. |
 | `lower-tir` | `semantic_tir` | Lower selected variants to typed TIR and canonicalize packed weights. |
 | `schedule-kernels` | `semantic_tir` | Plan storage alignment, lower subspans, select microkernels and plan execution programs. |
 | `bufferize` | `bufferized_tir` | Plan memory placement and allocate buffers. |

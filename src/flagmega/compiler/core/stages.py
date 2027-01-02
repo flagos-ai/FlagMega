@@ -24,6 +24,7 @@ class Stage:
     selection_point: bool = False
     compatible_input_stages: frozenset[str] = frozenset()
     resumable_selection: bool = False
+    target_extension: bool = False
 
     def accepts(self, module_stage: str) -> bool:
         return module_stage == self.input_stage or module_stage in self.compatible_input_stages
@@ -48,7 +49,11 @@ class Stage:
         original_hash = module.semantic_hash
         previous = next((stage for stage in builtin_stages.stages
                          if stage.output_stage == module.stage and stage.resumable_selection), None)
-        hooks = TargetHooks(target) if self in builtin_stages.stages else None
+        hooks = (
+            TargetHooks(target)
+            if (self in builtin_stages.stages or self in target_extension_stages.stages)
+            else None
+        )
         if pending and previous is not None and previous != self:
             module = previous.run(module, target, require_adapter_free=require_adapter_free,
                                   codegen_backend=codegen_backend)
@@ -101,8 +106,11 @@ class StageRegistry:
 
 
 builtin_stages = StageRegistry()
+target_extension_stages = StageRegistry()
 register_stage = builtin_stages.register
+register_target_extension_stage = target_extension_stages.register
 get_stage = builtin_stages.get
+get_target_extension_stage = target_extension_stages.get
 stage_names = builtin_stages.names
 
 
@@ -128,6 +136,10 @@ register_stage(Stage(
 register_stage(Stage(
     "fuse-regions", "distribute", "fuse-regions", macro_lowering.fuse_regions, output_dialect="high_level",
     selection_point=True,
+))
+register_target_extension_stage(Stage(
+    "plan-dispatch", "fuse-regions", "plan-dispatch", macro_lowering.plan_dispatch,
+    output_dialect="high_level", target_extension=True,
 ))
 register_stage(Stage("lower-tir", "fuse-regions", "lower-tir", macro_lowering.lower_tir, output_dialect="semantic_tir"))
 register_stage(Stage(

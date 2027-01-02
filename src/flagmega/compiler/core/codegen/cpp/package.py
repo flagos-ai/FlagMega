@@ -23,6 +23,7 @@ from flagmega.compiler.core.codegen.cpp.build import (
     resolve_toolchain,
     validate_cpp_max_registers,
 )
+from flagmega.compiler.core.codegen.cpp.platforms import artifact_platform
 from flagmega.compiler.core.codegen.cpp.platforms.espressif.esp32p4.package import RUNNER_NAME, TARGET
 from flagmega.compiler.core.codegen.cpp.platforms.spacemit.k3.package import TARGET as K3_TARGET
 from flagmega.compiler.core.codegen.cpp.renderer import render_cpp_source_package
@@ -68,6 +69,11 @@ def render_cpp_package_artifact(
     capability_snapshot: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Render C++ source and always build the target's ahead-of-time executable library."""
+    platform = artifact_platform(target)
+    if platform is not None:
+        return platform.render_package(
+            module, output_dir, cpp_max_registers=cpp_max_registers, cpp_operator_profile=cpp_operator_profile,
+        )
     validate_cpp_max_registers(cpp_max_registers, target=target)
     if cpp_operator_profile is not None:
         from .operator_profile import validate_option

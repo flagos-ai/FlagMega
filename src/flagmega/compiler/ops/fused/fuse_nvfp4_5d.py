@@ -106,6 +106,7 @@ def _emit_norm_or_quant_5d(
     if (
         all_5d
         and src.op == "nn.layer_norm"
+        and src.attrs.get("variance_mode") is None
         and not has_ops(src.attrs)
         and src.attrs.get("axis", -1) in (-1, 1)
         and src.attrs.get("use_mean", True) is True

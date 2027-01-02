@@ -76,7 +76,10 @@ def _parser() -> argparse.ArgumentParser:
     _json_option(import_command)
 
     stage = subparsers.add_parser("stage", help="Run exactly one named compiler stage")
-    stage.add_argument("stage", choices=stage_names())
+    stage.add_argument(
+        "stage", metavar="STAGE",
+        help=f"Built-in stages include {', '.join(stage_names())}. Targets may provide additional stages.",
+    )
     stage.add_argument("--input", required=True)
     stage.add_argument("--output", required=True)
     stage.add_argument("--decisions")

@@ -152,6 +152,23 @@ preserving observable rounding boundaries without requiring a separate dialect.
 
 ## Representation and ownership
 
+FlagMega separates **homogeneous SPMD distribution** from **heterogeneous MPMD placement**
+as orthogonal type-system axes:
+
+- **Homogeneous SPMD mesh (`Placement(c/d/b)` + `SBP`)** describes symmetric sharding,
+  replication, and partial reductions across chips/devices/blocks inside a single compute
+  domain, with explicit `distributed.boxing` for intra-domain collectives.
+- **Heterogeneous domain (`device_domain`)** is a first-class field on `TensorType`,
+  `QuantizedTensorType`, `MemorySpace`, and `NodeStreamBinding` (tensor types print as
+  `@<domain>` in `.script` companions, and all four fields round-trip losslessly in `.py`
+  checkpoints and `BufferPlan` / `StreamSchedule` metadata). Single-domain compute ops and
+  zero-copy views fail verification if they mix distinct `device_domain`s; cross-domain
+  movement uses explicit `mem.copy` / `mem.gather` / `mem.scatter` ops. Target hardware
+  endpoints and interconnect links are declared via `HeterogeneousTopology`
+  (`flagmega.heterogeneous-topology/v1`), and lowered multi-domain schedules use the
+  DAG-verified `ProgramExecution` schema (`flagmega.structured-program-execution/v1`); see
+  [Heterogeneous `device_domain`, unified transfer/offload, and explicit device graphs](02-pipeline-and-selection.md#heterogeneous-device-domain-and-explicit-graphs).
+
 The optional `output_lanes` attribute on ReduceSum and KDA
 recurrent operations divides the last result dimension into vector lanes while
 preserving dtype and rounding. `tensors.repack` represents storage-layout and vector-lane

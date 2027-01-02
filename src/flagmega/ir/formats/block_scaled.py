@@ -75,7 +75,24 @@ def _normalize_q8_1_rne_precision(attrs, opname):
     return {"activation_quantization": Q8_1_RNE}
 
 
+_activation_aliases = {}
+
+
+def register_activation_aliases(aliases):
+    _activation_aliases.update(aliases)
+
+
+def canonical_activation_mode(mode):
+    return _activation_aliases.get(mode, mode) if isinstance(mode, str) else mode
+
+
 def _normalize_special_precision(attrs, opname, quantization):
+    if quantization == "ggml_host":
+        from flagmega.ir.formats.quantized import BLOCK_BYTES
+
+        if attrs.get("weight_encoding") not in BLOCK_BYTES or attrs.get("weight_dequant_dtype") is not None:
+            raise IRSchemaError(f"{opname} GGML host activations require supported packed GGUF weights.")
+        return {"activation_quantization": quantization}
     if attrs.get("weight_encoding") == "NVFP4":
         if quantization != "none" or attrs.get("weight_dequant_dtype") is not None:
             raise IRSchemaError(f"{opname} NVFP4 requires unquantized activations.")
@@ -96,7 +113,7 @@ def _normalize_special_precision(attrs, opname, quantization):
 
 def normalize_block_scaled_precision(attrs, opname):
     """Normalize optional operand precision independently of packed storage."""
-    quantization = attrs.get("activation_quantization", "dynamic_fp8")
+    quantization = canonical_activation_mode(attrs.get("activation_quantization", "dynamic_fp8"))
     special = _normalize_special_precision(attrs, opname, quantization)
     if special is not None:
         return special
@@ -143,7 +160,7 @@ def normalize_block_scaled_precision(attrs, opname):
 
 
 def verify_block_scaled_precision_inputs(value, weight, scale, attrs, opname):
-    quantization = attrs.get("activation_quantization", "dynamic_fp8")
+    quantization = canonical_activation_mode(attrs.get("activation_quantization", "dynamic_fp8"))
     if attrs.get("weight_encoding") == "NVFP4":
         if value.dtype not in {DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32}:
             raise IRSchemaError(f"{opname} NVFP4 requires floating-point activations.")
@@ -152,7 +169,7 @@ def verify_block_scaled_precision_inputs(value, weight, scale, attrs, opname):
         if value.dtype != DType.BFLOAT16:
             raise IRSchemaError(f"{opname} q8_1_rne activation quantization requires scalar BF16 activations.")
         return
-    if quantization == Q8_0_RNE_F32 or quantization in _GGML_Q8_1_MODES:
+    if quantization in (_GGML_Q8_1_MODES | {Q8_0_RNE_F32, "ggml_host"}):
         if value.dtype not in {DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32}:
             raise IRSchemaError(f"{opname} GGML integer quantization requires scalar floating-point activations.")
         return
@@ -311,6 +328,11 @@ def block_scaled_linear(value, weight, weight_scale_inv, *, block_n: int, block_
         if activation_quantization in _GGML_Q8_1_MODES:
             return native_linear(ggml_q8_1_dequantize(value, fp32=activation_quantization == "ggml_q8_1_fp32"),
                                  weight, weight_encoding,
+                                 output_dtype=output_dtype or value.dtype)
+        if canonical_activation_mode(activation_quantization) == "ggml_host":
+            from flagmega.ir.formats.quantized import ggml_host_activation
+
+            return native_linear(ggml_host_activation(value, weight_encoding), weight, weight_encoding,
                                  output_dtype=output_dtype or value.dtype)
         # Native header scales own dequantization; placeholder FP8 scales and
         # dynamic FP8 activation quantization do not participate in native

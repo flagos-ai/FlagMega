@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass
 @dataclass(frozen=True)
 class SpacemitK3Capability:
     package_profile: str = "spacemit_k3"
+    isa_family: str = "riscv64"
+    isa_profile: str = "rvv"
     warp_size: int = 1
     max_threads_per_block: int = 1
     max_shared_memory_bytes: int = 0

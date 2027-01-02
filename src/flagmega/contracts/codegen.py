@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from flagmega.errors import ArtifactError
 from flagmega.ir.core.model import IRModule
 from flagmega.ir.tir.kernels.kernel_definition import KernelDefinition
 
@@ -19,6 +20,19 @@ class ArtifactSectionSpec:
     kind: str
     relative_path: str
     required: bool = True
+
+
+class ArtifactSectionRecord(Protocol):
+    """File identity exposed to codegen verifiers by the artifact reader."""
+
+    @property
+    def kind(self) -> str: ...
+
+    @property
+    def path(self) -> str: ...
+
+    @property
+    def sha256(self) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -59,6 +73,20 @@ class ExecutionPackageBackend(Protocol):
     def describe_package_abi(self, module: IRModule) -> Mapping[str, object] | None: ...
 
 
+class ArtifactPublicationBackend(Protocol):
+    """Optional publication policy for an executable target."""
+
+    def requires_atomic_publish(self, target: str) -> bool: ...
+
+
+class ArtifactPackageAbiVerifier(Protocol):
+    """Optional verifier that returns whether it handled the package ABI."""
+
+    def verify_package_abi(
+        self, manifest: Mapping[str, object], module: IRModule, data: Mapping[str, object],
+    ) -> bool: ...
+
+
 class ArtifactModuleVerifier(Protocol):
     """Optional verification against the authoritative, already verified IR."""
 
@@ -69,6 +97,44 @@ class ArtifactRefreshValidator(Protocol):
     """Optional refresh admission check before any rewrite or publication."""
 
     def validate_refresh(self, manifest: Mapping[str, object]) -> None: ...
+
+
+@dataclass(frozen=True)
+class ArtifactReadPolicy:
+    """Require full verification for a native target and reserve its codegen kind prefix."""
+
+    target: str
+    target_label: str
+    backend: str
+    codegen_kind_prefix: str
+
+    def required_verifier(self, manifest: Mapping[str, object]) -> str | None:
+        if manifest.get("status") == "executable" and manifest.get("target") == self.target:
+            if manifest.get("codegen_backend") != self.backend:
+                raise ArtifactError(f"{self.target_label} executable artifacts require the {self.backend} backend.")
+            return self.backend
+        codegen = manifest.get("codegen")
+        if isinstance(codegen, Mapping) and str(codegen.get("kind")).startswith(self.codegen_kind_prefix):
+            raise ArtifactError(f"{self.target_label} native executables require the {self.target} target.")
+        return None
+
+
+_artifact_read_policies: list[ArtifactReadPolicy] = []
+
+
+def register_artifact_read_policy(policy: ArtifactReadPolicy) -> None:
+    if policy not in _artifact_read_policies:
+        _artifact_read_policies.append(policy)
+
+
+def required_artifact_verifier(manifest: Mapping[str, object]) -> str | None:
+    """Resolve the verifier after checking every policy's exclusive kind claim."""
+    backend_name = None
+    for policy in _artifact_read_policies:
+        required_backend = policy.required_verifier(manifest)
+        if backend_name is None:
+            backend_name = required_backend
+    return backend_name
 
 
 _source_package_loader: Callable[[], Any] | None = None

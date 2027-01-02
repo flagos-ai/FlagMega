@@ -17,6 +17,7 @@ class RuntimeHost:
     def __init__(self) -> None:
         self.hals: list[DeviceHal] = []
         self.packages = RuntimePackageRegistry()
+        self.artifact_runners = {}
 
     @classmethod
     def create_default(cls, *, packages: RuntimePackageRegistry | None = None) -> "RuntimeHost":
@@ -45,10 +46,13 @@ class RuntimeHost:
         self.hals.append(hal)
 
     def resolve_hal(self, target: str) -> DeviceHal:
-        for hal in reversed(self.hals):
-            if hal.supports_target(target):
-                return hal
-        raise ArtifactError(f"Runtime has no device HAL for target {target!r}.")
+        hal = self._find_hal(target)
+        if hal is None:
+            raise ArtifactError(f"Runtime has no device HAL for target {target!r}.")
+        return hal
+
+    def _find_hal(self, target: str) -> DeviceHal | None:
+        return next((hal for hal in reversed(self.hals) if hal.supports_target(target)), None)
 
     def triton_helper_family(self, name):
         """Resolve a compiler-owned helper only on the optional JIT path."""
@@ -90,7 +94,7 @@ class RuntimeHost:
         raise ArtifactError(f"Unknown Triton helper family {name!r}.")
 
     def load(self, path: str | Path, *, device: str | None = None, **kwargs):
-        runtime = load_with_registry(path, self.packages, self.resolve_hal, device=device, **kwargs)
+        runtime = load_with_registry(path, self.packages, self._find_hal, device=device, **kwargs)
         return runtime
 
 

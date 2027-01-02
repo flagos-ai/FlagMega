@@ -21,6 +21,7 @@ from flagmega.ir.core.model import (
 )
 from flagmega.ir.schemas.constant_recipe import ConstantRecipe
 from flagmega.ir.tir import ExecutionFunction, KernelDefinition, PrimFunction
+from flagmega.ir.tir.heterogeneous import HeterogeneousPlan, HeterogeneousProgram
 
 
 def make_node(
@@ -58,6 +59,8 @@ class IRBuilder:
         self._functions: list[Function] = []
         self._prim_functions: list[PrimFunction] = []
         self._execution_functions: list[ExecutionFunction] = []
+        self._heterogeneous_plans: list[HeterogeneousPlan] = []
+        self._heterogeneous_programs: list[HeterogeneousProgram] = []
         self._kernel_definitions: list[KernelDefinition] = []
         self._counter = 0
 
@@ -151,23 +154,11 @@ class IRBuilder:
 
     def region(self, name, parameters, yields, *, iter_count, attrs=None):
         """Register one closed loop body with explicit IV/iter/capture arguments."""
-        from flagmega.ir.core.region import combine_effects
+        from flagmega.ir.core.region import region_builder_effect
+
         parameters = tuple(parameters)
         yields = tuple(yields)
-        parameter_ids = {value.id if isinstance(value, Node) else str(value) for value in parameters}
-        pending = [value.id if isinstance(value, Node) else str(value) for value in yields]
-        node_map = {value.id: value for value in self._nodes}
-        seen = set(parameter_ids)
-        effects = []
-        while pending:
-            value = pending.pop()
-            if value in seen:
-                continue
-            seen.add(value)
-            node = node_map[value]
-            effects.append(node.effect)
-            pending.extend(node.inputs)
-        summary = combine_effects(effects)
+        summary = region_builder_effect(self._nodes, parameters, yields)
         return self.function(name, parameters, yields, attrs={
             **dict(attrs or {}), "region_kind": "for", "iter_count": iter_count,
             "effect_kind": summary.kind.value, "effect_resource": summary.resource,
@@ -198,6 +189,21 @@ class IRBuilder:
         self._kernel_definitions.append(value)
         return value
 
+    def heterogeneous_plan(self, value: HeterogeneousPlan) -> HeterogeneousPlan:
+        return self._add_heterogeneous(self._heterogeneous_plans, value, HeterogeneousPlan)
+
+    def heterogeneous_program(self, value: HeterogeneousProgram) -> HeterogeneousProgram:
+        return self._add_heterogeneous(self._heterogeneous_programs, value, HeterogeneousProgram)
+
+    @staticmethod
+    def _add_heterogeneous(items, value, expected):
+        if not isinstance(value, expected):
+            raise TypeError(f"IRBuilder requires a {expected.__name__}.")
+        if any(item.name == value.name for item in items):
+            raise IRSchemaError(f"Duplicate {expected.__name__} {value.name!r}.")
+        items.append(value)
+        return value
+
     @property
     def nodes(self) -> tuple[Node, ...]:
         """Snapshot the nodes built so far for Python constant recipe builders."""
@@ -221,6 +227,8 @@ class IRBuilder:
             entry=entry,
             prim_functions=tuple(self._prim_functions),
             execution_functions=tuple(self._execution_functions),
+            heterogeneous_plans=tuple(self._heterogeneous_plans),
+            heterogeneous_programs=tuple(self._heterogeneous_programs),
             kernel_definitions=tuple(self._kernel_definitions),
             metadata=self.metadata,
             constant_recipes=tuple(constant_recipes),
@@ -353,6 +361,12 @@ class Module:
 
     def execution_function(self, value: ExecutionFunction) -> ExecutionFunction:
         return self.builder.execution_function(value)
+
+    def heterogeneous_plan(self, value: HeterogeneousPlan) -> HeterogeneousPlan:
+        return self.builder.heterogeneous_plan(value)
+
+    def heterogeneous_program(self, value: HeterogeneousProgram) -> HeterogeneousProgram:
+        return self.builder.heterogeneous_program(value)
 
     def kernel_definition(self, value: KernelDefinition) -> KernelDefinition:
         return self.builder.kernel_definition(value)

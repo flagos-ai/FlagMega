@@ -107,6 +107,11 @@ MoE 导入路径使用 `math.matmul` 计算路由 logits，并通过 `nn.moe_rou
 <a id="representation-and-ownership"></a>
 ## 表示形式与所有权
 
+FlagMega 在类型系统中将**同构 SPMD 分布**与**异构 MPMD 放置**拆分为两条正交轴：
+
+- **同构 SPMD 网格（`Placement(c/d/b)` + `SBP`）**：刻画单个计算域内部跨芯片/设备/执行块的对称分片、复制与 partial 归约，域内集合通信由显式 `distributed.boxing` 表达。
+- **异构设备域（`device_domain`）**：作为一等字段挂在 `TensorType`、`QuantizedTensorType`、`MemorySpace` 与 `NodeStreamBinding` 上（张量类型在 `.script` 伴生文件中显示为 `@<domain>`，四类字段均在 `.py` checkpoint 与 `BufferPlan` / `StreamSchedule` 元数据中无损往返）。单域计算算子与零拷贝视图若混用不同 `device_domain` 会在校验期被拒绝，跨端数据搬运必须使用显式 `mem.copy` / `mem.gather` / `mem.scatter`。目标硬件端点与互连链路通过 `HeterogeneousTopology`（`flagmega.heterogeneous-topology/v1`）声明，降级后的多域调度通过经 DAG 校验的 `ProgramExecution`（`flagmega.structured-program-execution/v1`）表示；详见[异构 `device_domain`、统一搬运/Offload 与显式设备图执行](02-pipeline-and-selection.zh-CN.md#heterogeneous-device-domain-and-explicit-graphs)。
+
 ReduceSum 与 KDA 循环算子上的可选 `output_lanes` 属性将结果最后一维划分为向量 lane，同时保持 dtype 与舍入语义不变。`tensors.repack` 用于表示存储布局与向量 lane 的变换。对于 KDA，`output_lanes` 仅作用于激活输出字段，循环状态保持标量 FP32 类型及原有更新顺序。
 
 `nn.sparse_experts` 在分布规划前分解为 Dispatch、GateUp、逐路由 FP32 Down 以及 Combine。Dispatch 将 `[T,H]` 映射到 `[T,R,H]`，其中 `R` 索引选中的路由槽位，专家权重库轴保持广播。分布规划后，私有的 Dispatch/GateUp 与 Down/WeightedSum 算子对可以融合；路由归约与 split-K 归约则在最终类型转换之前保持显式 Boxing 算子。Qwen3.5 共享专家作为独立常驻激活组运行，拥有各自的 sigmoid 系数与中间维度宽度。

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from flagmega.lint.core.ast_utils import FUNCTION_NODES, environment_mutations, name_of
 from flagmega.lint.core.context import LintContext
-from flagmega.lint.core.sources import FTT_DIRECTORY, Finding, PythonSource
+from flagmega.lint.core.sources import FTT_DIRECTORY, SOURCE_DIRECTORY, Finding, PythonSource
 from flagmega.lint.core.vocab import FTT_ARCH, matches_module
 from flagmega.lint.rules.arch.layers import classify_module
 
@@ -208,10 +208,71 @@ def check_no_direct_driver_in_memory(sources: Iterable[PythonSource]) -> Iterato
 
 
 _FTT_KERNELS = Path("include/ftt/kernels")
+_RETIRED_RVV_DUPLICATES = frozenset({
+    Path("include/ftt/arch/canaan/primitive_ops.h"),
+    Path("include/ftt/arch/canaan/primitive_ops_math.h"),
+    Path("include/ftt/arch/canaan/primitive_ops_rvv.h"),
+    Path("include/ftt/arch/spacemit/ukernels_rvv.h"),
+    Path("include/ftt/arch/spacemit/ukernels_rvv_recurrent.h"),
+})
+_RISCV64_ARCH = Path("include/ftt/arch/riscv64")
+_RISCV64_VENDOR_TOKENS = re.compile(r"(?<![a-z0-9])(?:canaan|k230|spacemit|spacemit_k3|k3)(?![a-z0-9])", re.I)
+_CPP_COMMENT_OR_LITERAL_RE = re.compile(
+    r'(R"([^\s()\\]{0,16})\(.*?\)\2"|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')|//[^\n]*|/\*.*?\*/',
+    re.S,
+)
+_SHARED_RISCV64_OP_SUFFIXES = frozenset({".h", ".hpp", ".cpp", ".inc", ".jinja"})
 
 
-def check_ftt_boundary(paths: Iterable[Path]) -> Iterator[Finding]:
+def _strip_cpp_comments(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        if match.group(1) is not None:
+            return match.group(1)
+        newlines = match.group(0).count("\n")
+        return (" " + "\n" * newlines) if newlines else " "
+
+    return _CPP_COMMENT_OR_LITERAL_RE.sub(_replace, text)
+
+
+def _is_shared_riscv64_op_file(path: Path) -> bool:
+    if path.suffix not in _SHARED_RISCV64_OP_SUFFIXES:
+        return False
+    parts = path.parts
+    if len(parts) < 6 or parts[:2] != ("compiler", "ops"):
+        return False
+    return any(parts[idx] == "platforms" and parts[idx + 1] == "riscv64" for idx in range(len(parts) - 2))
+
+
+def _scan_riscv64_vendor_tokens(full: Path, display_path: str, label: str) -> Iterator[Finding]:
+    if not full.is_file():
+        return
+    stripped = _strip_cpp_comments(full.read_text(encoding="utf-8", errors="ignore"))
+    for lineno, line in enumerate(stripped.splitlines(), 1):
+        match = _RISCV64_VENDOR_TOKENS.search(line)
+        if match:
+            yield Finding(
+                FTT_BOUNDARY,
+                display_path,
+                lineno,
+                f"{label} must not reference vendor token {match.group(0)!r}",
+            )
+
+
+def check_ftt_boundary(
+    paths: Iterable[Path],
+    *,
+    root: Path | None = None,
+    source_paths: Iterable[Path] = (),
+) -> Iterator[Finding]:
     for path in paths:
+        if path in _RETIRED_RVV_DUPLICATES:
+            yield Finding(
+                FTT_BOUNDARY,
+                (FTT_DIRECTORY / path).as_posix(),
+                1,
+                "Retired duplicate RVV header; share ISA primitives under include/ftt/arch/riscv64/ instead",
+            )
+            continue
         if path.is_relative_to(_FTT_KERNELS) and path.suffix in {".h", ".hpp"}:
             yield Finding(
                 FTT_BOUNDARY,
@@ -222,6 +283,20 @@ def check_ftt_boundary(paths: Iterable[Path]) -> Iterator[Finding]:
         elif (path.is_relative_to(FTT_ARCH) and len(path.parts) > len(FTT_ARCH.parts) + 1
                 and not any(fnmatchcase(path.name, pattern) for pattern in _FTT_HEADERS)):
             yield Finding(FTT_BOUNDARY, (FTT_DIRECTORY / path).as_posix(), 1, "Expected an ISA-binding header")
+        elif root is not None and path.is_relative_to(_RISCV64_ARCH) and path.suffix in {".h", ".hpp"}:
+            yield from _scan_riscv64_vendor_tokens(
+                root / FTT_DIRECTORY / path,
+                (FTT_DIRECTORY / path).as_posix(),
+                "Shared riscv64 ISA header",
+            )
+    if root is not None:
+        for source_path in source_paths:
+            if _is_shared_riscv64_op_file(source_path):
+                yield from _scan_riscv64_vendor_tokens(
+                    root / SOURCE_DIRECTORY / source_path,
+                    (SOURCE_DIRECTORY / source_path).as_posix(),
+                    "Shared riscv64 operator file",
+                )
 
 
 def run_plugin_isolation(ctx: LintContext) -> Iterator[Finding]:
@@ -237,7 +312,7 @@ def run_no_direct_driver_in_memory(ctx: LintContext) -> Iterator[Finding]:
 
 
 def run_ftt_boundary(ctx: LintContext) -> Iterator[Finding]:
-    yield from check_ftt_boundary(ctx.ftt_paths)
+    yield from check_ftt_boundary(ctx.ftt_paths, root=ctx.repo_root, source_paths=ctx.paths)
 
 
 __all__ = [

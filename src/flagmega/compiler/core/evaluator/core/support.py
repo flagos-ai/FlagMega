@@ -58,7 +58,7 @@ def inspect_evaluation_support(module: IRModule) -> EvaluationSupport:
             visitor_handled.add(node.op)
             continue
         definition = get_definition(node.op)
-        if _has_evaluate_handler(definition):
+        if _has_evaluate_handler(definition, node):
             supported.add(node.op)
         else:
             gaps.append(EvaluationHandlerGap(node.id, node.op, owner))
@@ -95,7 +95,13 @@ def executable_nodes(module: IRModule) -> tuple[tuple[Node, str], ...]:
     return tuple(owned)
 
 
-def _has_evaluate_handler(definition: type[OpDefinition]) -> bool:
+def _has_evaluate_handler(definition: type[OpDefinition], node: Node) -> bool:
+    if node.op == "tir.kernel":
+        from flagmega.ir.tir.kernels.native_contracts import native_kernel_contract
+
+        contract = native_kernel_contract(node.attrs["semantic_op"])
+        return contract is not None and contract.evaluate is not None
+
     handler = getattr(definition.evaluate, "__func__", definition.evaluate)
     base = getattr(OpDefinition.evaluate, "__func__", OpDefinition.evaluate)
     # Common op-boundary decorators preserve __wrapped__. A wrapper around

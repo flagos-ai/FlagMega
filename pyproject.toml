@@ -55,7 +55,11 @@ flagmega = [
     "compiler/targets/*/*.toml",
     "compiler/ops/*/codegen/**/*.toml",
     "compiler/ops/*/codegen/**/*.jinja",
+    # Operation-owned files ship here. setup.py bundles src/ftt/include,
+    # including shared ISA bindings under ftt/arch/riscv64/, into flagmega/_ftt/include.
     "compiler/ops/*/codegen/cpp/include/**/*.h",
+    "compiler/ops/*/codegen/cpp/include/**/*.cpp",
+    "compiler/ops/*/codegen/cpp/include/**/*.inc",
     "compiler/core/rewrite/pattern_match/functional.pyi",
     "compiler/core/codegen/triton/*.toml",
     "compiler/core/codegen/triton/**/*.jinja",

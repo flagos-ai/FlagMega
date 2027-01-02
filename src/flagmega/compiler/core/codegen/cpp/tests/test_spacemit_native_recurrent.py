@@ -180,7 +180,7 @@ int main() {
             for (Index i = 0; i < dim * dim; ++i)
                 state[i] = _Float16(float((i * 31 + i / dim * seed) % 251 - 125) / 149);
             const auto original = state;
-            ftt::arch::spacemit::gdn_step_fp16(state.data(), q, k, v, beta, decay, out);
+            ftt::riscv64::gdn_step_fp16(state.data(), q, k, v, beta, decay, out);
             for (Index j = 0; j < dim; ++j) {
                 float projection = 0.f, expected = 0.f;
                 for (Index i = 0; i < dim; ++i)

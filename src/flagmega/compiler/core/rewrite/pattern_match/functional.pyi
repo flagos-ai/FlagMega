@@ -174,6 +174,24 @@ class _math:
         condition: Condition = ...,
     ) -> Pattern: ...
     @staticmethod
+    def is_block_scaled_matmul(
+        value: PatternInput = ...,
+        weight: PatternInput = ...,
+        weight_scale: PatternInput = ...,
+        *,
+        weight_block_n: Any = ...,
+        weight_block_k: Any = ...,
+        weight_encoding: Any = ...,
+        output_data_type: Any = ...,
+        output_lanes: Any = ...,
+        activation_quantization: Any = ...,
+        weight_dequant_dtype: Any = ...,
+        native_compute_profile: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_clamp(
         value: PatternInput = ...,
         *,
@@ -499,6 +517,7 @@ class _nn:
         round_products: Any = ...,
         round_before_activation: Any = ...,
         accumulation_order: Any = ...,
+        readonly_state: Any = ...,
         token_states: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
@@ -557,6 +576,7 @@ class _nn:
         epsilon: Any = ...,
         use_mean: Any = ...,
         round_before_scale: Any = ...,
+        variance_mode: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,

@@ -110,6 +110,9 @@ class CompilerHost:
             weight_quantization=options.weight_quantization,
         )
         target = registration.factory(context)
+        configure_module = getattr(target, "for_module", None)
+        if module is not None and configure_module is not None:
+            target = configure_module(module)
         backend = self.codegen_backends.resolve_optional(
             options.codegen_backend or getattr(target, "codegen_backend", None)
         )
@@ -124,6 +127,16 @@ def default_compiler_host() -> CompilerHost:
     return CompilerHost.create_default()
 
 
+def _target_with_protocol(target: Target, requested: str | None) -> Target:
+    protocol = requested or getattr(target, "default_heterogeneous_protocol", None)
+    if protocol is not None:
+        configure = getattr(target, "with_heterogeneous_protocol", None)
+        if configure is None:
+            raise StageError(f"Target {target.name!r} has no heterogeneous planning contract.")
+        target = configure(protocol)
+    return target
+
+
 def _build_registered_target(context: TargetBuildContext) -> Target:
     base = get_target(context.target_name)
     topology = context.topology
@@ -135,8 +148,6 @@ def _build_registered_target(context: TargetBuildContext) -> Target:
         topology = device_topology.resolve_device_topology(topology, expected_platform=base.codegen_platform)
     if context.placement is not None and not hasattr(base, "with_placement"):
         raise StageError(f"Target {base.name!r} does not support explicit placements.")
-    if context.heterogeneous_protocol is not None:
-        raise StageError(f"Target {base.name!r} has no heterogeneous planning contract.")
     if context.execution_policy is not None or context.worker_count is not None:
         configure = getattr(base, "with_execution_policy", None)
         if configure is None:
@@ -171,7 +182,8 @@ def _build_registered_target(context: TargetBuildContext) -> Target:
         catalog = context.catalog_provider(context.target_name, context.codegen_backend or "triton")
         if catalog is not None:
             parameters["triton_implementation_model"] = catalog
-    return type(base)(**parameters)
+    target = type(base)(**parameters)
+    return _target_with_protocol(target, context.heterogeneous_protocol)
 
 
 
@@ -182,8 +194,13 @@ def builtin_tir_backend_services():
 
     templates = CppTemplateRegistry()
 
-    def cpp_template_available(family, variant, platform, architecture):
-        return templates.available(CppKernelTemplateSpec(family, variant, platform, architecture))
+    def cpp_template_available(family, variant, platform, architecture, *, isa_family=None, isa_profile=None):
+        return templates.available(
+            CppKernelTemplateSpec(
+                family, variant, platform, architecture,
+                isa_family=isa_family, isa_profile=isa_profile,
+            )
+        )
 
     return services(cpp_template_available=cpp_template_available)
 

@@ -15,6 +15,7 @@
  */
 #pragma once
 #include "../../compiler_defs.h"
+#include "arch_types.h"
 
 #if FTT_ARCH_RISCV64
 
@@ -148,13 +149,6 @@ FTT_HOST_DEVICE inline float widening_dot_f16(const _Float16 *x, const _Float16 
 }
 
 } // namespace riscv64
-
-namespace arch {
-struct riscv64_rvv {
-    static constexpr const char *name = "riscv64-rvv";
-    static constexpr int warp_size = 1;
-};
-} // namespace arch
 } // namespace ftt
 
 #if FTT_RVV_FIXED

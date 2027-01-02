@@ -10,6 +10,7 @@
 | `plan-layout` | `high_level` | 提议并应用向量化与权重打包方案。 |
 | `distribute` | `high_level` | 跨函数边界传播布局，冻结常量并求解放置与切分方案。 |
 | `fuse-regions` | `high_level` | 融合分布式算子与 epilogue，敲定只读 recipe 并提议 TIR 变体。 |
+| `plan-dispatch` | `high_level` | 可选的目标扩展调度阶段，在降级到 TIR 之前形成多域或原生提供器并记录其选择。 |
 | `lower-tir` | `semantic_tir` | 将选定变体降级为带类型的 TIR，并规范化打包后的权重。 |
 | `schedule-kernels` | `semantic_tir` | 规划存储对齐、降级 subspan、选择 microkernel 并规划执行 program。 |
 | `bufferize` | `bufferized_tir` | 规划内存放置并分配缓冲区。 |

@@ -164,7 +164,9 @@ def normalize_paged_attention_attrs(
     attributes: Mapping[str, object],
 ) -> dict[str, object]:
     profile = normalize_compute_profile(
-        attributes, "PagedAttention", supported=("ggml_f16_1t_v1", "ggml_f16_rowwise_1t_v1")
+        attributes, "PagedAttention", supported=(
+            "ggml_f16_1t_v1", "ggml_f16_rowwise_1t_v1",
+        )
     )
     scale = float(attributes["scale"])
     hidden_size = attributes["hidden_size"]

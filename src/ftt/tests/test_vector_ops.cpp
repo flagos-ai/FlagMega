@@ -2,8 +2,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <ftt/ftt_v2.h>
+#include <ftt/arch/canaan/arch_types.h>
+#include <ftt/arch/riscv64/arch_types.h>
+#include <ftt/arch/riscv64/primitive_ops.h>
+#include <ftt/arch/riscv64/primitive_ops_math.h>
+#include <ftt/arch/riscv64/ukernels.h>
+#include <ftt/arch/spacemit/arch_types.h>
+#include <ftt/ops/attention/platforms/riscv64/rvv/qkv_rope.h>
 #include <ftt/ops/elementwise/elementwise_transform.h>
+#include <ftt/ops/elementwise/platforms/riscv64/rvv/add.h>
+#include <ftt/ops/matmul/platforms/riscv64/rvv/silu_product.h>
+#include <ftt/ops/norm/platforms/riscv64/rvv/rms_norm.h>
 #include <ftt/ops/norm/rms_norm.h>
+#include <ftt/ops/sampling/platforms/riscv64/rvv/greedy_sample.h>
 
 #include <cassert>
 #include <cstdint>
@@ -404,11 +415,175 @@ void test_vectorized_ukernels_and_ops() {
     }
 }
 
+void test_shared_riscv64_rvv_hierarchy_and_ops() {
+    using namespace ftt;
+    static_assert(arch::is_rvv_arch_v<arch::riscv64_rvv>);
+    static_assert(arch::is_rvv_arch_v<arch::canaan_k230>);
+    static_assert(arch::is_rvv_arch_v<arch::spacemit_k3>);
+    static_assert(!arch::is_rvv_arch_v<generic_arch>);
+    static_assert(!arch::is_rvv_arch_v<mock_simd_arch>);
+
+    // Shared add_f32
+    const float lhs[4] = {1.0f, -2.0f, 3.5f, 0.25f};
+    const float rhs[4] = {4.0f, 2.0f, -1.5f, 0.75f};
+    float out[4]{};
+    ops::riscv64_rvv::add_f32(lhs, rhs, 4, out);
+    assert(out[0] == 5.0f && out[1] == 0.0f && out[2] == 2.0f && out[3] == 1.0f);
+
+    // Shared mean_square_row_f32 & rms_scale_row_f32 (bias vs no-bias signed-zero parity)
+    const float ms = ops::riscv64_rvv::mean_square_row_f32(lhs, 4);
+    assert(near(ms, (1.0f + 4.0f + 12.25f + 0.0625f) / 4.0f, 1e-6f));
+    const float w[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+    ops::riscv64_rvv::rms_scale_row_f32(lhs, w, 4, 0.5f, 1.0f, out);
+    assert(near(out[0], 1.0f * 0.5f * 2.0f) && near(out[3], 0.25f * 0.5f * 5.0f));
+    const float pos_one[1] = {1.0f};
+    const float neg_zero[1] = {-0.0f};
+    float sz_bias[1]{}, sz_direct[1]{};
+    ops::riscv64_rvv::rms_scale_row_f32(pos_one, neg_zero, 1, 1.0f, 0.0f, sz_bias);
+    ops::riscv64_rvv::rms_scale_row_f32(pos_one, neg_zero, 1, 1.0f, sz_direct);
+    assert(detail::copy_bits<uint32_t>(sz_bias[0]) == 0x00000000u);
+    assert(detail::copy_bits<uint32_t>(sz_direct[0]) == 0x80000000u);
+
+    // Shared argmax_row_f32 & u_ordered_argmax: empty null-backed spans, ties across chunks, both NaN policies
+    assert(ops::riscv64_rvv::argmax_row_f32(nullptr, 0) == 0);
+    assert(ukernels::u_ordered_argmax<arch::riscv64_rvv>::scan(nullptr, 0) == 0);
+    assert(ukernels::u_ordered_argmax<arch::canaan_k230>::scan(nullptr, 0) == 0);
+    float tied_chunks[35]{};
+    for (int i = 0; i < 35; ++i) tied_chunks[i] = 1.0f;
+    tied_chunks[3] = 7.5f;
+    tied_chunks[29] = 7.5f;
+    assert(ops::riscv64_rvv::argmax_row_f32(tied_chunks, 35) == 3);
+    assert(ukernels::u_ordered_argmax<arch::riscv64_rvv>::scan(tied_chunks, 35) == 3);
+    float nan_first[20]{};
+    for (int i = 0; i < 20; ++i) nan_first[i] = static_cast<float>(i);
+    nan_first[17] = __builtin_nanf("");
+    assert(ops::riscv64_rvv::argmax_row_f32(nan_first, 20) == 17);
+    assert(ukernels::u_ordered_argmax<arch::riscv64_rvv>::scan(nan_first, 20) == 19);
+    float lead_nan[4] = {__builtin_nanf(""), 1.0f, 2.0f, 3.0f};
+    assert(ops::riscv64_rvv::argmax_row_f32(lead_nan, 4) == 0);
+    assert(ukernels::u_ordered_argmax<arch::riscv64_rvv>::scan(lead_nan, 4) == 0);
+
+    // Shared normalize_and_rotate_f32 (float + uint16_t FP16)
+    const float q[4] = {2.0f, 4.0f, 6.0f, 8.0f};
+    const float sc[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    const float cosv[2] = {1.0f, 0.0f};
+    const float sinv[2] = {0.0f, 1.0f};
+    float qout[4]{};
+    uint16_t kout[4]{};
+    ops::riscv64_rvv::normalize_and_rotate_f32(q, sc, cosv, sinv, 2, 0.5f, qout);
+    assert(near(qout[0], 1.0f) && near(qout[2], 3.0f) && near(qout[1], -4.0f) && near(qout[3], 2.0f));
+    ops::riscv64_rvv::normalize_and_rotate_f32(q, sc, cosv, sinv, 2, 0.5f, kout);
+    assert(kout[0] == riscv64::narrow_f16(1.0f) && kout[1] == riscv64::narrow_f16(-4.0f));
+
+    // Shared silu_product_f32
+    ops::riscv64_rvv::silu_product_f32<math_policy::exact>(lhs, rhs, 4, out);
+    for (int i = 0; i < 4; ++i) {
+        const float expected = (lhs[i] / (1.0f + __builtin_expf(-lhs[i]))) * rhs[i];
+        assert(near(out[i], expected, 1e-5f));
+    }
+
+#if defined(__riscv_vector) || defined(FTT_RVV)
+    // Wide-vector RVV activation repair regression (m4 + m2 across all 4 exceptional regions + every lane checked)
+    {
+        const float inf = __builtin_inff();
+        const float nan = __builtin_nanf("");
+        float span_in[65]{}, span_out_m4[65]{}, span_out_m2[65]{};
+        for (int i = 0; i < 65; ++i) span_in[i] = static_cast<float>(i - 32) * 0.25f;
+        span_in[0] = -inf;
+        span_in[7] = -87.5f;             // interior of subnormal-sigmoid strip (-0x1.62e430p+6, -87)
+        span_in[13] = -0x1.62e42ep+6f;   // last FP32 x where expf(-x) is finite (~3.4028e38)
+        span_in[14] = -0x1.62e430p+6f;   // first FP32 x where expf(-x) overflows to +Inf
+        span_in[17] = -100.0f;           // deep underflow (< -ln(FLT_MAX))
+        span_in[33] = nan;
+        span_in[49] = 100.0f;            // positive saturation (> 87)
+        span_in[64] = inf;
+
+        for (bool silu : {false, true}) {
+            // Exercise m4 path via sigmoid_or_silu_span across all 65 elements
+            riscv64::sigmoid_or_silu_span<math_policy::exact>(span_in, span_out_m4, 65, silu);
+            // Exercise m2 path explicitly across all 65 elements (handles up to 64 lanes per iter at VLEN=1024)
+            for (size_t i = 0; i < 65;) {
+                const size_t vl = __riscv_vsetvl_e32m2(65 - i);
+                const auto vx = __riscv_vle32_v_f32m2(span_in + i, vl);
+                __riscv_vse32_v_f32m2(span_out_m2 + i, riscv64::sigmoid_or_silu_f32m2<math_policy::exact>(vx, vl, silu), vl);
+                i += vl;
+            }
+            for (int i = 0; i < 65; ++i) {
+                const float ref = (silu ? span_in[i] : 1.0f) / (1.0f + __builtin_expf(-span_in[i]));
+                for (float actual : {span_out_m4[i], span_out_m2[i]}) {
+                    if (ref != ref) {
+                        assert(actual != actual);
+                    } else if (ref == inf || ref == -inf) {
+                        assert(actual == ref);
+                    } else if (ref == 0.0f) {
+                        assert(detail::copy_bits<uint32_t>(actual) == detail::copy_bits<uint32_t>(ref));
+                    } else {
+                        // Relative accuracy check (strictly rejects zero throughout the subnormal strip)
+                        const float tol = __builtin_fabsf(ref) * 1e-4f + 4.0f * 0x1p-149f;
+                        assert(actual != 0.0f && near(actual, ref, tol));
+                    }
+                }
+            }
+            // Explicit strip-nonzero, cutoff-boundary, and signed-zero assertions
+            assert(span_out_m4[7] != 0.0f && span_out_m2[7] != 0.0f);
+            assert(span_out_m4[13] != 0.0f && span_out_m2[13] != 0.0f);
+            if (silu) {
+                assert(span_out_m4[0] != span_out_m4[0] && span_out_m2[0] != span_out_m2[0]);
+                assert(detail::copy_bits<uint32_t>(span_out_m4[14]) == 0x80000000u);
+                assert(detail::copy_bits<uint32_t>(span_out_m2[14]) == 0x80000000u);
+                assert(detail::copy_bits<uint32_t>(span_out_m4[17]) == 0x80000000u);
+                assert(detail::copy_bits<uint32_t>(span_out_m2[17]) == 0x80000000u);
+                assert(span_out_m4[49] == 100.0f && span_out_m2[49] == 100.0f);
+                assert(span_out_m4[64] == inf && span_out_m2[64] == inf);
+            } else {
+                assert(detail::copy_bits<uint32_t>(span_out_m4[0]) == 0x00000000u);
+                assert(detail::copy_bits<uint32_t>(span_out_m2[0]) == 0x00000000u);
+                assert(detail::copy_bits<uint32_t>(span_out_m4[14]) == 0x00000000u);
+                assert(detail::copy_bits<uint32_t>(span_out_m2[14]) == 0x00000000u);
+                assert(detail::copy_bits<uint32_t>(span_out_m4[17]) == 0x00000000u);
+                assert(detail::copy_bits<uint32_t>(span_out_m2[17]) == 0x00000000u);
+                assert(span_out_m4[49] == 1.0f && span_out_m2[49] == 1.0f);
+                assert(span_out_m4[64] == 1.0f && span_out_m2[64] == 1.0f);
+            }
+        }
+    }
+
+    // In-place and out-of-place expf_rows_rvv with -Inf, +Inf, NaN, and finite lanes in the same chunk
+    {
+        const float inf = __builtin_inff();
+        const float nan = __builtin_nanf("");
+        const float src[16] = {
+            -inf, -1.0f, 0.0f, nan, inf, 1.0f, -100.0f, 2.0f,
+            -2.0f, 0.5f, 3.0f, -0.5f, -50.0f, 10.0f, -inf, 0.25f,
+        };
+        float out_of_place[16]{};
+        float in_place[16]{};
+        for (int i = 0; i < 16; ++i) in_place[i] = src[i];
+        riscv64::expf_rows_rvv<math_policy::exact>(src, out_of_place, 16);
+        riscv64::expf_rows_rvv<math_policy::exact>(in_place, in_place, 16);
+        for (int i = 0; i < 16; ++i) {
+            const float ref = __builtin_expf(src[i]);
+            if (ref != ref) {
+                assert(out_of_place[i] != out_of_place[i]);
+                assert(in_place[i] != in_place[i]);
+            } else if (ref == inf) {
+                assert(out_of_place[i] == inf && in_place[i] == inf);
+            } else {
+                assert(detail::copy_bits<uint32_t>(in_place[i]) == detail::copy_bits<uint32_t>(out_of_place[i]));
+                assert(near(in_place[i], ref, ref * 1e-5f + 1e-7f));
+            }
+        }
+        assert(in_place[0] == 0.0f && in_place[14] == 0.0f);
+    }
+#endif
+}
+
 }  // namespace
 
 extern "C" int main() {
     test_core_vector_ops_and_vmma();
     test_vector_io_and_tensor_bridge();
     test_vectorized_ukernels_and_ops();
+    test_shared_riscv64_rvv_hierarchy_and_ops();
     return 0;
 }

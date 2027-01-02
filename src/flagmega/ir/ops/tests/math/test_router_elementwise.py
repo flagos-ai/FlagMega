@@ -19,6 +19,9 @@ def test_div_and_sigmoid_preserve_result_rounding(dtype):
     torch.testing.assert_close(evaluate(Sigmoid, (value, )), value.float().sigmoid().to(dtype), rtol=0, atol=0)
 
 
-def test_div_requires_explicit_broadcast():
+def test_div_broadcasts_fp32_rows_and_rejects_incompatible_shapes():
+    lhs = torch.arange(8, dtype=torch.float32).reshape(2, 4)
+    rhs = torch.tensor([[1.0], [2.0]])
+    torch.testing.assert_close(evaluate(Div, (lhs, rhs)), lhs / rhs, rtol=0, atol=0)
     with pytest.raises(IRSchemaError, match="broadcast"):
-        primitive_module(Div, (fm.tensor_type("float32", (2, 4)), fm.tensor_type("float32", (2, 1))))
+        primitive_module(Div, (fm.tensor_type("float32", (2, 4)), fm.tensor_type("float32", (2, 3))))

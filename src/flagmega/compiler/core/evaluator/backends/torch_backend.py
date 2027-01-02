@@ -59,10 +59,14 @@ class CheckpointWeightResolver:
 
     def resolve(self, node: Node):
         key = str(node.attrs["key"])
+        load = self.checkpoint.load_tensor
+        packed_loader = getattr(self.checkpoint, "load_packed_tensor", None)
+        if packed_loader is not None and self.checkpoint.tensor_info(key).quant_type is not None:
+            load = packed_loader
         if not self.cache:
-            return self.checkpoint.load_tensor(key, device=self.device)
+            return load(key, device=self.device)
         if key not in self._cache:
-            self._cache[key] = self.checkpoint.load_tensor(key, device=self.device)
+            self._cache[key] = load(key, device=self.device)
         return self._cache[key]
 
 
@@ -82,18 +86,23 @@ class TorchEvaluator:
     def __init__(self, weights: WeightResolver) -> None:
         self.weights = weights
 
-    def run(self, module: IRModule, inputs: Mapping[str, Any]) -> tuple[Any, ...]:
-        return self.run_result(module, inputs, retain_trace=False).outputs
+    def run(self, module: IRModule, inputs: Mapping[str, Any], *, function: str | None = None) -> tuple[Any, ...]:
+        return self.run_result(module, inputs, retain_trace=False, function=function).outputs
 
-    def run_with_trace(self, module: IRModule, inputs: Mapping[str, Any]) -> tuple[tuple[Any, ...], Mapping[str, Any]]:
+    def run_with_trace(self, module: IRModule, inputs: Mapping[str, Any], *,
+                       function: str | None = None) -> tuple[tuple[Any, ...], Mapping[str, Any]]:
         """Evaluate and retain named intermediate values for semantic diagnostics."""
-        result = self.run_result(module, inputs)
+        result = self.run_result(module, inputs, function=function)
         return result.outputs, result.trace
 
-    def run_result(self, module: IRModule, inputs: Mapping[str, Any], *, retain_trace: bool = True) -> EvaluationResult:
+    def run_result(self, module: IRModule, inputs: Mapping[str, Any], *, retain_trace: bool = True,
+                   function: str | None = None) -> EvaluationResult:
         """Evaluate a verified module and return outputs with an immutable trace."""
 
         verify_module(module)
+        entry = module.function_map.get(module.entry if function is None else function)
+        if entry is None:
+            raise EvaluationError(f"Unknown FlagMega function {function!r}.")
         inspect_evaluation_support(module).require_complete(stage=module.stage)
         constant_assets: dict[str, Any] = {}
         context = EvaluationContext(
@@ -180,12 +189,11 @@ class TorchEvaluator:
                 evaluate_node = None
                 local.clear()
 
-        entry = module.function_map[module.entry]
         entry_arguments = tuple(
             context.input_value(node_map[parameter]) for parameter in entry.parameters
         )
         try:
-            outputs = evaluate_function(module.entry, entry_arguments)
+            outputs = evaluate_function(entry.name, entry_arguments)
             trace = {
                 node.id: context.values[node.id]
                 for node in module.nodes

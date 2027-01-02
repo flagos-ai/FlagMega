@@ -55,6 +55,7 @@ SUBSYSTEM_CONTRACTS: tuple[SubsystemBoundaryContract, ...] = (
             "runtime/programs": ("expert_bank", "nvfp4", "dflash2", "speculative_verify"),
             "runtime/core/loader.py": (
                 "host_staged", "HostStaged", "VerifiedCppProgramBundle", "VerifiedMultiBucketPackage",
+                "k230", "K230", "canaan", "Canaan",
             ),
         },
         forbidden_file_patterns={
@@ -227,6 +228,9 @@ SUBSYSTEM_CONTRACTS: tuple[SubsystemBoundaryContract, ...] = (
         },
         forbidden_tokens={
             "artifacts/core": ("rdata.image", "cubin", "dflash2", "nvfp4", "ggml", "spacemit"),
+            "artifacts/package/writer.py": ("k230", "K230", "canaan", "Canaan"),
+            "artifacts/package/reader.py": ("k230", "K230", "canaan", "Canaan"),
+            "artifacts/package/contracts.py": ("k230", "K230", "canaan", "Canaan"),
         },
         retired_compat_barrels=(
             "artifacts/host_q8_0.py",
@@ -296,6 +300,7 @@ SUBSYSTEM_CONTRACTS: tuple[SubsystemBoundaryContract, ...] = (
                 "moe_primitives", "attention_rotary", "gated_delta_core",
             ),
             "compiler/core/codegen/categories.py": ("_PROGRAMMATIC_KERNEL_FAMILIES",),
+            "compiler/core/codegen/backend_options.py": ("k230", "K230", "canaan", "Canaan"),
             "compiler/core/codegen/cpp/bindings.py": ("qkv_parallel_linear", "dense_matmul_glu"),
             "compiler/core/codegen/triton/cost_model.py": (
                 "routed_bank_down", "routed_bank_gate_up", "gdn_recurrent",
@@ -374,6 +379,10 @@ SUBSYSTEM_CONTRACTS: tuple[SubsystemBoundaryContract, ...] = (
     ),
     SubsystemBoundaryContract(
         subsystem="abi",
+        retired_compat_barrels=(
+            "abi/platforms/canaan/k230/buffer_access.py",
+            "abi/memory/buffer_access.py",
+        ),
         colocated_tests=True,
     ),
     SubsystemBoundaryContract(
@@ -386,6 +395,16 @@ SUBSYSTEM_CONTRACTS: tuple[SubsystemBoundaryContract, ...] = (
     ),
     SubsystemBoundaryContract(
         subsystem="ir",
+        forbidden_tokens={
+            "ir/bufferization/accesses/invoke_accesses.py": (
+                "k230",
+                "K230",
+                "canaan",
+                "Canaan",
+                "nn.gdn_convolution",
+                "nn.gdn_recurrent_core",
+            ),
+        },
         colocated_tests=True,
     ),
 )

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Declarative attention Triton implementation catalog.
 
-declared_families = ["dsa_indexer", "dsa_paged_attention", "gqa_decode_attn", "mla_projection", "paged_attention_gated_combine", "qkv_rope_with_cache", "qsa_indexer", "rms_norm_rope", "update_paged_attention_kv_cache_pair"]
+declared_families = ["paged_attention", "dsa_indexer", "dsa_paged_attention", "gqa_decode_attn", "mla_projection", "paged_attention_gated_combine", "qkv_rope_with_cache", "qsa_indexer", "rms_norm_rope", "update_paged_attention_kv_cache_pair"]
 
 [[implementations]]
 family = "rotary_positions"

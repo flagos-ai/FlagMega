@@ -31,3 +31,5 @@ __all__ = [
     'VectorizedBinary',
     'VectorizedUnary',
 ]
+
+from flagmega.ir.ops.math import block_scaled_matmul as block_scaled_matmul

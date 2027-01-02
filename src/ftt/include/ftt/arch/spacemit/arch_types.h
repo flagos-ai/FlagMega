@@ -2,14 +2,16 @@
 /* Copyright 2026 FlagOS Contributors
  * SPDX-License-Identifier: Apache-2.0
  */
+#include "../riscv64/arch_types.h"
 #include <cstddef>
 #include <cstdint>
 
 namespace ftt {
 namespace arch {
-struct spacemit_k3 {
-    static constexpr int warp_size = 1;
-    static constexpr bool has_flat_sme_count_wait = false;
+struct spacemit_k3 : riscv64_rvv {
+    static constexpr const char *name = "spacemit-k3";
+    static constexpr int vlen_bits = 256;
+    static constexpr bool has_zvfh = true;
 };
 using current = spacemit_k3;
 }

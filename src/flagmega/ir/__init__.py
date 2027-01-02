@@ -72,11 +72,13 @@ from flagmega.ir.ops.core import (
     attribute_parameter,
     definitions,
     get_cost,
-    get_definition,
     input_parameter,
     op_definition,
     variadic_input_parameter,
     visit_node,
+)
+from flagmega.ir.ops.core import (
+    get_definition as _get_registered_definition,
 )
 from flagmega.ir.schemas.constant_recipe import ConstantPhase, ConstantRecipe, constant_recipe_fingerprint
 from flagmega.ir.schemas.execution_mesh import (
@@ -127,20 +129,28 @@ from flagmega.ir.tir import (
     BufferStore,
     BufferTuple,
     CallMemoryPoolBinding,
+    ChannelBarrier,
     ExecutionFunction,
+    ExecutionPlacement,
     For,
     FunctionMemoryPool,
+    HeterogeneousDrain,
+    HeterogeneousLaunch,
+    HeterogeneousPlan,
+    HeterogeneousProgram,
     InplaceAliasCandidate,
     KernelDefinition,
     KernelDispatch,
     KernelExecutionKind,
     KernelInvoke,
+    KernelPhaseInvoke,
     LoopMode,
     LoopPartition,
     MemoryPoolFrame,
     MemSpan,
     PhysicalBuffer,
     PipelineDrain,
+    PipelineExchange,
     PipelineHandoff,
     PipelineReadiness,
     PipelineStage,
@@ -164,12 +174,16 @@ from flagmega.ir.tir import (
     TIRTransferPipelineChannel,
     TIRTransferPipelineContract,
     TIRVisitor,
+    ValueExchange,
     ValueRef,
+    WorkerCall,
+    WorkerFunction,
     WorkspaceLifetime,
     WorkspaceRequirement,
     estimate_tir_cost,
     execution_calls_of,
     execution_items_of,
+    heterogeneous_source_hash,
     kernel_dispatch_for_call,
     kernel_dispatch_of,
     kernel_execution_kind,
@@ -180,6 +194,7 @@ from flagmega.ir.tir import (
     tir_to_data,
     verify_buffer_plan,
     verify_execution_functions,
+    verify_heterogeneous_programs,
     verify_prim_function,
 )
 from flagmega.ir.types import (
@@ -305,7 +320,23 @@ from flagmega.ir.types.type_pattern import (
     tuple_fields,
 )
 
+
+def get_definition(op_name):
+    """Resolve a registered IR operator or migrate a retired checkpoint constructor."""
+    from types import SimpleNamespace
+
+    from flagmega.ir.serde.constructors import checkpoint_constructor
+
+    migration = checkpoint_constructor(op_name)
+    if migration is not None:
+        return SimpleNamespace(construct=migration)
+    return _get_registered_definition(op_name)
+
+
 __all__ = [
+    "ChannelBarrier", "ExecutionPlacement", "HeterogeneousDrain", "HeterogeneousLaunch",
+    "HeterogeneousPlan", "HeterogeneousProgram", "KernelPhaseInvoke", "PipelineExchange", "ValueExchange",
+    "WorkerCall", "WorkerFunction", "heterogeneous_source_hash", "verify_heterogeneous_programs",
     "QuantEncoding", "QuantizedTensorType", "StorageLayout", "quant_encoding", "quantized_tensor_type",
     "registered_quant_encodings", "ExecutionMesh", "ExecutionMeshKind", "KernelProgramKind", "execution_mesh",
     "node_execution_mesh", "with_execution_mesh", "LAUNCH_GEOMETRY_SCHEMA", "LaunchGeometry",

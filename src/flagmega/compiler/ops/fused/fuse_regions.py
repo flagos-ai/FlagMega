@@ -232,6 +232,7 @@ def _eligible(node: Node) -> bool:
         node.effect.is_pure
         and node.metadata.get("execution_mesh") is None
         and node.attrs.get("compute_profile", "default") == "default"
+        and not (node.op == "nn.layer_norm" and node.attrs.get("variance_mode") == "centered")
         and (
             isinstance(node.type, TensorType)
             or node.op == _QUANTIZE and isinstance(node.type, QuantizedTensorType)

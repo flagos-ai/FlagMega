@@ -23,7 +23,7 @@ from flagmega.ir.ops.core import (
 from flagmega.ir.ops.distributed.boxing import Boxing
 from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type, is_ragged_gdn_type
 from flagmega.ir.types.dim_expr import dim
-from flagmega.ir.types.distributed_inference import placement_of, tensor_of
+from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.types.distributed_type import SBPBroadCast, SBPSplit, boxing_crossing_chip_axes
 from flagmega.ir.types.type_pattern import has_rank, is_ref, is_tensor
 
@@ -67,6 +67,7 @@ class GatedDeltaNetConvolution(OpDefinition):
     round_products = attribute_parameter(default=True)
     round_before_activation = attribute_parameter(default=True)
     accumulation_order = attribute_parameter(default="current_first")
+    readonly_state = attribute_parameter(default=None)
     # Verify steps: state_out[t] receives the state after token t, for every token but the last.
     token_states = attribute_parameter(default=False)
 
@@ -99,6 +100,7 @@ class GatedDeltaNetConvolution(OpDefinition):
         round_before_activation: bool = True,
         accumulation_order: str = "current_first",
         token_states: "Sequence[Node]" = (),
+        readonly_state: bool | None = None,
         name: str | None = None,
         metadata=None,
     ) -> Node:
@@ -114,6 +116,7 @@ class GatedDeltaNetConvolution(OpDefinition):
             round_products=round_products,
             round_before_activation=round_before_activation,
             accumulation_order=accumulation_order,
+            readonly_state=readonly_state,
             **({"token_states": True} if token_states else {}),
             name=name,
             metadata=metadata,
@@ -138,6 +141,10 @@ class GatedDeltaNetConvolution(OpDefinition):
         if not isinstance(attrs.get("token_states", False), bool):
             raise IRSchemaError("GatedDeltaNetConvolution token_states must be boolean.")
         values = {**attrs, "conv_kernel_size": kernel}
+        if values["readonly_state"] is not None and type(values["readonly_state"]) is not bool:
+            raise IRSchemaError("GatedDeltaNetConvolution readonly_state must be boolean.")
+        if not values["readonly_state"]:
+            values.pop("readonly_state")
         if values["dilation"] == 1:
             values.pop("dilation")
         if not values.get("token_states"):
@@ -161,6 +168,8 @@ class GatedDeltaNetConvolution(OpDefinition):
         if qkv.shape[1] != conv_weight.shape[0] or conv_weight.shape[-1].fixed_value != kernel:
             raise IRSchemaError("GatedDeltaNetConvolution QKV channels and convolution weight shape do not match.")
         history_size = (kernel - 1) * attrs.get("dilation", 1)
+        if attrs.get("readonly_state") and (not isinstance(state_type, RefType) or output_types):
+            raise IRSchemaError("Read-only GDN convolution requires an input state ref and no output state buffers.")
         if not isinstance(state_type, RefType):
             if output_types or tensor_of(state_type).shape != (qkv.shape[1], dim(history_size)):
                 raise IRSchemaError("Tensor convolution history must have shape [channels, (kernel - 1) * dilation].")
@@ -181,6 +190,12 @@ class GatedDeltaNetConvolution(OpDefinition):
         if not isinstance(qkv_type, DistributedType) or not isinstance(conv_weight_type, DistributedType):
             raise IRSchemaError("Distributed GatedDeltaNetConvolution requires QKV and convolution weight "
                                 "to name the same placement.")
+        if (
+            all(extent == 1 for extent in placement.hierarchy)
+            and all_broadcast(qkv_type)
+            and all_broadcast(conv_weight_type)
+        ):
+            return TupleType((qkv_type, state_type))
         channel_axes = _materialized_or_partial_axes(qkv_type, 1)
         if qkv_type.partial is None:
             expected_qkv = qkv_type
@@ -210,7 +225,9 @@ class GatedDeltaNetConvolution(OpDefinition):
 
     @classmethod
     def infer_effect(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> Effect:
-        return effect("read_write", "gated_delta_net_state") if isinstance(inputs[1].type, RefType) else PURE
+        if not isinstance(inputs[1].type, RefType):
+            return PURE
+        return effect("read" if attrs.get("readonly_state") else "read_write", "gated_delta_net_state")
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):

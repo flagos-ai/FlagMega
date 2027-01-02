@@ -397,7 +397,7 @@ class Compiler:
         self._verify_bufferize_level(module)
         module = self._select_shape_bucket_segment(_compile_entry(module))
         session = self.host.create_session(self.options, module=_profile_entry(module))
-        stages = tuple(stage for stage in session.host.stages.stages if stage.output_dialect != "artifact")
+        stages = tuple(stage for stage in session.stages.stages if stage.output_dialect != "artifact")
         valid = {module.stage, *(stage.name for stage in stages), *(stage.output_stage for stage in stages)}
         if stop_after is not None and stop_after not in valid:
             raise StageError(f"Unknown compiler stop boundary {stop_after!r}.", stage=module.stage)

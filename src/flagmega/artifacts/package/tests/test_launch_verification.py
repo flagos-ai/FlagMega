@@ -9,8 +9,23 @@ import pytest
 from flagmega.abi.package.launch_attestation import DIGEST_FIELD
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.cli import main
+from flagmega.contracts import codegen
 from flagmega.errors import ArtifactError
 from tests.architecture.test_runtime_compiler_isolation import _compile_elementwise
+
+
+@pytest.mark.parametrize("matching_policy_first", [True, False])
+def test_required_artifact_verifier_rejects_another_targets_kind(monkeypatch, matching_policy_first):
+    matching = codegen.ArtifactReadPolicy("target-a", "Target A", "cpp", "target_a_cpp/")
+    other = codegen.ArtifactReadPolicy("target-b", "Target B", "cpp", "target_b_cpp/")
+    monkeypatch.setattr(codegen, "_artifact_read_policies", [])
+    for policy in ((matching, other) if matching_policy_first else (other, matching)):
+        codegen.register_artifact_read_policy(policy)
+
+    manifest = {"status": "executable", "target": "target-a", "codegen_backend": "cpp"}
+    assert codegen.required_artifact_verifier({**manifest, "codegen": {"kind": "target_a_cpp/v1"}}) == "cpp"
+    with pytest.raises(ArtifactError, match=r"Target B native executables require the target-b target\."):
+        codegen.required_artifact_verifier({**manifest, "codegen": {"kind": "target_b_cpp/v1"}})
 
 
 @pytest.fixture

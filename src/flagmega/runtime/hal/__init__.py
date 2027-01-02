@@ -10,6 +10,7 @@ from flagmega.runtime.hal.ascend.hal import AscendDeviceHal
 from flagmega.runtime.hal.base import BaseDeviceHal, DeviceHal
 from flagmega.runtime.hal.base import DeviceProperties as DeviceProperties
 from flagmega.runtime.hal.base import DiagnosticTargetSpec as DiagnosticTargetSpec
+from flagmega.runtime.hal.canaan.hal import CanaanDeviceHal
 from flagmega.runtime.hal.cpu.hal import CpuDeviceHal
 from flagmega.runtime.hal.enflame.hal import EnflameDeviceHal
 from flagmega.runtime.hal.hexagon.hal import HexagonDeviceHal
@@ -26,7 +27,7 @@ def builtin_device_hals() -> tuple[DeviceHal, ...]:
         NvidiaDeviceHal(), AmdDeviceHal(), AscendDeviceHal(),
         IluvatarDeviceHal(), ListenAIDeviceHal(), CpuDeviceHal(),
         SpacemitDeviceHal(), EnflameDeviceHal(), HexagonDeviceHal(),
-        TsingmicroDeviceHal(),
+        TsingmicroDeviceHal(), CanaanDeviceHal(),
     )
 
 
@@ -35,6 +36,21 @@ _BUILTIN_HALS = builtin_device_hals()
 
 def builtin_device_hal(target: str) -> DeviceHal:
     return next((hal for hal in _BUILTIN_HALS if hal.supports_target(target)), BaseDeviceHal())
+
+
+def validate_target_device(device, target: str, hal: DeviceHal | None) -> None:
+    """Apply target admission and enforce ownership of explicit native device names."""
+    validate = getattr(hal if hal is not None else builtin_device_hal(target), "validate_target_device", None)
+    if validate is not None:
+        validate(device, target)
+    kind = str(device).partition(":")[0]
+    if kind == "cpu":
+        return
+    for native_hal in _BUILTIN_HALS:
+        if native_hal.is_unified_memory and native_hal.device_type == kind and not native_hal.supports_target(target):
+            validate = getattr(native_hal, "validate_target_device", None)
+            if validate is not None:
+                validate(device, target)
 
 
 def device_hal_for_type(device_type: str) -> DeviceHal | None:
@@ -202,6 +218,7 @@ __all__ = [
     "AscendDeviceHal",
     "BaseDeviceHal",
     "BaseHostHal",
+    "CanaanDeviceHal",
     "CpuDeviceHal",
     "DeviceHal",
     "DeviceProperties",
