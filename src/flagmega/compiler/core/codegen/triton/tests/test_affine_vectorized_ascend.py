@@ -283,15 +283,15 @@ def test_prune_ascend_arguments_preserves_unicode_dimensions():
     projected = {
         "programs": [{
             "symbol": "entry_0",
-            "signature_arguments": ["unused_buf", "src", "dst", "dim_行"],
-            "typed_signature_arguments": ["unused_buf", "src", "dst", "dim_行"],
-            "signature": "unused_buf, src, dst, dim_行",
-            "scalar_arguments": ["dim_行"],
+            "signature_arguments": ["unused_buf", "src", "dst", "dim_行", "dim_a·b"],
+            "typed_signature_arguments": ["unused_buf", "src", "dst", "dim_行", "dim_a·b"],
+            "signature": "unused_buf, src, dst, dim_行, dim_a·b",
+            "scalar_arguments": ["dim_行", "dim_a·b"],
             "scoped_entry_arguments": [
-                {"name": "unused_buf"}, {"name": "src"}, {"name": "dst"}, {"name": "dim_行"},
+                {"name": "unused_buf"}, {"name": "src"}, {"name": "dst"}, {"name": "dim_行"}, {"name": "dim_a·b"},
             ],
             "unspecialized_pointer_arguments": ["unused_buf", "src", "dst"],
-            "entry_events": [{"kind": "call", "arguments": ["src", "dst", "dim_行"]}],
+            "entry_events": [{"kind": "call", "arguments": ["src", "dst", "dim_行", "dim_a·b"]}],
             "render_calls": [],
         }],
         "kernels": [{
@@ -301,16 +301,17 @@ def test_prune_ascend_arguments_preserves_unicode_dimensions():
                 {"kind": "pointer", "source": "src"},
                 {"kind": "pointer", "source": "dst"},
                 {"kind": "dimension", "symbol": "dim_行"},
+                {"kind": "dimension", "symbol": "dim_a·b"},
             ],
-            "dynamic_argument_indices": [3],
+            "dynamic_argument_indices": [3, 4],
         }],
     }
     _prune_unused_ascend_arguments(projected)
     prog = projected["programs"][0]
     kern = projected["kernels"][0]
-    assert prog["signature_arguments"] == ["src", "dst", "dim_行"]
-    assert prog["scalar_arguments"] == ["dim_行"]
-    assert [a["name"] for a in prog["scoped_entry_arguments"]] == ["src", "dst", "dim_行"]
+    assert prog["signature_arguments"] == ["src", "dst", "dim_行", "dim_a·b"]
+    assert prog["scalar_arguments"] == ["dim_行", "dim_a·b"]
+    assert [a["name"] for a in prog["scoped_entry_arguments"]] == ["src", "dst", "dim_行", "dim_a·b"]
     assert prog["unspecialized_pointer_arguments"] == ["src", "dst"]
-    assert [b.get("source") or b.get("symbol") for b in kern["argument_bindings"]] == ["src", "dst", "dim_行"]
-    assert kern["dynamic_argument_indices"] == [2]
+    assert [b.get("source") or b.get("symbol") for b in kern["argument_bindings"]] == ["src", "dst", "dim_行", "dim_a·b"]
+    assert kern["dynamic_argument_indices"] == [2, 3]

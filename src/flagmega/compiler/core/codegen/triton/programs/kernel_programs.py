@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Kernel programs."""
 
+import ast
 import hashlib
 import io
 import re
@@ -92,13 +93,18 @@ _UNICODE_IDENT_RE = re.compile(r"[^\W\d]\w*")
 def _collect_identifiers(value, out: set[str]) -> None:
     if isinstance(value, str):
         try:
-            out.update(
-                tok.string
-                for tok in tokenize.generate_tokens(io.StringIO(value).readline)
-                if tok.type == tokenize.NAME
-            )
-        except (tokenize.TokenError, IndentationError):
-            out.update(_UNICODE_IDENT_RE.findall(value))
+            tree = ast.parse(value, mode="eval")
+        except SyntaxError:
+            try:
+                out.update(
+                    tok.string
+                    for tok in tokenize.generate_tokens(io.StringIO(value).readline)
+                    if tok.type == tokenize.NAME
+                )
+            except (tokenize.TokenError, IndentationError):
+                out.update(_UNICODE_IDENT_RE.findall(value))
+        else:
+            out.update(node.id for node in ast.walk(tree) if isinstance(node, ast.Name))
     elif isinstance(value, Mapping):
         for item in value.values():
             _collect_identifiers(item, out)
@@ -119,7 +125,7 @@ def _prune_ascend_program(program) -> list[int] | None:
     sig_args = list(program.get("signature_arguments", ()))
     if len(sig_args) <= 1:
         return None
-    used: set[str] = set()
+    used: set[str] = set(program.get("scalar_arguments", ()))
     _collect_identifiers(program.get("entry_events", ()), used)
     _collect_identifiers(program.get("init_norm_sum_sq"), used)
     _collect_identifiers(program.get("ragged_state_advance"), used)
