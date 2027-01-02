@@ -24,7 +24,7 @@ def _load_triton_module(tmp_path: Path, name: str, body: str):
     return mod
 
 
-def _render(template_rel: str, call: dict[str, object]) -> str:
+def _render(template_rel: str, call: dict[str, object], **context) -> str:
     reg = TritonTemplateRegistry()
     env = Environment(
         loader=reg.environment.loader,
@@ -36,7 +36,7 @@ def _render(template_rel: str, call: dict[str, object]) -> str:
     )
     env.globals.update(reg.environment.globals)
     env.filters.update(reg.environment.filters)
-    return env.get_template(template_rel).render(render_calls=[call])
+    return env.get_template(template_rel).render(render_calls=[call], **context)
 
 
 def test_ragged_paged_attention_non_ragged_uses_base_position_from_slots():
@@ -81,8 +81,22 @@ def test_ragged_paged_attention_non_ragged_uses_base_position_from_slots():
     assert "lengths_ptr" not in src.split("def _test_rpa")[1].split("):")[1]
     sparse_call = {**call, "indices": "idx_ptr", "index_offset": "token * 2051 + lane", "index_width": 2051}
     sparse_src = _render("kernels/attention/ragged_paged_attention/portable.py.jinja", sparse_call)
-    assert "kv_limit = tl.minimum(prefix, 2051)" in sparse_src
+    assert "kv_limit = 2051" in sparse_src
+    assert "(position < prefix)" in sparse_src
     assert "for begin in tl.range(0, kv_limit, 16):" in sparse_src
+
+    # The Hopper kernel can fold normalization into the sum for FP32 queries.
+    # Lower-precision queries must still round normalized probabilities.
+    template = "kernels/attention/ragged_paged_attention/platforms/nvidia/sm90/indexed.py.jinja"
+    for query_dtype, loops in (("tl.float32", 1), ("tl.float16", 2)):
+        indexed = _render(template, {
+            **sparse_call,
+            "variant": "indexed",
+            "query_dtype": query_dtype,
+            "index_offset": "begin + row",
+        }, num_warps=4)
+        compile(indexed, "<rendered indexed attention>", "exec")
+        assert indexed.count("for start in tl.range(0, 2051, 16):") == loops
 
 
 def test_bank_stage_async_renders_multi_cta_uint32_copy():
@@ -500,6 +514,7 @@ def _pack_nvfp4_experts(num_experts: int, width: int, k: int, seed: int = 41):
 @pytest.mark.gpu
 @pytest.mark.parametrize("variant", ["nvfp4_mma", "nvfp4_gemv"])
 @pytest.mark.parametrize("source_is_3d", [False, True])
+@pytest.mark.nvidia
 def test_gpu_grouped_matmul_nvfp4_variants(tmp_path, variant, source_is_3d):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
@@ -808,6 +823,7 @@ def test_gpu_sm120_flash_quantized_int8_sparse_non_ragged(tmp_path):
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_gpu_gdn_transactional_verify_matches_reference(tmp_path):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
@@ -1205,7 +1221,32 @@ def test_symbolic_hyper_inject_grouped_norm_and_scale_chains_fuse_cleanly():
     assert len(sels) == 7
 
 
+@pytest.mark.parametrize(("width", "candidate", "grid"), [
+    (1024, "tir.reduce_sum.tiled_rows_short_middle_axis", [1, 1, 1]),
+    (2048, "tir.reduce_sum.portable", [2048, 1, 1]),
+])
+def test_sm90_short_middle_axis_reduction_tiles_output_rows(tmp_path, width, candidate, grid):
+    from flagmega.compiler import CompileOptions, Compiler
+    from flagmega.compiler.core.codegen.triton import render_triton_package
+    from flagmega.ir import F, Module, tensor_type
+    from flagmega.ir.schemas.execution_mesh import ExecutionMesh, with_execution_mesh
+
+    class ReduceStreams(Module):
+        def forward(self):
+            value = self.input("value", tensor_type("float32", (1, 4, width)))
+            output = F.math.reduce_sum(value, axes=(1,), keep_dims=False)
+            self.function("main", (value,), (output,))
+
+    module = ReduceStreams(dialect="high_level", stage="imported", entry="main").build()
+    module = with_execution_mesh(module, ExecutionMesh.fixed(1))
+    compiled = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="triton")).compile(module)
+    assert any(selection.candidate_id == candidate for selection in compiled.module.selections)
+    kernel, = render_triton_package(compiled.module, tmp_path)["kernels"]
+    assert kernel["grid"] == grid
+
+
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_symbolic_fused_hyper_inject_and_reduce_scale_cast_gpu_parity(tmp_path):
     from types import SimpleNamespace
 
@@ -1221,8 +1262,10 @@ def test_symbolic_fused_hyper_inject_and_reduce_scale_cast_gpu_parity(tmp_path):
     from flagmega.ir.types.dim_expr import dim
     from flagmega.runtime import load
 
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA required")
+    from tests.devices import nvidia_capability
+
+    if nvidia_capability() != (12, 0):
+        pytest.skip("requires NVIDIA SM120")
     tokens = dim("tokens", minimum=1, maximum=16)
 
     class FusedGpu(Module):
@@ -1324,7 +1367,7 @@ def test_gpu_clock_bank_resolve_and_stage_promotion(tmp_path):
         "variant": "portable",
         "quant_helper": (
             "from flagmega.compiler.ops.moe.codegen.triton.kernels.portable.bank_clock_cache "
-            "import stage_bank_slot as _stage_bank_slot"
+            "import stage_bank_flat as _stage_bank_flat"
         ),
         "has_resident_target": True,
         "stage_all_tokens": True,
@@ -1334,8 +1377,12 @@ def test_gpu_clock_bank_resolve_and_stage_promotion(tmp_path):
         "resident_base": "res_ptr",
         "stage_base": "stage_ptr",
         "tokens": "dim_tokens",
-        "miss_entry_tok": f"miss_ptr + _fm_token * {routes} + _fm_route",
-        "slot_entry_tok": f"slots_ptr + _fm_token * {routes} + _fm_route",
+        "miss_ptr": "miss_ptr",
+        "slots_ptr": "slots_ptr",
+        "miss_tok_stride": routes,
+        "miss_route_stride": 1,
+        "slot_tok_stride": routes,
+        "slot_route_stride": 1,
         "routes": routes,
         "slot_bytes": slot_bytes,
         "stage_chunks": 8,
@@ -1358,13 +1405,15 @@ def test_gpu_clock_bank_resolve_and_stage_promotion(tmp_path):
     mod_res._test_clock_resolve[(1,)](offsets_d, indices1, desc_d, resolved1, miss1, 2, num_warps=4)
     mod_stg._test_clock_stage[(routes * 8,)](cold_d, miss1, resolved1, res_d, stage_d, 2, num_warps=4)
 
-    # All resolved offsets must be resident (>= 0), and experts 130, 131, 132 copied into res_d!
+    # A promoted resident offset has bit 62 set until staging completes.
     assert (resolved1 >= 0).all()
     assert int(resolved1[0, 1].item()) == int(resolved1[1, 0].item())  # deduped same-batch hit
     assert int(miss1[1, 0].item()) == -1  # tok 1 saw promoted expert 130 as hit
     assert int(miss1[1, 1].item()) == -1  # tok 1 saw promoted expert 131 as hit
     for tok, rt, exp in ((0, 1, 130), (0, 2, 131), (1, 2, 132)):
-        slot_off = int(resolved1[tok, rt].item())
+        slot = int(resolved1[tok, rt].item())
+        assert slot & (1 << 62)
+        slot_off = slot & ((1 << 62) - 1)
         cold_off = (exp - 128) * slot_bytes
         assert torch.equal(res_d[slot_off : slot_off + slot_bytes], cold_d[cold_off : cold_off + slot_bytes])
 
@@ -1376,6 +1425,17 @@ def test_gpu_clock_bank_resolve_and_stage_promotion(tmp_path):
     assert (miss2 == -1).all()
     assert int(offsets_d[base + 4].item()) == 3  # exactly 3 misses total across steps 1+2
     assert int(offsets_d[base + 3].item()) == 9  # 5 hits in step 1 + 4 hits in step 2
+
+    # With no resident slot, only the first token can use the staging buffer.
+    misses = torch.full((2, routes), -1, dtype=torch.int64, device="cuda")
+    misses[0, 2] = 9 * slot_bytes
+    misses[1, 0] = 11 * slot_bytes
+    slots = torch.full_like(misses, -1)
+    stage_d.zero_()
+    mod_stg._test_clock_stage[(routes * 8,)](cold_d, misses, slots, res_d, stage_d, 2, num_warps=4)
+    expected_stage = torch.zeros_like(stage_d)
+    expected_stage[2 * slot_bytes : 3 * slot_bytes] = cold_d[9 * slot_bytes : 10 * slot_bytes]
+    torch.testing.assert_close(stage_d, expected_stage, rtol=0, atol=0)
 
 
 def test_vocab_shortlist_from_file_handles_comments_and_whitespace(tmp_path):
@@ -1433,6 +1493,7 @@ def test_sm120_q6k_narrow_prefill_uses_bounded_accumulator(dtype):
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_gpu_v12_batch_invariant_dense_q6k_q8_and_grouped_nvfp4_zero_spill_parity(tmp_path):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():

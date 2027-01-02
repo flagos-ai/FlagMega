@@ -5,7 +5,11 @@
 import pytest
 
 from flagmega.serving.backends.artifact import ArtifactBackend
+from flagmega.serving.core.tests import fixtures as serving_fixtures
 from flagmega.serving.engine.text_engine import TextGenerationEngine
+
+
+torch_model = serving_fixtures.torch_model
 
 
 @pytest.mark.parametrize("cuda_graph", [False, True], ids=["eager", "graph"])

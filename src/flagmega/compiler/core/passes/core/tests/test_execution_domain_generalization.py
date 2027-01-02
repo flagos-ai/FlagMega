@@ -53,8 +53,9 @@ def test_native_quantized_projection_covers_each_output_tile(topology, rows, wid
     params = candidate.parameters
     recipe = TaskLaunchRecipe.from_data(params["task_mapping"])
     assert params["encoding"] == encoding.lower()
+    assert params["variant"] == "sm90_native_projection"
     assert recipe.program_kind.value == "ordinary"
-    assert recipe.work_size * params["tile_n"] == rows
+    assert recipe.work_size * params["gemv_tile_n"] == rows
     assert recipe.tile_size == 1
 
 
@@ -71,3 +72,49 @@ def test_explicit_mesh_and_multiple_tokens_are_preserved():
     candidate = next(item for item in point.candidates if item.id == point.default_candidate)
     recipe = TaskLaunchRecipe.from_data(candidate.parameters["task_mapping"])
     assert recipe.work_size * candidate.parameters["tile_n"] == 2 * 4352
+
+
+@pytest.mark.parametrize(
+    ("rows", "width", "variant"),
+    [(32, 2048, "nvidia_dp4a"), (63, 2048, "nvidia_dp4a"), (64, 2048, "nvidia_dp4a"),
+     (128, 2048, "nvidia_dp4a"), (31, 2048, "sm90_native_projection"), (129, 2048, "sm90_native_projection"),
+     (64, 1792, "sm90_native_projection")],
+)
+def test_narrow_iq4_projection_uses_independent_dp4a_ctas(rows, width, variant):
+    compiler = compiler_for_target(NvidiaSm90Target(topology=H800_SXM_132SM))
+    module = compiler.compile(_projection(rows, width), stop_after="fuse-regions").module
+    point = next(point for point in module.selection_points if point.id == "tir.projection")
+    candidate = next(item for item in point.candidates if item.id == point.default_candidate)
+    assert candidate.parameters["variant"] == variant
+    if variant == "nvidia_dp4a":
+        assert candidate.parameters["dp4a_tile_n"] == 1
+        assert candidate.parameters["dp4a_num_warps"] == 4
+        recipe = TaskLaunchRecipe.from_data(candidate.parameters["task_mapping"])
+        assert recipe.work_size == rows
+
+
+@pytest.mark.parametrize(("ordinary", "pdl", "scalar"), [
+    (True, True, True),
+    (True, False, False),
+    (False, True, False),
+])
+def test_sm90_ordinary_pdl_keeps_residual_boundaries_scalar(ordinary, pdl, scalar):
+    from flagmega.compiler.core.passes.vectorize.auto_vectorize import AutoVectorizePass
+
+    class ResidualNorm(ir.Module):
+        def forward(self):
+            row = ir.tensor_type("bfloat16", (1, 1024))
+            state = self.input("state", row)
+            branch = self.input("branch", row)
+            weight = self.input("weight", ir.tensor_type("bfloat16", (1024,)))
+            residual = ir.F.math.add(state, branch, name="residual")
+            norm = ir.F.nn.rms_norm(residual, weight, epsilon=1e-6, weight_bias=0.0)
+            self.function("main", (state, branch, weight), (residual, norm))
+
+    source = ResidualNorm(
+        dialect="high_level", stage="imported", entry="main",
+        metadata={"single_gpu_ordinary_decode": ordinary, "nvidia_pdl": pdl},
+    ).build()
+    selected = AutoVectorizePass.propose(source, NvidiaSm90Target(topology=H800_SXM_132SM))
+    rule = selected.selection_map["vectorization.residual"].candidate_id
+    assert (rule == "vectorization.scalar") is scalar

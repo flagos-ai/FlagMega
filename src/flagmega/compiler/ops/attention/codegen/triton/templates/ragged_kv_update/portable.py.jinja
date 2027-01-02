@@ -3,21 +3,12 @@
 {% if render_calls | default([]) | selectattr("kv_quant", "defined") | selectattr("kv_quant", "equalto", "fp8_e4m3") | list %}
 from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_fp8 import pack_fp8_kv
 {% endif %}
-{% for call in render_calls | default([]) %}
-{% if call.family == "ragged_kv_update" %}
-{{ entry.kernel_decorator(call) }}
-def {{ call.symbol }}({{ call.signature }}):
-{% if tile_grid_stride | default(false) %}
-    for token in tl.range(tl.program_id(0), {{ call.tokens }}, tl.num_programs(0)):
-{% else %}
-    token = tl.program_id(0)
-{% endif %}
-{% filter indent(4 if tile_grid_stride | default(false) else 0, true) %}
+{% macro update(call) %}
     slot = tl.load({{ call.slots }} + token)
     if (slot >= 0) & (slot < {{ call.blocks * call.block }}):
         page = slot // {{ call.block }}
         offset = slot % {{ call.block }}
-{% if call.kv_quant == "fp8_e4m3" %}
+{% if (call.kv_quant | default(none)) == "fp8_e4m3" %}
         plane_size: tl.constexpr = {{ call.storage_rows * call.heads * call.width }}
         scale_offset: tl.constexpr = {{ call.block * call.heads * call.width }}
         base = (page * {{ call.layers }} + {{ call.layer }}) * 2 * plane_size
@@ -47,7 +38,22 @@ def {{ call.symbol }}({{ call.signature }}):
             tl.store({{ call.cache }} + base + {{ call.block * call.heads * call.width }} + column, value, valid)
 {% endif %}
 {% endif %}
-{% endfilter %}
+{% endmacro %}
+{% for call in render_calls | default([]) %}
+{% if call.family == "ragged_kv_update" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{% if call.cooperative_single_token | default(false) %}
+    if (tl.program_id(0) == 0) & (tl.program_id(1) == 0) & (tl.program_id(2) == 0):
+        token = 0
+{{ update(call) | indent(4, true) }}
+{% elif tile_grid_stride | default(false) %}
+    for token in tl.range(tl.program_id(0), {{ call.tokens }}, tl.num_programs(0)):
+{{ update(call) | indent(4, true) }}
+{% else %}
+    token = tl.program_id(0)
+{{ update(call) }}
+{% endif %}
 
 {% endif %}
 {% endfor %}

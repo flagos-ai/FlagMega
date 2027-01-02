@@ -65,6 +65,14 @@ class TritonTirSelectionPolicy:
     def op_names(self) -> frozenset[str]:
         return self.registry.op_names
 
+    def prepare_distribution_domains(self, module, catalog):
+        """Apply op-owned execution preferences before data domains are chosen."""
+        for provider in self.registry.providers:
+            prepare = getattr(provider, "prepare_distribution_domains", None)
+            if prepare is not None:
+                module = prepare(module, catalog)
+        return module
+
     def propose(self, module: IRModule, target) -> IRModule:
         existing_points = {point.id: point for point in module.selection_points}
         existing = set(existing_points)

@@ -29,7 +29,7 @@ def {{ call.symbol }}({{ call.signature }}):
 offsets = start + tl.arange(0, {{ call.tile }})
 mask = (offsets < {{ call.capacity }}){{ entry.and_mask(call.active) }}
 _fm_transformed = tl.load(
-    {{ call.source }} + ({{ entry.vector_offset(call.source_offset, "offsets") }}),
+    {{ call.source }} + ({{ entry.vector_offset(call.source_offset | tiled_affine_offset("offsets", "start", call.tile), "offsets") }}),
     mask=mask{{ entry.and_mask(call.input_active) }},
     other={{ call.pad_value }},
 )

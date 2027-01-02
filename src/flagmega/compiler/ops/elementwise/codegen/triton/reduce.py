@@ -167,7 +167,7 @@ class ReductionCandidateProvider:
                         semantic = {"fixed_row_tile": row_tile}
         candidates = tuple(
             context.configure_implementation(implementation, semantic_parameters=semantic)
-            for implementation in context.implementations(family, indexing="local")
+            for implementation in _local_reduction_implementations(node, context, family, mesh, semantic)
             if not (dynamic_row_semantic or "fixed_row_tile" in semantic or "generic_row_tiles" in semantic)
             or implementation.variant in ("portable", "local"))
         if not candidates:
@@ -176,6 +176,27 @@ class ReductionCandidateProvider:
             candidates,
             context.choose_default(family, candidates, node=node, portable_fallback=f"tir.{family}.portable"),
         )
+
+
+def _local_reduction_implementations(node, context, family, mesh, semantic):
+    implementations = context.implementations(family, indexing="local")
+    row_tiled = next((impl for impl in implementations if impl.id == "tir.reduce_sum.tiled_rows_short_middle_axis"),
+                     None)
+    if row_tiled is None:
+        return implementations
+    if not semantic and mesh is not None and mesh.fixed_size == 1:
+        source = tensor_of(context.module.node_map[node.inputs[0]].type)
+        output = tensor_of(node.type)
+        if (
+            source.rank == 3 and source.dtype == output.dtype == DType.FLOAT32
+            and all(dim.is_fixed for dim in source.shape)
+            and source.shape[0].fixed_value == 1
+            and 2 <= source.shape[1].fixed_value <= 16
+            and source.shape[2].fixed_value >= 128
+            and tuple(normalize_axis(axis, source.rank) for axis in node.attrs["axes"]) == (1,)
+        ):
+            return (row_tiled,)
+    return tuple(impl for impl in implementations if impl.id != row_tiled.id)
 
 
 def verify_row_task_mapping(node, context):
@@ -263,9 +284,9 @@ def reduce_sum_call(raw):
         raise CodegenError("ReduceSum result ABI disagrees with its local/partial reduction contract.")
     rank = len(source["abi"]["local_capacity_shape"])
     axes = tuple(normalize_axis(axis, rank) for axis in attrs["axes"])
-    row_tile = raw["parameters"].get("fixed_row_tile")
+    fixed_row_tile = raw["parameters"].get("fixed_row_tile")
     maximum_tile = int(raw["parameters"]["elements_per_program"])
-    if row_tile is not None and axes:
+    if fixed_row_tile is not None and axes:
         maximum_tile = max(maximum_tile, 1024)
     tiled = {}
     if raw["parameters"].get("generic_row_tiles") is True:
@@ -305,19 +326,9 @@ def reduce_sum_call(raw):
                                     dynamic_rows=bool(axes) and raw["variant"] in ("portable", "local")
                                     and bool(raw.get("dynamic_active_prefix", False)))
     if raw["variant"] == "tiled_rows":
-        row_tile = int(raw["parameters"]["row_tile"])
-        if row_tile <= 0 or row_tile & (row_tile - 1):
-            raise CodegenError("A reduction row tile must be a positive power of two.")
-        # Spend the existing element budget on independent rows when K is short.
-        # Large K retains the original one-row reduction and register footprint.
-        row_tile = min(row_tile, 1 << (max(domain["rows"], 1) - 1).bit_length(),
-                       int(raw["parameters"]["elements_per_program"]) // domain["tile"])
-        tiled_domain = local_reduction_domain(
-            source["abi"], axes, int(raw["parameters"]["elements_per_program"]),
-            row_index="_fm_row[:, None]", reduction_index="_fm_offsets[None, :]", lane_wise=True)
-        tiled = {"row_tile": row_tile, "tiled_active": tiled_domain["active"],
-                 "tiled_source_offset": emit_local_scalar_offset(source["abi"], tiled_domain["coordinates"],
-                                                                  lane_coordinate=tiled_domain.get("lane_coordinate"))}
+        from flagmega.compiler.ops.elementwise.codegen.triton.reduce_tiled import encode_tiled_rows_reduction
+
+        tiled = encode_tiled_rows_reduction(raw, source, result, axes, domain)
     output_coordinates = (tuple("0" if axis in axes else coordinate
                                 for axis, coordinate in enumerate(domain["coordinates"]))
                           if attrs["keep_dims"] else domain["outer_coordinates"])
@@ -351,10 +362,10 @@ def reduce_sum_call(raw):
         program = {"fusion_pre_lines": pre, "fusion_pre_value": value,
                    "fusion_identity_lines": identity, "fusion_identity_value": identity_value,
                    "fusion_post_lines": post, "fusion_post_value": post_value}
-    if row_tile is not None and axes and domain["rows"] > row_tile:
+    if fixed_row_tile is not None and axes and domain["rows"] > fixed_row_tile:
         from flagmega.compiler.core.codegen.triton.families.selection.fixed_tensor_tiles import fixed_row_partition
 
-        tiled = {**tiled, "task_partition": fixed_row_partition(domain["rows"], row_tile)}
+        tiled = {**tiled, "task_partition": fixed_row_partition(domain["rows"], fixed_row_tile)}
     if (
         raw["parameters"].get("generic_row_tiles") is True
         and tiled.get("row_tile_size", 1) > 1
@@ -385,10 +396,16 @@ def reduce_sum_call(raw):
                 result["abi"], vec_out_coords, lane_coordinate=lane_coordinate,
             ),
         }
+    result_offset = tiled.pop(
+        "direct_result_offset",
+        emit_local_scalar_offset(result["abi"], output_coordinates, lane_coordinate=lane_coordinate),
+    )
+    direct_outer_active = tiled.pop("direct_outer_active", None)
     return {
         **program,
         **domain,
         **tiled,
+        **({"outer_active": direct_outer_active} if direct_outer_active is not None else {}),
         "identity": not axes,
         "identity_tile": min(maximum_tile, 1 << (max(domain["rows"], 1) - 1).bit_length()) if not axes else 1,
         "scalar_value": scalar_value,
@@ -396,7 +413,7 @@ def reduce_sum_call(raw):
         "source_offset": emit_local_scalar_offset(source["abi"], domain["coordinates"],
                                                    lane_coordinate=domain.get("lane_coordinate")),
         "result": _pointer(result),
-        "result_offset": emit_local_scalar_offset(result["abi"], output_coordinates, lane_coordinate=lane_coordinate),
+        "result_offset": result_offset,
         "writer_active": _canonical_writer_active(result["abi"]),
     }
 

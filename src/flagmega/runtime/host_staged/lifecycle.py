@@ -124,7 +124,7 @@ class HostStagedLifecycle:
             pinned_next_token=torch.empty(
                 _runtime_tensor_shape(next_token_type, "next_token"), device="cpu", pin_memory=True,
                 dtype=_torch_dtype(torch, next_token_type.dtype),
-            ) if self._staging_cuda and self._expert_bank is not None else None,
+            ) if self._staging_cuda and getattr(self, "_expert_bank", None) is not None else None,
             dflash_outputs=tuple(
                 _allocate_tensor(torch, logical_type(value), self._device) for value in self._output_types[-2:]
             ) if single_token_entry and "dflash_tap_layers" in self.ir_module.metadata else (),

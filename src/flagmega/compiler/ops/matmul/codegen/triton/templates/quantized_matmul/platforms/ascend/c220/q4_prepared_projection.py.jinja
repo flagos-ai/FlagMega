@@ -1,0 +1,78 @@
+# flagmega-kernel: quantized_matmul/c220_q4_prepared_projection platform=ascend architecture=c220
+{% for call in render_calls if call.family == "quantized_matmul" and call.variant == "c220_q4_prepared_projection" %}
+{% if call.native_phase == "prepare" and call.planar_layout is not none %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.q4_planar_gemv import (
+    prepare_q4_fp8_strided as _flagmega_prepare_q4_fp8_strided,
+)
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _flagmega_prepare_q4_fp8_strided({{ call.source_ptr }}, {{ call.prepared_ptr }}, {{ call.k }}, {{ call.planar_prep_group_tile | default(1) }}, {{ call.planar_prep_single_wave | default(false) }})
+{% elif call.native_phase == "prepare" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.vocab_gemv import (
+    prepare_q4_fp8 as _flagmega_prepare_q4_fp8,
+)
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _flagmega_prepare_q4_fp8({{ call.source_ptr }}, {{ call.prepared_ptr }})
+{% elif call.native_phase == "reduce" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.q4_planar_gemv import (
+    reduce_inline_f16_q4_0_gemv as _flagmega_reduce_inline_f16_q4_0_gemv,
+)
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _flagmega_reduce_inline_f16_q4_0_gemv({{ call.partials_ptr }}, {{ call.output_ptr }}, {{ call.tile }}, {{ call.planar_split_k }})
+{% elif call.planar_split_k | default(1) > 1 %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.q4_planar_gemv import (
+    inline_f16_q4_0_gemv as _flagmega_inline_f16_q4_0_gemv,
+)
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _flagmega_inline_f16_q4_0_gemv(
+        {{ call.prepared_ptr }}, {{ call.weight_ptr }}, {{ call.partials_ptr }},
+        tl.program_id(0), {{ call.k }}, {{ call.width }}, {{ call.tile }},
+        {{ call.planar_split_k }}, {{ call.planar_group_tile }}, {{ call.planar_stages }},
+    )
+{% elif call.planar_layout == "tiled_k_major" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.q4_planar_gemv import (
+    tiled_planar_q4_0_gemv as _flagmega_ascend_tiled_planar_q4_0_gemv,
+)
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _flagmega_ascend_tiled_planar_q4_0_gemv(
+        {{ call.source_ptr if call.planar_inline_prep else call.prepared_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
+        tl.program_id(0), {{ call.cores }}, {{ call.k }}, {{ call.width }}, {{ call.tile }},
+        {{ call.planar_tile_k }}, {{ call.planar_tail_n }}, {{ call.planar_inline_prep }},
+        {{ call.planar_stages }}, {{ call.planar_fp16_codes }},
+    )
+{% elif call.planar_layout == "matrix" %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.q4_planar_gemv import (
+    matrix_planar_q4_0_gemv as _flagmega_ascend_matrix_planar_q4_0_gemv,
+)
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _flagmega_ascend_matrix_planar_q4_0_gemv(
+        {{ call.source_ptr if call.planar_inline_prep else call.prepared_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
+        tl.program_id(0), {{ call.cores }}, {{ call.k }}, {{ call.width }}, {{ call.tile }},
+        {{ call.planar_tile_k }}, {{ call.planar_inline_prep }},
+        {{ call.planar_stages }}, {{ call.planar_fp16_codes }},
+    )
+{% else %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.packed_q4_projection import (
+    q4_prepared_projection as _flagmega_q4_prepared_projection,
+)
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    _flagmega_q4_prepared_projection(
+        {{ call.prepared_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }},
+        tl.program_id(0), {{ call.cores }}, {{ call.k }}, {{ call.width }}, {{ call.tile }},
+    )
+{% endif %}
+
+{% endfor %}

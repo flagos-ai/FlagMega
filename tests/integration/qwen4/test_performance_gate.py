@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import sys
+from contextlib import nullcontext
 from math import prod
-from pathlib import Path
 from types import SimpleNamespace
 
 import gguf
@@ -126,6 +127,9 @@ def test_gate_checks_numerics_before_timing(tmp_path, monkeypatch, numerics_pass
             if not numerics_pass:
                 raise RuntimeError("numerical check failed")
             return gate.CONTEXT + gate.STEPS
+        if mode == "profile":
+            assert json.loads(result.read_text())["candidate_median_ms_per_token"] == latency
+            return {"host_graphs": 2}
         return latency
 
     monkeypatch.setattr(gate, "build_artifact", build_artifact)
@@ -138,7 +142,10 @@ def test_gate_checks_numerics_before_timing(tmp_path, monkeypatch, numerics_pass
             gate.run_gate(args, tmp_path)
     else:
         gate.run_gate(args, tmp_path)
-    assert commands == ["build and verify", "check", *(["measure"] * gate.SAMPLES if numerics_pass else [])]
+    assert commands == [
+        "build and verify", "check", *(["measure"] * gate.SAMPLES if numerics_pass else []),
+        *(["profile"] if target == "nvidia-sm90" and error is SystemExit else []),
+    ]
     if numerics_pass:
         assert "tree-head" in summary.read_text()
         report = json.loads(result.read_text())
@@ -147,3 +154,45 @@ def test_gate_checks_numerics_before_timing(tmp_path, monkeypatch, numerics_pass
     else:
         assert not summary.exists()
         assert not result.exists()
+
+
+@pytest.mark.parametrize("write_all", [True, False])
+def test_ascend_checks_numerics_before_profiling(tmp_path, monkeypatch, capsys, write_all):
+    import flagmega.runtime
+
+    torch = pytest.importorskip("torch")
+    monkeypatch.setitem(sys.modules, "torch_npu", SimpleNamespace())
+    monkeypatch.setitem(gate.DEVICES, "ascend-910", "cpu")
+    monkeypatch.setattr(gate, "CONTEXT", 2)
+    monkeypatch.setattr(gate, "STEPS", 1)
+    state = SimpleNamespace(length=0)
+
+    def run_into(logits, next_token, input_ids, actual_state):
+        assert actual_state is state
+        logits[:, 0] = 1.0
+        if write_all:
+            logits[:, 1] = 0.0
+        next_token.zero_()
+        state.length += 1
+
+    runtime = SimpleNamespace(
+        create_state=lambda: state,
+        create_outputs=lambda: (torch.zeros((1, 2)), torch.empty((1,), dtype=torch.int32)),
+        prepare=lambda *args, **kwargs: None,
+        run_into=run_into,
+    )
+    monkeypatch.setattr(flagmega.runtime, "load", lambda *args, **kwargs: nullcontext(runtime))
+
+    def profile_decode(actual_runtime, input_ids, actual_state, logits, next_token):
+        assert actual_runtime is runtime and actual_state is state
+        assert state.length == 3
+        return {"host_graphs": 2}
+
+    monkeypatch.setattr(gate, "profile_decode", profile_decode, raising=False)
+    if write_all:
+        assert gate.decode(tmp_path, "check", "ascend-910") == 3
+        assert 'Qwen4 NPU decode profile {"host_graphs": 2}' in capsys.readouterr().err
+    else:
+        with pytest.raises(RuntimeError, match="Non-finite Qwen4 logits at token 1"):
+            gate.decode(tmp_path, "check", "ascend-910")
+        assert state.length == 1

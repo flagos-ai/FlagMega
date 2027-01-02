@@ -1,0 +1,22 @@
+{% set split_n_family = "dense_matmul_glu" %}
+{% set native = render_calls | selectattr("pipelined_dense_glu", "defined") | selectattr("pipelined_dense_glu") | list %}
+{% if handles_pdl | default(false) and native %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm90.dense_glu_pdl import (
+    dense_glu_pdl as _dense_glu_pdl,
+)
+{% for call in native %}
+{{ entry.kernel_decorator(call, prefer_inline=(launch_pdl | default(false))) }}
+def {{ call.symbol }}({{ call.signature }}):
+    _dense_glu_pdl(
+        {{ call.source }}, {{ call.weight }}, {{ call.up_weight }}, {{ call.result }}, {{ call.k }},
+{% if call.norm_weight is defined %}
+        {{ call.norm_weight }}, {{ call.norm_stats | default('None') }}, {{ call.norm_stats_extent | default(0) }},
+        {{ call.epsilon }}, {{ call.weight_bias }},
+{% endif %}
+        ROW_GROUPS={{ call.tile_n // 8 }},
+    )
+{% endfor %}
+{% else %}
+{% include "kernels/matmul/dense_matmul/split_n_gemv.py.jinja" %}
+{% endif %}

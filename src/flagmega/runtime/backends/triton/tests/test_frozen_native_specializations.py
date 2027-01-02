@@ -305,6 +305,32 @@ def test_default_public_route_retains_normal_jit_preparation(fixture, monkeypatc
     assert loaded._prepared[0].compiled_kernel is compiled
 
 
+def test_jit_failure_identifies_physical_launch_and_logical_calls(fixture, monkeypatch):
+    root, _, _, kernel = fixture
+    loader, model = _public_fixture(fixture, monkeypatch)
+    launch_specs = model._kernel_launch_specs
+    monkeypatch.setattr(model, "_kernel_launch_specs", lambda: (
+        {**launch_specs()[0], "symbol": "decode_0", "entry_symbol": "projection", "calls": ["qkv"]},
+    ))
+    notes = []
+
+    class CompileFailure(RuntimeError):
+        def add_note(self, note):
+            notes.append(note)
+
+    failure = CompileFailure("compiler failed")
+
+    def fail(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(kernel, "run", fail)
+    loaded = loader.load(root)
+    with pytest.raises(RuntimeError, match="compiler failed") as caught:
+        loaded._prepare_external((Pointer(), Pointer()))
+    assert caught.value is failure
+    assert notes == ["Triton launch 'decode_0' (entry 'projection', grid (1, 1, 1), calls [qkv])."]
+
+
 @pytest.mark.parametrize('change', ['cpp', 'sequence', 'schema'])
 def test_unsupported_package_or_program_sequence_rejects_before_factory(fixture, monkeypatch, change):
     from flagmega.runtime.core import loader

@@ -138,6 +138,8 @@ def bind_gemv_schedule(
 ):
     contract = impl.contract
     tile_n = rule.candidate.tile_n
+    if contract.get("requires_full_output_tiles", False) and width % tile_n:
+        return None
     max_tk = int(contract.get("max_tile_k", 256))
     requested_tk = min(max_tk, rule.candidate.tile_k)
     ladder = contract.get("tile_k_ladder", (64, 16))
@@ -152,6 +154,9 @@ def bind_gemv_schedule(
         "gemv_tile_k": tile_k,
         "compute_num_warps": rule.candidate.num_warps,
     }
+    for key in contract.get("bind_extra_params", ()):
+        if (value := rule.extra_param(key)) is not None:
+            bound[key] = value
     apply_rule_launch_options(rule, bound)
     _record_schedule_signature(
         bound,

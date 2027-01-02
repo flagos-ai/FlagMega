@@ -1,0 +1,41 @@
+# flagmega-kernel: dense_matmul_residual/split_n_gemv platform=nvidia/sm90
+{% from "kernels/matmul/dense_matmul/split_n_gemv.py.jinja" import kernel with context %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% import "entrypoints/platforms/nvidia/launch_helpers.py.jinja" as launch_helpers %}
+{% set pipelined_down = render_calls | selectattr("pipelined_down_residual", "defined") | selectattr("pipelined_down_residual") | list %}
+{% set pipelined_o = render_calls | selectattr("pipelined_o_residual", "defined") | selectattr("pipelined_o_residual") | list %}
+{% if (handles_pdl | default(false)) and (pipelined_down or pipelined_o) %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm90.dense_residual_pdl import (
+    dense_residual_pdl_down as _dense_residual_pdl_down,
+    dense_residual_pdl_o as _dense_residual_pdl_o,
+)
+{% endif %}
+{% if (handles_pdl | default(false)) and (render_calls | selectattr("vector_preload", "defined") | selectattr("vector_preload") | list) %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm90.dense_glu_pdl import (
+    _load_weight as _dense_pdl_load_weight,
+)
+{% endif %}
+{% for call in render_calls | default(()) if call.family == "dense_matmul_residual" and call.variant == "split_n_gemv" %}
+{% if (handles_pdl | default(false)) and (call.pipelined_down_residual | default(false)) %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    _dense_residual_pdl_down(
+        {{ call.source }}, {{ call.weight }}, {{ call.residual }}, {{ call.result }},
+        {{ call.k }}, {{ call.tile_n }}, {{ call.block_k }}, {{ num_warps }}, 3,
+        {{ "True" if call.residual_first else "False" }},
+        {{ call.sum_sq_ptr | default("None") }},
+    )
+{% elif (handles_pdl | default(false)) and (call.pipelined_o_residual | default(false)) %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    _dense_residual_pdl_o(
+        {{ call.source }}, {{ call.weight }}, {{ call.residual }}, {{ call.result }}, {{ call.stats_out }},
+        {{ call.k }}, {{ call.tile_n }}, {{ call.block_k }}, {{ num_warps }},
+        {{ call.stats_groups }}, {{ call.stats_tile }},
+        {{ "True" if call.residual_first else "False" }},
+        {{ call.clear_sum_sq_ptr | default("None") }},
+    )
+{% else %}
+{{ kernel(call, launch_helpers) }}
+{% endif %}
+{% endfor %}

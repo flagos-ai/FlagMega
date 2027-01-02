@@ -102,10 +102,13 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         and module.metadata.get(BINDING_KEY, {}).get("role") == SPECULATIVE_VERIFY_ROLE
     )
     module = annotate_standalone_tasks(module, independent, verify_tiles, verify_min_elements=verify_min_elements)
+    # Cooperative tasks use a dynamic mesh to request replicated operands.
+    # They run within the persistent entry rather than creating ordinary launches.
     fixed_non_persistent_ids = {
         node.id for node in module.nodes
         if (mesh := node_execution_mesh(node)) is not None
         and node.metadata.get("kernel_program_kind") in (None, "ordinary")
+        and not node.metadata.get("cooperative_single_token")
         and mesh.fixed_size in (None, 1)
         and not node.op.startswith("builtin.")
     }

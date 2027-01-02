@@ -66,7 +66,7 @@ def is_static_pdl_eligible(metadata, capability, runtime_binding, *, minimum_maj
     cc = capability.get("compute_capability", (0,))
     major = cc[0] if isinstance(cc, (tuple, list)) and cc else 0
     return (
-        layout_flag(metadata, "bounded_programmatic_launch")
+        (layout_flag(metadata, "bounded_programmatic_launch") or metadata.get("prefer_static_pdl") is True)
         and capability.get("supports_pdl") is True
         and major >= minimum_major
         and (binding is None or binding.get("is_static_point") is True)

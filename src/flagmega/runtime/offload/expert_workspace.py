@@ -128,9 +128,14 @@ class ExpertWorkspaceBorrow:
         finally:
             self.resume_workspace_restore()
 
+    @contextmanager
     def workspace_capture_guard(self):
         """Keep restore submissions and event syncs outside CUDA graph capture."""
-        return self.decode_restore_pause()
+        self.pause_workspace_restore()
+        try:
+            yield
+        finally:
+            self.resume_workspace_restore()
 
     def release_workspace_async(self, *, wait_stream=None, route_counts=None, sync_warm_slots: int = 128) -> None:
         """Return workspace experts warmest first, or restore the whole loan synchronously with -1."""

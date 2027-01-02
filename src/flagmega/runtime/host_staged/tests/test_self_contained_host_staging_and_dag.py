@@ -17,6 +17,10 @@ def _artifact_cli(*args):
 
 @pytest.fixture(name="host_staged_artifact")
 def host_staged_artifact(tmp_path):
+    return _build_host_staged_artifact(tmp_path)
+
+
+def _build_host_staged_artifact(tmp_path, *, placement=None):
     pytest.importorskip("gguf")
     from tests.integration.qwen4.gguf_fixture import build_split_checkpoint
 
@@ -24,7 +28,8 @@ def host_staged_artifact(tmp_path):
     source.mkdir()
     shards, _, _ = build_split_checkpoint(source, finite_weights=True)
     artifact = tmp_path / "built_artifact"
-    _artifact_cli("compile", "--model", shards[0], "--full-model", "--target", "nvidia-sm90",
+    placement_args = () if placement is None else ("--placement", placement)
+    _artifact_cli("compile", "--model", shards[0], "--full-model", "--target", "nvidia-sm90", *placement_args,
                   "--emit-executable", "--no-rdata-cache", "--output", artifact)
     _artifact_cli("artifact", "verify", artifact)
     return source, artifact

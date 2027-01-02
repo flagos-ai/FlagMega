@@ -303,7 +303,8 @@ class HostStagedDecodeEntry(HostStagedLifecycle, SpeculativeTrace, HostPrefillRo
 
     def prepare(self, input_ids, state, *, logits=None, next_token=None):
         self._clear_cuda_graphs()
-        if self._expert_bank is not None:
+        bank = getattr(self, "_expert_bank", None)
+        if bank is not None:
             self._clear_step_graphs()
         self._graph_compatible = False
         if logits is None or next_token is None:
@@ -313,7 +314,7 @@ class HostStagedDecodeEntry(HostStagedLifecycle, SpeculativeTrace, HostPrefillRo
         token = self._validate_step(input_ids, state, logits, next_token)
         self._copy_rows(state, self._stage_rows(token, state))
         values = self._binding_values(input_ids, state, logits, next_token)
-        if self._expert_bank is None or self._prepared is None:
+        if bank is None or self._prepared is None:
             self._prepare_bound(values)
         else:
             self._validate_external_arguments(self._external_values(values))

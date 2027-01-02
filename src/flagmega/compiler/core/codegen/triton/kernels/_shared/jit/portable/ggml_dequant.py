@@ -17,6 +17,14 @@ def iq4_value(code):
 
 
 @triton.jit
+def k_block_scale_min(group, lower, upper, middle):
+    """Decode the packed six-bit scale and minimum used by Q4_K and Q5_K."""
+    scale = tl.where(group < 4, lower & 63, (middle & 15) | ((lower >> 2) & 48))
+    minimum = tl.where(group < 4, upper & 63, (middle >> 4) | ((upper >> 2) & 48))
+    return scale, minimum
+
+
+@triton.jit
 def ascend_q8_1_quantize(value, width: tl.constexpr, FP32: tl.constexpr):
     lanes = tl.reshape(value, (width // 32, 32))
     maximum = tl.max(tl.abs(lanes), 1)

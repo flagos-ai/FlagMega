@@ -31,9 +31,11 @@ def {{ call.symbol }}({{ call.signature }}):
                     {{ call.weight }} + ({{ call.weight_offset }}),
                     mask=dense_n_mask[:, None] & dense_k_mask[None, :], other=0.0,
                 )
-                dense_accumulator += tl.dot(
-                    dense_a_tile, tl.trans(dense_w_tile), out_dtype=tl.float32,
-                )
+{% if call.ordered_mma | default(false) %}
+                dense_accumulator = tl.dot(dense_a_tile, tl.trans(dense_w_tile), dense_accumulator)
+{% else %}
+                dense_accumulator += tl.dot(dense_a_tile, tl.trans(dense_w_tile), out_dtype=tl.float32)
+{% endif %}
             tl.store(
                 {{ call.result }} + ({{ call.result_offset }}),
                 dense_accumulator.to({{ call.output_type }}),

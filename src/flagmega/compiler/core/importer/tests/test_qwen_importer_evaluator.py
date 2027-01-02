@@ -316,8 +316,11 @@ def test_tir_renderer_rejects_an_unmaterialized_agent_override():
 def test_synthetic_qwen_executable_matches_reference_on_h800(tmp_path):
     if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required for the Qwen executable integration test")
+    from flagmega.compiler.core.importer.core.ragged import RaggedBatch
+    from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type
+
     checkpoint = _memory_checkpoint()
-    importer = Qwen35Layer0Importer(checkpoint)
+    importer = Qwen35Layer0Importer(checkpoint, batch=RaggedBatch(1, 1))
     imported = importer.import_module()
     compiled = Compiler().compile(imported).module
     artifact = write_artifact(
@@ -331,41 +334,37 @@ def test_synthetic_qwen_executable_matches_reference_on_h800(tmp_path):
     assert manifest["codegen"]["kind"] == "tir_call_graph/v1"
     assert manifest["codegen"]["renderer_spec"] == "bufferized-tir"
     assert "source_provenance" not in manifest["codegen"]
-    kernels = {value["kernel"] for value in manifest["codegen"]["kernel_template_specs"]}
-    assert {"block_fp8", "embedding", "gdn_convolution", "gdn_recurrent", "matmul_glu"} <= kernels
-    runtime = load_runtime(artifact, device="cuda:0")
-    runtime_state = runtime.create_state()
+    templates = {(value["kernel"], value["variant"]) for value in manifest["codegen"]["kernel_template_specs"]}
+    assert {
+        ("quantized_matmul", "portable"), ("embedding", "decode"),
+        ("gdn_convolution", "persistent"), ("gated_delta_net", "portable"),
+        ("elementwise", "silu"), ("elementwise", "mul"),
+    } <= templates
+    config = gdn_state_config_from_type(compiled.node_map["gdn_state"].type)
+
     input_ids_cpu = torch.tensor([27], dtype=torch.int32)
-    reference_state = create_gdn_state(importer.config)
-    reference_output, _ = TorchEvaluator(CheckpointWeightResolver(checkpoint)).run(
-        imported,
-        {"input_ids": input_ids_cpu, "gated_delta_net_state": reference_state},
+    reference_state = create_gdn_state(config, device="cpu").bind_batch(
+        state_slots=torch.zeros((1,), dtype=torch.int32),
+        query_start_loc=torch.arange(2, dtype=torch.int32),
     )
     input_ids_cuda = input_ids_cpu.to("cuda:0")
-    output_cuda = torch.empty((1, 8), dtype=torch.bfloat16, device="cuda:0")
-
-    runtime.prepare(input_ids_cuda, runtime_state, output=output_cuda)
-    runtime.run_into(output_cuda, input_ids_cuda, runtime_state)
-    torch.cuda.synchronize()
-
-    assert runtime.prepare_count == 1
-    torch.testing.assert_close(output_cuda.cpu().float(), reference_output.float(), atol=0.05, rtol=0.05)
-    torch.testing.assert_close(runtime_state.convolution.cpu().float(), reference_state.convolution.float(), atol=0.02,
-                               rtol=0.02)
-    torch.testing.assert_close(runtime_state.recurrent.cpu(), reference_state.recurrent, atol=0.02, rtol=0.02)
-
-    reference_output_step2, _ = TorchEvaluator(CheckpointWeightResolver(checkpoint)).run(
-        imported,
-        {"input_ids": input_ids_cpu, "gated_delta_net_state": reference_state},
-    )
-    runtime.run_into(output_cuda, input_ids_cuda, runtime_state)
-    torch.cuda.synchronize()
-
-    assert runtime.prepare_count == 1
-    torch.testing.assert_close(output_cuda.cpu().float(), reference_output_step2.float(), atol=0.05, rtol=0.05)
-    torch.testing.assert_close(runtime_state.convolution.cpu().float(), reference_state.convolution.float(), atol=0.02,
-                               rtol=0.02)
-    torch.testing.assert_close(runtime_state.recurrent.cpu(), reference_state.recurrent, atol=0.02, rtol=0.02)
+    evaluator = TorchEvaluator(CheckpointWeightResolver(checkpoint))
+    with load_runtime(artifact, device="cuda:0") as runtime:
+        runtime_state = runtime.create_state()
+        output_cuda = runtime.create_outputs()
+        runtime.prepare(input_ids_cuda, runtime_state, output=output_cuda)
+        for _ in range(2):
+            reference_output, _ = evaluator.run(
+                imported, {"input_ids": input_ids_cpu, "gated_delta_net_state": reference_state},
+            )
+            runtime.run_into(output_cuda, input_ids_cuda, runtime_state)
+            torch.cuda.synchronize()
+            assert runtime.prepare_count == 1
+            torch.testing.assert_close(output_cuda.cpu().float(), reference_output.float(), atol=0.05, rtol=0.05)
+            torch.testing.assert_close(runtime_state.convolution.cpu().float(), reference_state.convolution.float(),
+                                       atol=0.02, rtol=0.02)
+            torch.testing.assert_close(runtime_state.recurrent.cpu(), reference_state.recurrent,
+                                       atol=0.02, rtol=0.02)
 
 
 def test_rms_norm_matches_explicit_formula():

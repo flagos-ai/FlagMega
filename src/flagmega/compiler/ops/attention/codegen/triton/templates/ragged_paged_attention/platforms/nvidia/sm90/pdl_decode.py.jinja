@@ -1,0 +1,16 @@
+# flagmega-kernel: ragged_paged_attention/pdl_decode platform=nvidia arch=sm90
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+from flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm90.pdl_decode_attention import (
+    sm90_pdl_decode_attention as _sm90_pdl_decode_attention,
+)
+{% for call in render_calls | default([]) if call.family == "ragged_paged_attention" and call.variant == "pdl_decode" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    _sm90_pdl_decode_attention(
+        {{ call.query }}, {{ call.cache }}, {{ call.lengths }}, {{ call.pages }}, {{ call.output }},
+        {{ call.layer }},
+        {{ call.layers }}, {{ call.block }}, {{ call.storage_rows }},
+        {{ call.heads }}, {{ call.query_heads }}, {{ call.width }},
+        {{ call.scale }}, {{ call.pdl_block_n }}, {{ num_warps }},
+    )
+{% endfor %}

@@ -49,6 +49,21 @@ def test_partitioned_projection_declares_one_final_rounding_boundary():
     assert output.op == "tensors.cast" and output.attrs["rounding_contract"] == "preserve"
 
 
+@pytest.mark.parametrize("rows", [1, 32])
+def test_sm90_partitioned_projection_selects_ordered_k16_accumulators(tmp_path, rows):
+    from flagmega.artifacts import load_artifact, write_artifact
+    from flagmega.compiler import Compiler
+    from flagmega.compiler.core.codegen.triton.tests._program_sources import read_program_sources
+
+    module = Compiler().compile(projection_graph(rows, columns=32, reduction=64)).module
+    projections = [k.dispatch.microkernel for k in module.kernel_definitions if k.dispatch.semantic_op == "math.matmul"]
+    assert projections
+    assert all(k.implementation == "tir.dense_matmul.ordered_mma_k16" for k in projections)
+    artifact = write_artifact(module, tmp_path / "projection", target="nvidia-sm90", emit_executable=True)
+    load_artifact(artifact)
+    assert "tl.dot(dense_a_tile, tl.trans(dense_w_tile), dense_accumulator)" in read_program_sources(artifact)
+
+
 @pytest.mark.gpu
 def test_partitioned_gdn_projection_matches_native_cuda(tmp_path):
     torch = pytest.importorskip("torch")
@@ -104,14 +119,8 @@ def test_partitioned_projection_after_vectorized_normalization_cuda(tmp_path):
 
             gamma = emit("builtin.splat_const", "gamma",
                          attrs={"result_type": fm.tensor_type("float32", (128, )), "value": 1.})
-            bias = emit("builtin.splat_const", "bias",
-                        attrs={"result_type": fm.tensor_type("float32", (128, )), "value": 0.})
-            stats = emit("nn.norm_stats", "stats", (x, ), {"axis": -1, "use_mean": False})
-            norm = emit(
-                "nn.norm_apply", "norm", (x, stats, gamma, bias), {
-                    "axis": -1, "epsilon": 1.e-6, "use_mean": False, "round_before_scale": False, "input_dtype":
-                    "float32", "output_dtype": "float32"
-                })
+            wide = emit("tensors.cast", "norm_input", (x,), {"dtype": "float32"})
+            norm = emit("nn.rms_norm", "norm", (wide, gamma), {"epsilon": 1.e-6, "weight_bias": 0.0})
             product = emit("math.mul", "product", (norm, z))
             rounded = emit("tensors.cast", "rounded", (product, ),
                            {"dtype": "bfloat16", "rounding_contract": "preserve"})

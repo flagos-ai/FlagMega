@@ -1,15 +1,16 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from flagmega.runtime.host_staged.tests.test_self_contained_host_staging_and_dag import host_staged_artifact as _host_staged_artifact  # noqa: F401
-
 import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from flagmega.runtime.host_staged.tests.test_self_contained_host_staging_and_dag import _artifact_cli
+from flagmega.runtime.host_staged.tests.test_self_contained_host_staging_and_dag import (
+    _artifact_cli,
+    _build_host_staged_artifact,
+)
 
 
 def test_read_next_token_reuses_completed_host_copy_until_input_mutation():
@@ -30,6 +31,28 @@ def test_read_next_token_reuses_completed_host_copy_until_input_mutation():
     assert runtime.read_next_token(token, state) == 19
     assert runtime.read_next_token(torch.tensor([23], dtype=torch.int32), state) == 23
     runtime._bank_stream.synchronize.assert_called_once_with()
+
+
+def test_prepare_host_staged_decode_without_an_expert_bank():
+    from flagmega.runtime.host_staged.decode_entry import HostStagedDecodeEntry
+
+    runtime = object.__new__(HostStagedDecodeEntry)
+    runtime._staging_device = False
+    runtime._clear_cuda_graphs = Mock()
+    runtime._clear_step_graphs = Mock()
+    runtime._validate_step = Mock(return_value=0)
+    runtime._stage_rows = Mock(return_value=())
+    runtime._copy_rows = Mock()
+    runtime._binding_values = Mock(return_value={"input": "ids"})
+    runtime._prepare_bound = Mock()
+    runtime._prepare_io_guard = Mock()
+    runtime._compute_ple_split_index = Mock()
+    assert not hasattr(runtime, "_expert_bank")
+
+    runtime.prepare("ids", "state", logits="logits", next_token="token")
+
+    runtime._prepare_bound.assert_called_once_with({"input": "ids"})
+    runtime._clear_step_graphs.assert_not_called()
 
 
 def test_host_lookup_gathers_into_caller_memory(tmp_path, monkeypatch):
@@ -131,13 +154,15 @@ def test_host_graph_replays_one_step_and_profiles_kernels(monkeypatch):
 
 
 @pytest.mark.gpu
-def test_host_graph_bypasses_grid_synchronization(host_staged_artifact):
+def test_host_graph_bypasses_grid_synchronization(tmp_path):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available() or torch.cuda.get_device_capability(0) != (9, 0):
         pytest.skip("CUDA SM90 is required")
     from flagmega.runtime import load
 
-    with load(host_staged_artifact[1], device="cuda:0") as runtime:
+    # Request a cooperative placement independently of the default decode schedule.
+    _, artifact = _build_host_staged_artifact(tmp_path, placement="yx=8x16/bb")
+    with load(artifact, device="cuda:0") as runtime:
         state = runtime.create_state()
         ids = torch.zeros(1, dtype=torch.int32, device="cuda:0")
         logits, token = runtime.create_outputs()

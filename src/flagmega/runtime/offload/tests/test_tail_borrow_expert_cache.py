@@ -392,7 +392,7 @@ def test_workspace_restore_worker_accepts_inference_arenas():
             capture = torch.cuda.Stream()
             capture.wait_stream(torch.cuda.current_stream())
             with controller.workspace_capture_guard():
-                controller.release_workspace_async(wait_stream=torch.cuda.current_stream())
+                controller.release_workspace_async(wait_stream=torch.cuda.current_stream(), sync_warm_slots=0)
                 graph = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(graph, stream=capture):
                     probe.add_(1)

@@ -19,6 +19,7 @@ from flagmega.runtime.memory.vmm import (
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_vmm_buffer_fixed_va_cuda_graph_growth_and_zero_copy_tail_remap():
     if not torch.cuda.is_available() or not vmm_supported(0):
         pytest.skip("CUDA Driver VMM is unavailable on this device.")

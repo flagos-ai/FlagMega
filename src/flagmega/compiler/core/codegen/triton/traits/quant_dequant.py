@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dequantize individual lanes from the canonical row-major block ABI."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from flagmega.ir.types.quantized_type import quant_encoding
 
@@ -13,10 +13,11 @@ class QuantDequantTrait:
     body: str
     imports: tuple[str, ...] = ()
     physical_block: tuple[int, int] | None = None
+    symbol_suffix: str = ""
 
     @property
     def helper(self) -> str:
-        return f"load_{self.encoding}"
+        return f"load_{self.encoding}{self.symbol_suffix}"
 
     def definition(self) -> str:
         if self.physical_block is None:
@@ -101,9 +102,10 @@ low_offset = (lane // 128) * 64 + (quarter % 2) * 32 + lane % 32
 low = tl.load(base + low_offset, live, 0).to(tl.int32)
 high = tl.load(base + 128 + (lane // 128) * 32 + lane % 32, live, 0).to(tl.int32)
 code = (((low >> (4 * (quarter // 2))) & 15) | (((high >> (2 * quarter)) & 3) << 4)) - 32
-bits = tl.load((base + 208).to(tl.pointer_type(tl.float16)), live, 0).to(tl.float32)
-factor = tl.load((base + 192 + lane // 16).to(tl.pointer_type(tl.int8)), live, 0).to(tl.float32)
-return bits * factor * code
+bits = tl.load(base + 208, live, 0).to(tl.int16) | (tl.load(base + 209, live, 0).to(tl.int16) << 8)
+scale = bits.to(tl.float16, bitcast=True).to(tl.float32)
+factor = tl.load(base + 192 + lane // 16, live, 0).to(tl.int8, bitcast=True).to(tl.float32)
+return scale * factor * code
 """),
     "iq4_xs": QuantDequantTrait("iq4_xs", _HALF + """group = lane // 32
 low = tl.load(base + 4 + group // 2, live, 0).to(tl.int32)
@@ -134,3 +136,10 @@ return scale * ((code ^ 8) - 8)
 def quant_dequant_trait(encoding: str) -> QuantDequantTrait:
     name = encoding.lower()
     return _TRAITS["int4_gs32" if name == "int4" else name]
+
+
+def quant_affine_minimum_trait(encoding: str) -> QuantDequantTrait:
+    trait = _TRAITS[encoding]
+    if encoding not in {"q4_k", "q5_k"}:
+        raise KeyError(encoding)
+    return replace(trait, body=_K_SCALE + "return minimum * m", symbol_suffix="_minimum")

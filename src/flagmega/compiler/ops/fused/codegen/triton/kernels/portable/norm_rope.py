@@ -59,12 +59,12 @@ def norm_rope_kernel(
             h = h0 + tl.arange(0, TILE_H)
             mask = (h[:, None] < HEADS) & j_mask[None, :]
             if PACKED_BF16_INTERLEAVED:
-                v32 = value_ptr.to(tl.pointer_type(tl.uint32)) + row.to(tl.int64) * (ROW_STRIDE // 2)
-                o32 = result_ptr.to(tl.pointer_type(tl.uint32)) + row.to(tl.int64) * (OUT_ROW_STRIDE // 2)
+                v32 = value_ptr.to(tl.pointer_type(tl.int32)) + row.to(tl.int64) * (ROW_STRIDE // 2)
+                o32 = result_ptr.to(tl.pointer_type(tl.int32)) + row.to(tl.int64) * (OUT_ROW_STRIDE // 2)
                 off32 = h[:, None] * (HEAD_STRIDE // 2) + j[None, :]
                 pair = tl.load(v32 + off32, mask=mask, other=0)
-                a = (pair & 0xFFFF).to(tl.uint16).to(tl.bfloat16, bitcast=True).to(tl.float32)
-                b = (pair >> 16).to(tl.uint16).to(tl.bfloat16, bitcast=True).to(tl.float32)
+                a = (pair & 0xFFFF).to(tl.int16).to(tl.bfloat16, bitcast=True).to(tl.float32)
+                b = (pair >> 16).to(tl.int16).to(tl.bfloat16, bitcast=True).to(tl.float32)
             else:
                 v_base = value_ptr + row.to(tl.int64) * ROW_STRIDE
                 o_base = result_ptr + row.to(tl.int64) * OUT_ROW_STRIDE
@@ -91,8 +91,20 @@ def norm_rope_kernel(
             na = ((a * inv).to(NORM_DTYPE) * wa[None, :]).to(ROPE_IN_DTYPE).to(WORK_DTYPE)
             nb = ((b * inv).to(NORM_DTYPE) * wb[None, :]).to(ROPE_IN_DTYPE).to(WORK_DTYPE)
             if PACKED_BF16_INTERLEAVED:
-                r16 = (na * cos[None, :] - nb * sin[None, :]).to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
-                i16 = (nb * cos[None, :] + na * sin[None, :]).to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.uint32)
+                r16 = (
+                    (na * cos[None, :] - nb * sin[None, :])
+                    .to(tl.bfloat16)
+                    .to(tl.int16, bitcast=True)
+                    .to(tl.int32)
+                    & 0xFFFF
+                )
+                i16 = (
+                    (nb * cos[None, :] + na * sin[None, :])
+                    .to(tl.bfloat16)
+                    .to(tl.int16, bitcast=True)
+                    .to(tl.int32)
+                    & 0xFFFF
+                )
                 tl.store(o32 + off32, r16 | (i16 << 16), mask=mask)
             else:
                 real = (na * cos[None, :] - nb * sin[None, :]).to(ROPE_OUT_DTYPE).to(OUT_DTYPE)

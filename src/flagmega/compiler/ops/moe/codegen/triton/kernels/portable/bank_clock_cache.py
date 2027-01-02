@@ -4,6 +4,7 @@
 
 import triton
 import triton.language as tl
+from triton.language.target_info import is_cuda
 
 
 @triton.jit
@@ -339,18 +340,42 @@ def stage_bank_flat(
     if tl.sum(is_miss.to(tl.int32), 0) == 0:
         return
     slot_mask: tl.constexpr = (1 << 62) - 1
+    if not is_cuda():
+        pid = tl.program_id(0)
+        n_ctas = tl.num_programs(0)
+        total_words: tl.constexpr = SLOT_BYTES // 4
+        vec_w: tl.constexpr = STAGE_VEC_BYTES // 4
+        copy = tl.arange(0, vec_w)
     for tok in tl.range(0, tokens):
         for route in tl.static_range(ROUTES):
             m_off = tl.load(miss_ptr + tok * MISS_TOK_STRIDE + route * MISS_ROUTE_STRIDE).to(tl.int64)
             if m_off >= 0:
                 s_val = tl.load(slots_ptr + tok * SLOT_TOK_STRIDE + route * SLOT_ROUTE_STRIDE).to(tl.int64)
-                if (s_val >= 0) | (tok == 0):
-                    clean_slot = s_val & slot_mask
-                    dst_b = tl.where(s_val >= 0, resident_base + clean_slot, stage_base + route * SLOT_BYTES)
-                    src_b = cold_base + m_off
-                    src_addr = src_b.to(tl.uint64)
-                    dst_addr = dst_b.to(tl.uint64)
-                    if SLOT_BYTES % 16 == 0 and ((src_addr | dst_addr) & 15) == 0:
-                        _copy_bank_chunk_128(src_addr, dst_addr, SLOT_BYTES // 16, STAGE_VEC_BYTES // 16)
-                    else:
-                        _copy_bank_chunk(src_b, dst_b, SLOT_BYTES, STAGE_VEC_BYTES)
+                if is_cuda():
+                    if (s_val >= 0) | (tok == 0):
+                        clean_slot = s_val & slot_mask
+                        dst_b = tl.where(s_val >= 0, resident_base + clean_slot, stage_base + route * SLOT_BYTES)
+                        src_b = cold_base + m_off
+                        src_addr = src_b.to(tl.uint64)
+                        dst_addr = dst_b.to(tl.uint64)
+                        if SLOT_BYTES % 16 == 0 and ((src_addr | dst_addr) & 15) == 0:
+                            _copy_bank_chunk_128(src_addr, dst_addr, SLOT_BYTES // 16, STAGE_VEC_BYTES // 16)
+                        else:
+                            _copy_bank_chunk(src_b, dst_b, SLOT_BYTES, STAGE_VEC_BYTES)
+                else:
+                    resident = s_val >= 0
+                    if resident | (tok == 0):
+                        # Keep the two memory bases separate for AMD buffer lowering.
+                        clean_slot = tl.where(resident, s_val & slot_mask, 0)
+                        dst_resident = (resident_base + clean_slot).to(tl.pointer_type(tl.uint32))
+                        dst_stage = (stage_base + route * SLOT_BYTES).to(tl.pointer_type(tl.uint32))
+                        chunk_w = (total_words + n_ctas - 1) // n_ctas
+                        start_w = pid * chunk_w
+                        end_w = tl.minimum(start_w + chunk_w, total_words)
+                        src_w = (cold_base + m_off).to(tl.pointer_type(tl.uint32))
+                        for off in tl.range(start_w, end_w, vec_w):
+                            idx = off + copy
+                            mask = idx < end_w
+                            val = tl.load(src_w + idx, mask, other=0, eviction_policy="evict_first")
+                            tl.store(dst_resident + idx, val, mask & resident, eviction_policy="evict_first")
+                            tl.store(dst_stage + idx, val, mask & ~resident, eviction_policy="evict_first")

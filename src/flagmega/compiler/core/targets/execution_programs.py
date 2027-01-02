@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from flagmega.abi.package.package_plan import selected_task_recipe
 from flagmega.abi.package.package_plan import task_recipe as task_recipe
+from flagmega.abi.package.provider import layout_flag
 from flagmega.abi.programs.composition import independent_vector_core_tasks as ascend_sibling_tasks
 from flagmega.abi.programs.contracts import is_bounded_pdl_bucket
 from flagmega.errors import IRVerificationError
@@ -148,7 +149,10 @@ def plan_execution_programs(module, target, kernels):
     )
     programs = []
     functions, active = {}, set()
-    structured = ordinary or bool(isolated)
+    structured = ordinary or bool(isolated) or (
+        module.metadata.get("single_gpu_ordinary_decode") is True
+        and layout_flag(module.metadata, "bounded_programmatic_launch")
+    )
     stream_ctx = _build_stream_call_context(module, by_id, stream_entries) if has_concurrent_streams else None
 
     emit_group = _group_program_emitter(placement, isolated, target, module, programs, ProgramInvocation)
@@ -362,7 +366,9 @@ def _extend_program_group(
         kind = KernelProgramKind.ORDINARY
     # Native phase entries and independent tiles own their launches.
     # Compatible fixed single-CTA calls can share the entry launch.
-    single_cta_entry = (ordinary and getattr(target, "merge_single_cta_entry", True)
+    single_cta_entry = ((ordinary or (module.metadata.get("single_gpu_ordinary_decode") is True
+                                      and module.metadata.get("nvidia_pdl") is True))
+                        and getattr(target, "merge_single_cta_entry", True)
                         and name == module.entry and identity not in isolated
                         and mesh.fixed_size == 1 and geometry in (None, (1, 1, 1)))
     if single_cta_entry:
@@ -371,10 +377,11 @@ def _extend_program_group(
     stream_key = None if stream_ctx is None else stream_ctx["lanes"].get(identity)
     binding = None if stream_ctx is None else stream_ctx["bindings"].get(identity)
     binding_node = None if binding is None else binding.node_id
-    key = (mesh.fusion_key, kind, requested_warps, maxnreg, geometry, static_shared,
+    mesh_key = ("single_cta_entry",) if single_cta_entry else mesh.fusion_key
+    key = (mesh_key, kind, requested_warps, maxnreg, geometry, static_shared,
            stream_key,
            identity if (isolate_calls and not single_cta_entry) or identity in isolated else None)
-    must_split = group is None or mesh.fusion_key is None or group['key'] != key
+    must_split = group is None or mesh_key is None or group['key'] != key
     if not must_split and stream_ctx is not None:
         same_scheduled_node = binding_node is not None and binding_node == group['last_binding_node']
         if (

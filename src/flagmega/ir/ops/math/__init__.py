@@ -8,6 +8,7 @@ from flagmega.ir.ops.math.exp import Exp
 from flagmega.ir.ops.math.matmul import MatMul
 from flagmega.ir.ops.math.mul import Mul
 from flagmega.ir.ops.math.reduce_sum import ReduceSum
+from flagmega.ir.ops.math.rsqrt import Rsqrt
 from flagmega.ir.ops.math.scale import Scale
 from flagmega.ir.ops.math.sigmoid import Sigmoid
 from flagmega.ir.ops.math.signed_root_sigmoid import SignedRootSigmoid
@@ -18,6 +19,7 @@ from flagmega.ir.ops.math.vectorized_unary import VectorizedUnary
 __all__ = [
     'Div',
     'Exp',
+    'Rsqrt',
     'SignedRootSigmoid',
     'Scale',
     'Sigmoid',

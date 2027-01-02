@@ -205,8 +205,8 @@ def test_device_program_dag_matches_independent_fp64_and_captures(tmp_path):
                    device="cuda:0")
     generator = torch.Generator(device="cuda").manual_seed(6123)
     x = torch.empty((1, 128), dtype=torch.bfloat16, device="cuda")
-    a = torch.empty((8, 8, 8, 2, 8), dtype=torch.bfloat16, device="cuda")
-    b = torch.empty((8, 4, 8, 2, 8), dtype=torch.bfloat16, device="cuda")
+    a = torch.empty((64, 128), dtype=torch.bfloat16, device="cuda")
+    b = torch.empty((32, 128), dtype=torch.bfloat16, device="cuda")
     storages = [
         torch.full((64 + 32, ), 128.0, dtype=torch.bfloat16, device="cuda"),
         torch.full((32 + 32, ), 128.0, dtype=torch.bfloat16, device="cuda"),
@@ -234,9 +234,7 @@ def test_device_program_dag_matches_independent_fp64_and_captures(tmp_path):
                 Runtime.run_into(runtime, *actuals)
                 stream.synchronize()
                 for name, weight in (("first", a), ("second", b)):
-                    # K-major Vec(8,2,8) maps [K/16,N/8,Nlane,Kpack,Klane].
-                    dense = weight.permute(1, 2, 0, 3, 4).reshape(weight.shape[1] * 8, 128)
-                    gold = (x.double() @ dense.double().T).bfloat16()
+                    gold = (x.double() @ weight.double().T).bfloat16()
                     torch.testing.assert_close(values[name], gold, rtol=0, atol=0)
                 assert all(bool((v[:16] == 128).all() & (v[-16:] == 128).all()) for v in storages)
             graph = torch.cuda.CUDAGraph()
@@ -246,8 +244,7 @@ def test_device_program_dag_matches_independent_fp64_and_captures(tmp_path):
             graph.replay()
             stream.synchronize()
             for name, weight in (("first", a), ("second", b)):
-                dense = weight.permute(1, 2, 0, 3, 4).reshape(weight.shape[1] * 8, 128)
-                torch.testing.assert_close(values[name], (x.double() @ dense.double().T).bfloat16(), rtol=0, atol=0)
+                torch.testing.assert_close(values[name], (x.double() @ weight.double().T).bfloat16(), rtol=0, atol=0)
             aliases = list(actuals)
             first = next(i for i, s in enumerate(runtime.external_arguments) if s["value"] == "first")
             second = next(i for i, s in enumerate(runtime.external_arguments) if s["value"] == "second")

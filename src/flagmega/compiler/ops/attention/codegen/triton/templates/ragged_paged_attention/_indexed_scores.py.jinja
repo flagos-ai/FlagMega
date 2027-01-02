@@ -1,0 +1,19 @@
+{% macro scores(call, step) %}
+slot = start + row
+logical_position = tl.load({{ call.indices }} + ({{ call.index_offset }}),
+                           (row < {{ step }}) & (slot < {{ call.index_width }}), other=-1)
+visible = (row < {{ step }}) & (logical_position >= 0) & (logical_position < prefix)
+page = tl.load({{ call.pages }} + logical_position // {{ call.block }}, visible, other=0).to(tl.int64)
+plane = (page * {{ call.layers }} + {{ call.layer }}) * {{ 2 * call.block * call.heads * call.width }}
+base = plane + ((logical_position % {{ call.block }}) * {{ call.heads }} + kv_head) * {{ call.width }}
+mask = visible[:, None] & (dim[None, :] < {{ call.width }})
+addresses = base[:, None] + dim[None, :]
+key = tle.gpu.set_layout(tl.load({{ call.cache }} + addresses, mask, other=0.0),
+                         {{ call.symbol }}__tile_layout).to(tl.float32)
+score = tl.where(visible, tl.sum(key * query_value[None, :], 1) * {{ call.scale }}, -float("inf"))
+{% endmacro %}
+{% macro values(call) -%}
+tle.gpu.set_layout(
+                tl.load({{ call.cache }} + addresses + {{ call.block * call.heads * call.width }}, mask, other=0.0),
+                {{ call.symbol }}__tile_layout).to(tl.float32)
+{%- endmacro %}

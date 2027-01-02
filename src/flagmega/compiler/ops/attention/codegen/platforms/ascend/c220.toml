@@ -18,6 +18,37 @@ contract = { single_owner_ordinary = true }
 facts = { phased_qsa = true, internal_grid_barriers = 0 }
 
 [[implementations]]
+family = "paged_sparse_index_select"
+variant = "portable"
+priority = 300
+parameters = { tile_p = 4, index_store_tile = 256 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "paged_sparse_index_select"
+variant = "c220_phased"
+priority = 300
+parameters = { tile_p = 4, index_store_tile = 256, score_tasks = "$vector_core_num", num_warps = 4 }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "c220_indexed_split_kv"
+priority = 310
+standalone_tasks = true
+parameters = { tile_kv = 32, num_splits = 3, merge_tile = 256 }
+contract = { kernel_scheme = "indexed_split_kv", min_index_width = 256, min_query_heads = 8, index_scan_tile = 256 }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "indexed_bounded"
+standalone_tasks = true
+parameters = { index_scan_tile = 256, tile_kv = 32 }
+contract = { kernel_scheme = "indexed_bounded" }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
 family = "rms_norm_rope"
 variant = "decode"
 priority = 300

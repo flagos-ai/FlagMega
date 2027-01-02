@@ -168,7 +168,15 @@ class MatMul(OpDefinition):
 
 
 def _verify_activation_type(attrs, lhs_type, rhs_type, lhs):
-    if attrs.get("activation_quantization") != "q8_1_rne":
+    mode = attrs.get("activation_quantization")
+    if mode == "ggml_q8_1_ds4":
+        if (rhs_type.encoding.name not in {"q4_k", "q5_k"} or not attrs["transpose_b"]
+                or attrs["transpose_a"] or isinstance(lhs_type, QuantizedTensorType)):
+            raise IRSchemaError(
+                "Stored Q8_1 sums require dense activations and transposed native Q4_K or Q5_K weights."
+            )
+        return
+    if mode != "q8_1_rne":
         return
     if rhs_type.encoding.name != "iq4_xs":
         raise IRSchemaError("q8_1_rne activation quantization requires native IQ4_XS weights.")

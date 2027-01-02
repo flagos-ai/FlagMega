@@ -61,22 +61,17 @@ def test_reusable_chunk_worker_advances_after_all_owner_reads(tmp_path, dag):
                    metadata={"auto_distribution": {"placement": placement.to_data()}}).build()
     fm.emit_module(module, tmp_path / "input.py")
 
-    class Target(NvidiaSm90Target):
-
-        def propose_tir(self, module):
-            module = super().propose_tir(module)
-            return replace(
-                module, metadata={
-                    **module.metadata, "kernel_program_partition": (
-                        dict(symbol="program_first", calls=("first", ), num_warps=4, depends_on=()),
-                        dict(symbol="program_second", calls=("second", ), num_warps=4, depends_on=("program_first", )),
-                    )
-                })
-
     compiler = Compiler()
+    module = fm.load_module(tmp_path / "input.py")
     if dag:
-        compiler = compiler_for_target(Target(), compiler.options)
-    module = compiler.compile(fm.load_module(tmp_path / "input.py")).module
+        compiler = compiler_for_target(NvidiaSm90Target(), compiler.options)
+        module = compiler.compile(module, stop_after="fuse-regions").module
+        programs = (
+            dict(symbol="program_first", calls=("first",), num_warps=4, depends_on=()),
+            dict(symbol="program_second", calls=("second",), num_warps=4, depends_on=("program_first",)),
+        )
+        module = replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
+    module = compiler.compile(module).module
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     source = read_program_sources(artifact)
     assert source.count("def _flagmega_function_worker__consumer(") == 1

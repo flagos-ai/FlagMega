@@ -1,0 +1,58 @@
+{% macro coordinates(call) %}
+{% if call.indices %}
+        lane = begin + row
+        position = tl.load({{ call.indices }} + ({{ call.index_offset }}), lane < {{ call.index_width }}, other=-1)
+        valid = (lane < {{ call.index_width }}) & (position >= 0) & (position < prefix)
+{% else %}
+        position = begin + row
+        valid = (position < prefix){{ " & (row < " ~ call.softmax_block ~ ")" if call.online else "" }}
+{% endif %}
+        page = tl.load({{ call.pages }} + lo * {{ call.page_width }} + position // {{ call.block }}, valid, other=0)
+        plane = (page.to(tl.int64) * {{ call.layers }} + {{ call.layer }}) * 2 * {{ call.storage_rows * call.heads * call.width }}
+        row_index = (position % {{ call.block }}) * {{ call.heads }} + kv_head
+        mask = valid[:, None] & (dim[None, :] < {{ call.width }})
+{% if (call.kv_quant | default(none)) == "nvfp4_g16" %}
+        key = _load_nvfp4_kv({{ call.cache }} + plane[:, None], row_index, dim, mask, {{ call.block * call.heads }})
+{% else %}
+        address = (plane + row_index * {{ call.width }})[:, None] + dim[None, :]
+{% if call.value_parts | default(1) > 1 %}
+        key_ptr = tle.gpu.set_layout({{ call.cache }} + address, split_fold_layout)
+        key = tl.load(key_ptr, mask, other=0)
+{% else %}
+        key = tl.load({{ call.cache }} + address, mask, other=0)
+{% endif %}
+{% if call.quantized_cache %}
+{% if (call.kv_quant | default(none)) == "fp8_e4m3" %}
+        scale_index = row_index[:, None]
+{% else %}
+        scale_index = row_index[:, None] * {{ call.width // 64 }} + dim[None, :] // 64
+{% endif %}
+        scale_base = ({{ call.cache }} + plane + {{ call.block * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
+        key = key.to({{ "tl.float8e4nv" if (call.kv_quant | default(none)) == "fp8_e4m3" else "tl.int8" }}, bitcast=True).to(tl.float32) * tl.load(scale_base[:, None] + scale_index, mask, other=0)
+{% else %}
+        key = key.to(tl.float32)
+{% endif %}
+{% endif %}
+{% endmacro %}
+{% macro load_value(call) %}
+{% if (call.kv_quant | default(none)) == "nvfp4_g16" %}
+        value = _load_nvfp4_kv(
+            {{ call.cache }} + plane[:, None] + {{ call.storage_rows * call.heads * call.width }},
+            row_index, dim, mask, {{ call.block * call.heads }},
+        )
+{% else %}
+{% if call.value_parts | default(1) > 1 %}
+        value_address = (plane + row_index * {{ call.width }})[:, None] + value_dim[None, :]
+        value_ptr = tle.gpu.set_layout({{ call.cache }} + value_address + {{ call.storage_rows * call.heads * call.width }}, split_fold_layout)
+        value = tl.load(value_ptr, valid[:, None] & (value_dim[None, :] < {{ call.width }}), other=0)
+{% else %}
+        value = tl.load({{ call.cache }} + address + {{ call.storage_rows * call.heads * call.width }}, mask, other=0)
+{% endif %}
+{% if call.quantized_cache %}
+        value_scale_base = ({{ call.cache }} + plane + {{ (call.storage_rows + call.block) * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
+        value = value.to({{ "tl.float8e4nv" if (call.kv_quant | default(none)) == "fp8_e4m3" else "tl.int8" }}, bitcast=True).to(tl.float32) * tl.load(value_scale_base[:, None] + scale_index, mask, other=0)
+{% else %}
+        value = value.to(tl.float32)
+{% endif %}
+{% endif %}
+{% endmacro %}

@@ -67,7 +67,9 @@ def linear_attention(value, state, layer_id, weights, config, *, prefix, value_h
         view = F.tensors.get_item(tail, 1, name=f"{prefix}_kept_state")
     preprojected = fused_gates
     if "linear_attn.in_proj_ba.weight" in weights:
-        ba = linear(value, w("in_proj_ba.weight"), name=f"{prefix}_gate_projection")
+        gate_weight = w("in_proj_ba.weight")
+        output_dtype = "float32" if packed_projection_q8_1 and gate_weight.metadata.get("gguf_encoding") else None
+        ba = linear(value, gate_weight, name=f"{prefix}_gate_projection", output_dtype=output_dtype)
         b_gate = feature_slice(ba, 0, config.num_value_heads)
         a_gate = feature_slice(ba, config.num_value_heads, None)
         preprojected = True
@@ -158,7 +160,9 @@ def full_attention(value, paged, index_cache, layer_id, advance, cosine, sine, w
         name = f"{prefix}_{weight_name.removesuffix('.weight')}"
         norm_dtype = DType.BFLOAT16 if bf16_norm_boundaries else x.type.dtype
         normalized = rms_norm(x, w(weight_name), config.epsilon, name=name, output_dtype=norm_dtype)
-        rotated = apply_rotary(normalized, cosine, sine, rotary_dim=config.rotary_dim)
+        rotated = apply_rotary(
+            normalized, cosine, sine, rotary_dim=config.rotary_dim, metadata={"rotary_repeated_tables": True},
+        )
         result = rotated if rotated.type.dtype == output_dtype else F.tensors.cast(rotated, output_dtype)
         return vectorize_storage(result, lanes[0], axis=-1) if lanes else result
 

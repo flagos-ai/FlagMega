@@ -53,10 +53,19 @@ def _propose_logical(
     dynamic = mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC
     rhs_type = logical_type(context.module.node_map[node.inputs[1]].type)
     output_type = logical_type(node.type)
+    cooperative_bf16 = (
+        context.cooperative_grid and mesh is None and not node.attrs.get("transpose_a", False)
+        and all(isinstance(value, TensorType) and value.dtype == DType.BFLOAT16
+                for value in (input_type, rhs_type, output_type))
+        and _local_leading_rows(context.module.node_map[node.inputs[0]].type) == 1
+    )
 
     def applicable(implementation) -> bool:
+        numerical_contract = context.module.metadata.get("numerical_contract")
+        required_numerics = implementation.contract.get("required_numerical_contract", numerical_contract)
         task_launch = implementation.contract.get("supports_task_launch_recipe", False)
-        if (implementation.contract.get("requires_dynamic_mesh", False) and not dynamic
+        if (required_numerics != numerical_contract
+                or implementation.contract.get("requires_dynamic_mesh", False) and not dynamic
                 or dynamic and not task_launch):
             return False
         if task_launch and (
@@ -87,13 +96,24 @@ def _propose_logical(
             return False
         if implementation.variant in ("mma", "mma_scalar") and (
                 node.attrs.get("transpose_a")
-                or (_local_leading_rows(context.module.node_map[node.inputs[0]].type) or 1) <= 1
+                or (not implementation.facts.get("ordered_mma_accumulation", False)
+                    and (_local_leading_rows(context.module.node_map[node.inputs[0]].type) or 1) <= 1)
                 or _scalar_dtype(input_type) not in (DType.BFLOAT16, DType.FLOAT16)
                 or _scalar_dtype(input_type) != _scalar_dtype(rhs_type)):
             return False
         if not (
             _supports_reduction_order(implementation, node.attrs)
             and _supports_local_rows(implementation, context.module.node_map[node.inputs[0]].type)
+            and (
+                not implementation.contract.get("cooperative_bf16_gemv", False)
+                or (
+                    cooperative_bf16 and local_output_extent is not None and reduction_extent is not None
+                    and local_output_extent >= implementation.contract.get(
+                        "minimum_local_output_extent", implementation.parameters["tile_n"],
+                    )
+                    and reduction_extent >= implementation.parameters["block_k"]
+                )
+            )
         ):
             return False
         if (

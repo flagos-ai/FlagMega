@@ -44,12 +44,12 @@ def test_split_glu_grid_requires_the_matching_global_owner_abi(cause):
         _task_owner_partition(request, descriptor, selected)
 
 
-def graph(*, export_mid=True, packed=False):
+def graph(*, export_mid=True, packed=False, rows=1):
 
     class Graph(fm.Module):
 
         def forward(self):
-            x = self.input("x", fm.tensor_type("bfloat16", (1, 128)), id="x")
+            x = self.input("x", fm.tensor_type("bfloat16", (rows, 128)), id="x")
             if packed:
                 # Two independent dense projections for the forked program cases.
                 a = self.input("a", fm.tensor_type("bfloat16", (64, 128)), id="a")
@@ -66,10 +66,10 @@ def graph(*, export_mid=True, packed=False):
     return Graph(dialect="nn", stage="distribute", entry="main").build()
 
 
-def compile_programs(*, export_mid=True, packed=False, dependencies=None, launch_pdl=None):
+def compile_programs(*, export_mid=True, packed=False, dependencies=None, launch_pdl=None, rows=1):
 
     compiler = Compiler()
-    module = compiler.compile(graph(export_mid=export_mid, packed=packed), stop_after="fuse-regions").module
+    module = compiler.compile(graph(export_mid=export_mid, packed=packed, rows=rows), stop_after="fuse-regions").module
     owners = {point.owner for point in module.selection_points if point.kind == "tir"}
     calls = tuple(node.id for node in module.nodes if node.id in owners)
     assert len(calls) == 2, calls
@@ -305,22 +305,24 @@ def test_device_program_loop_preserves_zero_and_multiple_trips(tmp_path, stop):
 
 
 @pytest.mark.gpu
-def test_device_programs_keep_packed_mma_layouts_private(tmp_path):
+def test_device_programs_keep_mma_layouts_private(tmp_path):
     torch = pytest.importorskip("torch")
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
-    compiled = compile_programs(packed=True)
+    rows = 16
+    compiled = compile_programs(packed=True, rows=rows)
     assert len(compiled.kernel_definitions) == 2
+    assert all(k.dispatch.microkernel.variant == "mma" for k in compiled.kernel_definitions)
     runtime = load(write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),
                    device="cuda:0")
     generator = torch.Generator(device="cuda").manual_seed(712)
     values = {
-        "x": torch.empty((1, 128), dtype=torch.bfloat16, device="cuda"),
-        "a": torch.empty((8, 8, 8, 2, 8), dtype=torch.bfloat16, device="cuda"),
-        "b": torch.empty((8, 4, 8, 2, 8), dtype=torch.bfloat16, device="cuda"),
+        "x": torch.empty((rows, 128), dtype=torch.bfloat16, device="cuda"),
+        "a": torch.empty((64, 128), dtype=torch.bfloat16, device="cuda"),
+        "b": torch.empty((32, 128), dtype=torch.bfloat16, device="cuda"),
     }
-    stores = [torch.full((n + 32, ), -123.0, dtype=torch.bfloat16, device="cuda") for n in (64, 32)]
-    outputs = [v[16:-16].reshape(1, -1, 8) for v in stores]
+    stores = [torch.full((rows * n + 32,), -123.0, dtype=torch.bfloat16, device="cuda") for n in (64, 32)]
+    outputs = [v[16:-16].reshape(rows, -1) for v in stores]
 
     def args():
         results = iter(outputs)
@@ -339,9 +341,8 @@ def test_device_programs_keep_packed_mma_layouts_private(tmp_path):
             Runtime.run_into(runtime, *args())
             torch.cuda.synchronize()
             for name, result in zip(("a", "b"), outputs, strict=True):
-                weight = values[name].permute(0, 3, 1, 2).reshape(128, -1)
-                gold = (values["x"].double() @ weight.double()).bfloat16()
-                assert torch.equal(result.reshape(1, -1), gold)
+                gold = (values["x"].double() @ values[name].double().T).bfloat16()
+                assert torch.equal(result, gold)
             assert all(bool((v[:16] == -123).all() & (v[-16:] == -123).all()) for v in stores)
     finally:
         runtime.close()

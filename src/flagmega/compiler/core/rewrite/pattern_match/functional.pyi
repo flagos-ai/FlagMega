@@ -245,6 +245,14 @@ class _math:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_rsqrt(
+        value: PatternInput = ...,
+        *,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_scale(
         value: PatternInput = ...,
         *,

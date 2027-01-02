@@ -125,7 +125,7 @@ class _AmdRdnaMachine:
             if supplied is not None
             else self._implementation_model
             if self._implementation_model is not None
-            else default_tir_backend().portable_catalog()
+            else self.default_triton_implementation_model()
         )
 
         def _cap_cooperative_warps(impl):
@@ -157,6 +157,9 @@ class _AmdRdnaMachine:
             ),
             use_cost_model=model.use_cost_model or (supplied is None and self._implementation_model is None),
         )
+
+    def default_triton_implementation_model(self):
+        return default_tir_backend().portable_catalog()
 
     def bufferization_options(self):
         return _placeholder_bufferization_options(self.capability)
@@ -254,6 +257,11 @@ class _AmdRdnaMachine:
 class AmdGfx1100Machine(_AmdRdnaMachine):
     def __init__(self, capability: AmdCapability | None = None, *, implementation_model=None) -> None:
         super().__init__(capability or gfx1100_capability(), implementation_model=implementation_model)
+
+    def default_triton_implementation_model(self):
+        from flagmega.compiler.core.targets.hardware_model import load_hardware_model
+
+        return default_tir_backend().load_catalog(load_hardware_model(self.name), capability=self.capability)
 
 
 class _Gfx1151SplitCandidateProvider:

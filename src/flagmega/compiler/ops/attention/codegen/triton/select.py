@@ -15,16 +15,19 @@ from flagmega.compiler.core.codegen.triton.families.selection.core import (
     register_transactional_verify_family,
     register_triton_candidate_provider,
 )
+from flagmega.compiler.ops.attention.codegen.triton.decode_tasks import (
+    normalized_value_parts,
+    prepare_cooperative_decode,
+    propose_decode_tasks,
+)
 from flagmega.compiler.ops.attention.codegen.triton.paged import (
     propose_flash_paged_attention,
     propose_gqa_decode_paged_attention,
 )
+from flagmega.compiler.ops.attention.codegen.triton.sparse_attention import propose_indexed_paged_attention
 from flagmega.errors import CodegenError
-from flagmega.ir import Candidate, DType, Node, RefType
-from flagmega.ir.schemas.execution_mesh import (
-    ExecutionMesh,
-    effective_execution_mesh,
-)
+from flagmega.ir import Candidate, DType, Node, RefType, VectorType
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
 from flagmega.ir.schemas.paged_attention_layout import direct_paged_attention_supported
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, paged_attention_state_config_from_type
 from flagmega.ir.schemas.states.speculative_verify import MAX_SMALL_T, is_transactional_verify
@@ -65,6 +68,8 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         'nn.update_paged_attention_kv_cache',
     })
 
+    prepare_distribution_domains = staticmethod(prepare_cooperative_decode)
+
     def propose(
         self,
         node: Node,
@@ -84,7 +89,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         if context is not None and node.op == "nn.rotary_embedding":
             source = context.module.node_map[node.inputs[1]].type
             if not isinstance(source, RefType):
-                return propose_ragged(node, context, "rotary_positions", tensor_of(source).shape[0])
+                return propose_decode_tasks(node, context, "rotary_positions", tensor_of(source).shape[0])
         if node.op == "nn.rope":
             if context is None:
                 return None
@@ -99,7 +104,8 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         if context is not None and node.op == "nn.update_paged_attention_kv_cache":
             state = context.module.node_map[node.inputs[1]].type
             if is_ragged_paged_type(state):
-                return propose_ragged(node, context, "ragged_kv_update", dict(state.fields)["slot_mapping"].shape[0])
+                tokens = dict(state.fields)["slot_mapping"].shape[0]
+                return propose_decode_tasks(node, context, "ragged_kv_update", tokens)
         semantic_params = (
             {"transactional_verify": True}
             if context is not None
@@ -112,10 +118,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
             (candidate,), candidate.id, selection_kind="semantic_tir"
         )
 
-
 def _propose_paged_attention(node, context):
-    from flagmega.compiler.core.codegen.triton.families.selection.core import propose_ragged
-
     if context is None or not direct_paged_attention_supported(node, context.module):
         return None
     state = context.module.node_map[node.inputs[1]].type
@@ -126,18 +129,48 @@ def _propose_paged_attention(node, context):
         return _native_paged_attention(node, context)
     query = tensor_of(context.module.node_map[node.inputs[0]].type)
     seq, head = (node.attrs["layout"].index(axis) for axis in ("seq", "head"))
+    if (indexed := propose_indexed_paged_attention(node, context, query, seq, head)) is not None:
+        return indexed
     gqa_decode = propose_gqa_decode_paged_attention(node, context, query, seq, head)
     if gqa_decode is not None:
         return gqa_decode
     flash = propose_flash_paged_attention(node, context, query, seq, head)
     if flash is not None:
         return flash
+    q_dtype = query.dtype.elem_type if isinstance(query.dtype, VectorType) else query.dtype
+    if (
+        len(node.inputs) == 3
+        and node.attrs.get("layout") == ("seq", "head", "dim")
+        and node.attrs.get("probability_rounding") != "online_bf16"
+        and context.module.metadata.get("single_gpu_ordinary_decode") is True
+        and context.module.metadata.get("nvidia_pdl") is True
+        and context.module.metadata.get("numerical_contract") is None
+        and query.shape[seq].value == 1
+        and q_dtype is DType.BFLOAT16
+        and config.is_singleton_ragged
+        and config.cache_dtype is DType.BFLOAT16
+        and config.kv_quant is None
+        and config.head_dim == 64
+        and config.block_size >= 64
+        and query.shape[head].fixed_value >= 16
+        and query.shape[head].fixed_value >= config.num_kv_heads
+        and query.shape[head].fixed_value % config.num_kv_heads == 0
+    ):
+        pdl_impl = next(
+            (impl for impl in context.implementations("ragged_paged_attention", node=node)
+             if impl.variant == "pdl_decode"),
+            None,
+        )
+        if pdl_impl is not None:
+            return propose_decode_tasks(
+                node, context, "ragged_paged_attention", query.shape[seq],
+                implementations=(pdl_impl,), heads=query.shape[head].fixed_value,
+            )
     candidates = tuple(
         impl for impl in context.implementations("ragged_paged_attention", node=node)
         if impl.variant == "portable" or (impl.variant == "local" and config.kv_quant != "fp8_e4m3")
     )
-    work = query.shape[seq] * query.shape[head].fixed_value
-    params = {}
+    params = {"normalized_value_parts": normalized_value_parts(node, context, query, seq, candidates)}
     hardware = getattr(context.target, "hardware", None)
     if hardware is not None and candidates:
         from flagmega.compiler.core.codegen.triton.families.selection.dispatch import (
@@ -155,9 +188,9 @@ def _propose_paged_attention(node, context):
         )
         if rule is not None and rule.candidate.tile_n > 0:
             params["tile_kv"] = int(rule.candidate.tile_n)
-    return propose_ragged(
-        node, context, "ragged_paged_attention", work,
-        implementations=candidates, semantic_parameters=params,
+    return propose_decode_tasks(
+        node, context, "ragged_paged_attention", query.shape[seq], implementations=candidates,
+        heads=query.shape[head].fixed_value * params["normalized_value_parts"], parameters=params,
     )
 
 

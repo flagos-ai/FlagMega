@@ -88,6 +88,7 @@ markers = [
     "multi_gpu: requires execution across multiple physical GPUs",
     "nvidia: requires the NVIDIA FlagTree backend",
     "amd: requires the AMD FlagTree backend",
+    "ascend: requires the Ascend FlagTree backend",
     "requires_reflink: needs a filesystem that supports reflinks",
     "requires_flagcx: needs the FlagCX distributed runtime",
     "full_model: full-model or example-scale compilation tests covered by FlagTree flow / nightly runs",

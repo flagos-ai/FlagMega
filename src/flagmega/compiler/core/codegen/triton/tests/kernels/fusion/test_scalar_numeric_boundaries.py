@@ -65,20 +65,10 @@ def test_partial_reduction_does_not_absorb_numeric_boundaries():
     assert result.node_map['narrow'].op == result.node_map['wide'].op == 'tensors.cast'
 
 
-@pytest.mark.parametrize('mode,tiled', [('broadcast', False), ('broadcast_vector', False), ('reduce', False),
-                                        ('reduce_post', False), ('reduce', True), ('reduce_post', True),
-                                        ('reduce_identity', False), ('reduce_identity_post', True)])
-@pytest.mark.gpu
-def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_path):
-    import torch
-    from math import prod
-    from flagmega.artifacts import write_artifact
+def compile_numeric_boundary(mode, tiled, fused):
     from flagmega.compiler.core.options import CompileOptions
-    from flagmega.runtime import load
-    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Run
     from flagmega.compiler.targets import NvidiaSm90Target
-    if not is_nvidia_sm90():
-        pytest.skip('SM90 required')
+
     source = graph(mode)
     mesh = source.node_map['x'].type.placement
     catalog = NvidiaSm90Target().triton_implementation_model
@@ -88,16 +78,42 @@ def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_pat
                        parameters={**base.parameters, 'row_tile': 16}, priority=200)
         catalog = replace(catalog, implementations=(*catalog.implementations, impl))
 
-    class FusedTarget(NvidiaSm90Target):
+    class Target(NvidiaSm90Target):
 
         def pre_post_ops_rules(self):
-            return fusion_rules()
+            return fusion_rules() if fused else ()
 
-    class UnfusedTarget(NvidiaSm90Target):
+    target = Target(triton_implementation_model=catalog).with_placement(mesh)
+    compiler = compiler_for_target(target, CompileOptions(placement=mesh))
+    return compiler.compile(source).module
 
-        def pre_post_ops_rules(self):
-            return ()
 
+@pytest.mark.parametrize('fused', [False, True])
+def test_register_tiled_reduction_can_run_in_one_program(tmp_path, fused):
+    from flagmega.artifacts import load_artifact, write_artifact
+
+    compiled = compile_numeric_boundary('reduce', tiled=True, fused=fused)
+    reductions = [k.dispatch.microkernel for k in compiled.kernel_definitions
+                  if k.dispatch.semantic_op == 'math.reduce_sum']
+    assert len(reductions) == 1 and reductions[0].variant == 'tiled_rows'
+    artifact = write_artifact(compiled, tmp_path / 'artifact', target='nvidia-sm90', emit_executable=True)
+    manifest, _ = load_artifact(artifact)
+    assert not manifest['codegen'].get('kernels')
+
+
+@pytest.mark.parametrize('mode,tiled', [('broadcast', False), ('broadcast_vector', False), ('reduce', False),
+                                        ('reduce_post', False), ('reduce', True), ('reduce_post', True),
+                                        ('reduce_identity', False), ('reduce_identity_post', True)])
+@pytest.mark.gpu
+def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_path):
+    import torch
+    from math import prod
+    from flagmega.artifacts import write_artifact
+    from flagmega.runtime import load
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as Run
+
+    if not is_nvidia_sm90():
+        pytest.skip('SM90 required')
     runtimes = []
     outputs = []
     arguments = []
@@ -114,10 +130,7 @@ def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_pat
 
     try:
         for fused in (False, True):
-            target_type = FusedTarget if fused else UnfusedTarget
-            target = target_type(triton_implementation_model=catalog).with_placement(mesh)
-            compiler = compiler_for_target(target, CompileOptions(placement=mesh))
-            compiled = compiler.compile(source).module
+            compiled = compile_numeric_boundary(mode, tiled, fused)
             assert (not any(k.dispatch.semantic_op == 'tensors.cast' for k in compiled.kernel_definitions)) == fused
             runtime = load(write_artifact(compiled, tmp_path / str(fused), target='nvidia-sm90', emit_executable=True),
                            device='cuda:0')

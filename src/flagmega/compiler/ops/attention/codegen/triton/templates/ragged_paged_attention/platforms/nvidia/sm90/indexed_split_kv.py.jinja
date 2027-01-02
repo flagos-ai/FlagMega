@@ -1,0 +1,71 @@
+# flagmega-kernel: ragged_paged_attention/indexed_split_kv platform=nvidia arch=sm90
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% from "kernels/attention/ragged_paged_attention/_index_bound.py.jinja" import index_bound %}
+{% from "kernels/attention/ragged_paged_attention/_indexed_scores.py.jinja" import scores, values %}
+{% for call in render_calls if call.family == "ragged_paged_attention" and call.variant == "indexed_split_kv" %}
+{% set name = call.symbol %}
+{% if call.native_phase == "split_kv" %}
+{% set rows_per_warp = call.tile_kv // num_warps %}
+{{ name }}__tile_layout = tl.constexpr(tle.gpu.BlockEncoding(
+    [{{ rows_per_warp }}, {{ [1, call.tile_d // 32] | max }}], [1, 32], [{{ num_warps }}, 1], [1, 0]))
+{{ name }}__dim_layout = tl.constexpr(tle.gpu.SlicedEncoding(0, {{ name }}__tile_layout.value))
+{{ name }}__row_layout = tl.constexpr(tle.gpu.SlicedEncoding(1, {{ name }}__tile_layout.value))
+
+@triton.jit
+def {{ name }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    token = 0
+    head = tl.program_id(0)
+    split = tl.program_id(1)
+    kv_head = head // {{ call.query_heads // call.heads }}
+    dim = tle.gpu.set_layout(tl.arange(0, {{ call.tile_d }}), {{ name }}__dim_layout)
+    row = tle.gpu.set_layout(tl.arange(0, {{ call.tile_kv }}), {{ name }}__row_layout)
+{% if call.is_ragged_state %}
+    prefix = tl.load({{ call.lengths }}) - tl.load({{ call.offsets }} + 1) + 1
+{% else %}
+    prefix = tl.load({{ call.slots }}).to(tl.int32) + 1
+{% endif %}
+{{ index_bound(call, split=true) }}
+    query_value = tle.gpu.set_layout(
+        tl.load({{ call.query }} + ({{ call.query_offset }}), dim < {{ call.width }}, other=0.0),
+        {{ name }}__dim_layout).to(tl.float32)
+    maximum = -float("inf")
+    denominator = 0.0
+    accumulator = tle.gpu.set_layout(tl.zeros(({{ call.tile_d }},), tl.float32), {{ name }}__dim_layout)
+    for start in tl.range(split * {{ call.tile_kv }}, kv_limit, {{ call.num_splits * call.tile_kv }}):
+        begin = start
+{{ scores(call, call.tile_kv) | indent(8, first=True) }}
+        updated = tl.maximum(maximum, tl.max(score, 0))
+        origin = tl.where(updated == -float("inf"), 0.0, updated)
+        previous = tl.where(denominator > 0.0, tl.exp(maximum - origin), 0.0)
+        probability = tl.exp(score - origin)
+        value = {{ values(call) }}
+        accumulator = accumulator * previous + tl.sum(probability[:, None] * value, 0)
+        denominator = denominator * previous + tl.sum(probability, 0)
+        maximum = updated
+    stat = head * {{ call.num_splits }} + split
+    tl.store({{ call.gqa_partial_m }} + stat, maximum)
+    tl.store({{ call.gqa_partial_l }} + stat, denominator)
+    tl.store({{ call.gqa_partial_acc }} + stat * {{ call.width }} + dim, accumulator, dim < {{ call.width }})
+{% elif call.native_phase == "merge_kv" %}
+@triton.jit
+def {{ name }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    token = 0
+    head = tl.program_id(0)
+    dim = tl.program_id(1) * {{ call.merge_tile }} + tl.arange(0, {{ call.merge_tile }})
+    split = tl.arange(0, {{ call.num_splits }})
+    stat = head * {{ call.num_splits }} + split
+    mass = tl.load({{ call.gqa_partial_l }} + stat)
+    maxima = tl.load({{ call.gqa_partial_m }} + stat)
+    maximum = tl.max(maxima, 0)
+    origin = tl.where(maximum == -float("inf"), 0.0, maximum)
+    weights = tl.exp(maxima - origin)
+    denominator = tl.sum(weights * mass, 0)
+    tl.device_assert(denominator > 0.0, "Sparse paged attention selected no visible key")
+    partial = tl.load({{ call.gqa_partial_acc }} + stat[:, None] * {{ call.width }} + dim[None, :],
+                      dim[None, :] < {{ call.width }}, other=0.0)
+    result = tl.sum(partial * weights[:, None], 0) / tl.maximum(denominator, 1e-20)
+    tl.store({{ call.output }} + ({{ call.output_offset }}), result, dim < {{ call.width }})
+{% endif %}
+{% endfor %}

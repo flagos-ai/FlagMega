@@ -114,6 +114,7 @@ def test_host_staged_artifact_runs_isolated_without_source_checkpoint_or_importe
     relocated = _relocate(source, artifact)
 
     script = """
+import runpy
 import sys
 
 class NoImporter:
@@ -124,16 +125,17 @@ class NoImporter:
 sys.meta_path.insert(0, NoImporter())
 
 import torch
-from flagmega.runtime.host_staged.tests.test_self_contained_host_staging_and_dag import _decode_host_staged_artifact
 
 expected = torch.load(sys.argv[2], weights_only=True)
+_decode_host_staged_artifact = runpy.run_path(sys.argv[3])["_decode_host_staged_artifact"]
 actual = _decode_host_staged_artifact(sys.argv[1])
 assert "flagmega.compiler.core.importer" not in sys.modules
 for (logits, token), (ref_logits, ref_token) in zip(actual, expected, strict=True):
     assert torch.equal(logits, ref_logits)
     assert torch.equal(token, ref_token)
 """
-    subprocess.run([sys.executable, "-c", script, str(relocated), str(reference)], check=True)
+    helper = Path(__file__).resolve().with_name("test_self_contained_host_staging_and_dag.py")
+    subprocess.run([sys.executable, "-c", script, str(relocated), str(reference), str(helper)], check=True)
     input_path, output_path = tmp_path / "input.pt", tmp_path / "output.pt"
     torch.save(torch.tensor([1], dtype=torch.int32), input_path)
     code = cli.main(["artifact", "run", str(relocated), "--input", str(input_path),

@@ -1,5 +1,10 @@
 # flagmega-kernel: paged_sparse_index_select/portable platform=generic
+{% import "kernels/attention/paged_sparse_index_select/_ranking.py.jinja" as ranking %}
+{% if not (triton_supports_int64_sort | default(true)) and render_calls | selectattr("family", "equalto", "paged_sparse_index_select") | list %}
+{{ ranking.merge_topk() | trim }}
+{% endif %}
 {% for call in render_calls if call.family == "paged_sparse_index_select" %}
+{% set output_width = call.budget + call.pool - 1 %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
     token = tl.program_id(0)
@@ -7,33 +12,23 @@ def {{ call.symbol }}({{ call.signature }}):
     prefix = base + token + 1
     own = prefix // {{ call.pool }}
     tail = prefix % {{ call.pool }}
-    indices = {{ call.result }} + token * {{ call.budget + call.pool - 1 }}
-    lanes = tl.arange(0, {{ call.tile_out }})
+    indices = {{ call.result }} + token * {{ output_width }}
     if own * {{ call.pool }} <= {{ call.budget }}:
-        tl.store(indices + lanes, tl.where(lanes < prefix, lanes, -1), lanes < {{ call.budget + call.pool - 1 }})
+        lanes = tl.arange(0, {{ call.tile_out }})
+{% if call.tile_out < output_width %}
+        for start in tl.range(0, {{ output_width }}, {{ call.tile_out }}):
+            offsets = start + lanes
+            tl.store(indices + offsets, tl.where(offsets < prefix, offsets, -1), offsets < {{ output_width }})
+{% else %}
+        tl.store(indices + lanes, tl.where(lanes < prefix, lanes, -1), lanes < {{ output_width }})
+{% endif %}
     else:
-        tl.store(indices + lanes, tl.where(lanes - {{ call.budget }} < tail,
-                                         own * {{ call.pool }} + lanes - {{ call.budget }}, -1),
-                 (lanes >= {{ call.budget }}) & (lanes < {{ call.budget + call.pool - 1 }}))
-        row_first = token // {{ call.query_block }} * {{ call.query_block }}
-        row_limit = tl.minimum(row_first + {{ call.query_block }}, {{ call.tokens }})
-        groups = (base + row_limit) // {{ call.pool }}
-        dims = tl.arange(0, {{ call.tile_d }})
-        paired = (dims + {{ call.rotary // 2 }}) % {{ call.rotary }}
-        frequency = tl.exp(tl.log(1.0 / {{ call.theta }}) * ((dims % {{ call.rotary // 2 }}) * {{ 2.0 / call.rotary }}))
-        gamma = 1.0 + tl.load({{ call.norm }} + dims, dims < {{ call.width }}, other=0).to(tl.float32)
-        other_gamma = 1.0 + tl.load({{ call.norm }} + paired, dims < {{ call.rotary }}, other=0).to(tl.float32)
-        sign = tl.where(dims < {{ call.rotary // 2 }}, -1.0, 1.0)
-        row_count = (row_limit - row_first).to(tl.float32)
-{% for h in range(call.heads) %}
-        q_{{ h }} = tl.zeros(({{ call.tile_d }},), tl.float32)
-        for row in tl.range(row_first, row_limit):
-            q_{{ h }} += tl.load(
-                {{ call.query }} + row * {{ call.query_strides[0] }} + {{ h * call.query_strides[1] }} + dims,
-                dims < {{ call.width }}, other=0.0,
-            ).to(tl.float32)
-        q_{{ h }} = q_{{ h }} / row_count
-{% endfor %}
+{% if call.pool > 1 %}
+        tail_lanes = tl.arange(0, {{ call.tile_tail }})
+        tl.store(indices + {{ call.budget }} + tail_lanes,
+                 tl.where(tail_lanes < tail, own * {{ call.pool }} + tail_lanes, -1), tail_lanes < {{ call.pool - 1 }})
+{% endif %}
+{{ ranking.prepare_query(call) | trim | indent(8, true) }}
         n_sub: tl.constexpr = {{ call.k_pad // call.tile_p }}
         sub_idx = tl.arange(0, n_sub)
         p_idx = tl.arange(0, {{ call.tile_p }})
@@ -45,55 +40,24 @@ def {{ call.symbol }}({{ call.signature }}):
                 if start < groups:
                     group = start + p_idx
                     valid_g = group < groups
-                    first = group * {{ call.pool }}
-                    page = tl.load({{ call.pages }} + first // {{ call.block }}, valid_g, other=0)
-                    origin = page.to(tl.int64) * {{ call.cache_strides[0] }} + {{ call.layer }} * {{ call.cache_strides[1] }}
-                    key = tl.zeros(({{ call.tile_p }}, {{ call.tile_d }}), tl.float32)
-                    partner = tl.zeros(({{ call.tile_p }}, {{ call.tile_d }}), tl.float32)
-                    live = valid_g[:, None] & (dims[None, :] < {{ call.width }})
-{% if call.pooled %}
-                    data = origin + (first % {{ call.block }} // {{ call.pool }}) * {{ call.cache_strides[3] }}
-                    key = tl.load({{ call.cache }} + data[:, None] + dims[None, :], live, other=0).to(tl.float32)
-                    partner = tl.load({{ call.cache }} + data[:, None] + paired[None, :], live, other=0).to(tl.float32)
-{% else %}
-                    for offset in tl.static_range({{ call.pool }}):
-                        position = first + offset
-                        stored = tl.load({{ call.pages }} + position // {{ call.block }}, valid_g, other=0)
-                        data = (stored.to(tl.int64) * {{ call.cache_strides[0] }}
-                                + {{ call.layer }} * {{ call.cache_strides[1] }}
-                                + (position % {{ call.block }}) * {{ call.cache_strides[3] }})
-                        key += tl.load({{ call.cache }} + data[:, None] + dims[None, :], live, other=0).to(tl.float32)
-                        partner += tl.load({{ call.cache }} + data[:, None] + paired[None, :], live, other=0).to(tl.float32)
-                    key = (key * {{ 1.0 / call.pool }}).to({{ call.dtype }}).to(tl.float32)
-                    partner = (partner * {{ 1.0 / call.pool }}).to({{ call.dtype }}).to(tl.float32)
-{% endif %}
-                    rms = tl.rsqrt(tl.sum(key * key, 1) / {{ call.width }} + {{ call.epsilon }})
-                    key = (key * rms[:, None] * gamma[None, :]).to({{ call.dtype }}).to(tl.float32)
-                    partner = (partner * rms[:, None] * other_gamma[None, :]).to({{ call.dtype }}).to(tl.float32)
-                    phase = first[:, None] * frequency[None, :]
-                    rotated = key * tl.cos(phase) + partner * sign[None, :] * tl.sin(phase)
-                    key = tl.where(dims[None, :] < {{ call.rotary }}, rotated.to({{ call.dtype }}).to(tl.float32), key)
-                    score = tl.zeros(({{ call.tile_p }},), tl.float32)
-{% for h in range(call.heads) %}
-                    score += tl.maximum(tl.sum(key * q_{{ h }}[None, :], 1), 0.0)
-{% endfor %}
-                    score_bits = score.to(tl.int32, bitcast=True)
-                    ordered = tl.where(score_bits < 0, score_bits ^ 0x7FFFFFFF, score_bits)
-                    inv_group = (0x7FFFFFFF - group.to(tl.int32)).to(tl.int64)
-                    packed = ((ordered.to(tl.int64) + 1) << 32) | inv_group
+{{ ranking.score_groups(call) | trim | indent(20, true) }}
                     cand = tl.where(valid_g, packed, tl.full(({{ call.tile_p }},), 0, tl.int64))
                     buf = tl.where(sub_idx[:, None] == sub, cand[None, :], buf)
             cand_block = tl.reshape(buf, ({{ call.k_pad }},))
+{% if triton_supports_int64_sort | default(true) %}
             cand_asc = tl.sort(cand_block, descending=False)
             top_keys = tl.sort(tl.maximum(top_keys, cand_asc), descending=True)
+{% else %}
+            top_keys = _flagmega_sparse_merge_topk(top_keys, cand_block, {{ call.k_pad }}, {{ call.k_groups }})
+{% endif %}
         ranks = tl.arange(0, {{ call.k_pad }})
         best_groups = (0x7FFFFFFF - (top_keys & 0x7FFFFFFF)).to(tl.int32)
-        valid_rank = (ranks < {{ call.k_groups }}) & (top_keys != 0)
+        valid_group = (best_groups < own) & (top_keys != 0)
         for offset in tl.static_range({{ call.pool }}):
             tl.store(
                 indices + ranks * {{ call.pool }} + offset,
-                tl.where(best_groups < own, best_groups * {{ call.pool }} + offset, -1),
-                mask=valid_rank,
+                tl.where(valid_group, best_groups * {{ call.pool }} + offset, -1),
+                mask=ranks < {{ call.k_groups }},
             )
 
 {% endfor %}

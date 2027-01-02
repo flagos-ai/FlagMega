@@ -1,0 +1,76 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Hopper attention implementations.
+
+[[implementations]]
+family = "paged_sparse_index_select"
+variant = "ranked"
+requires = ["ptx"]
+standalone_tasks = true
+parameters = { tile_p = 2, compute_num_warps = 4 }
+contract = { max_groups = 2048 }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "indexed"
+requires = ["ptx"]
+standalone_tasks = true
+parameters = { tile_kv = 16, compute_num_warps = 4 }
+contract = { kernel_scheme = "indexed_simt", index_scan_tile = 256 }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "indexed_split_kv"
+requires = ["ptx"]
+standalone_tasks = true
+parameters = { tile_kv = 32, num_splits = 8, merge_tile = 64 }
+contract = { kernel_scheme = "indexed_split_kv", min_index_width = 256, index_scan_tile = 256 }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "indexed_mma"
+requires_feature = "bf16_mma"
+requires = ["wmma"]
+standalone_tasks = true
+parameters = { tile_kv = 64, compute_num_warps = 8 }
+contract = { kernel_scheme = "indexed_mma" }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+family = "ragged_paged_attention"
+variant = "pdl_decode"
+requires_feature = "pdl"
+standalone_tasks = true
+parameters = { compute_num_warps = 8, block_n = 32 }
+contract = { kernel_scheme = "pdl_decode" }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "qkv_cache_projection"
+variant = "singleton"
+requires_feature = "pdl"
+standalone_tasks = true
+fusion_kinds = ["singleton_qkv_cache"]
+parameters = { tile_pairs = 4, block_k = 256, num_warps = 4, enable_fp_fusion = false, pdl_weight_preload = 4 }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+id = "tir.qkv_cache_projection.singleton_2warp"
+family = "qkv_cache_projection"
+variant = "singleton"
+requires_feature = "pdl"
+standalone_tasks = true
+fusion_kinds = ["singleton_qkv_cache"]
+parameters = { tile_pairs = 2, block_k = 256, num_warps = 2, compute_num_warps = 2, enable_fp_fusion = false, pdl_weight_preload = 3 }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+id = "tir.cooperative_norm_rope.sm90_split_half"
+family = "cooperative_norm_rope"
+variant = "split_half"
+requires = ["cooperative_grid", "grid_sync"]
+contract = { fusion_kinds = ["cooperative_split_half_norm_rope"] }
+facts = { required_codegen_backend = "triton" }

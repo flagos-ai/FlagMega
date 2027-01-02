@@ -3,6 +3,15 @@
 # ascend/c220 implementations and schedule rules for matmul operators.
 
 [[implementations]]
+id = "tir.dense_matmul.ascend_scalar_dot_bk2048"
+family = "dense_matmul"
+variant = "gemv"
+priority = 285
+parameters = { block_k = 2048, tile_n = 1 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", maximum_local_output_extent = 1, requires_full_reduction_tiles = true }
+facts = { portable_triton = true }
+
+[[implementations]]
 id = "tir.dense_matmul.ascend_rounded_gemv"
 family = "dense_matmul"
 variant = "warp_gemv"
@@ -200,3 +209,142 @@ rationale = "Ascend c220 medium-width planar Q4_0 matrix tile (4*cores <= width 
 extra_params = { planar_q4_loop_stages = 1 }
 
 # --- Declarative catalog & implementations ---
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "c220_q4_vocab"
+weight_encoding = "q4_0"
+kernel_scheme = "ascend_q4_vocab"
+parameters = { vector_cores = "$vector_core_num", num_warps = 1 }
+contract = { k_alignment = 32, allowed_activation_modes = ["dynamic_fp8"] }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "c220_q4_vocab"
+weight_encoding = "q4_0"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [4096, 1048576]
+k_range = [32, 4096]
+tile_m = 1
+tile_n = 16
+tile_k = 256
+num_warps = 1
+rationale = "Prepare block FP8 activations once and reuse them across vector cores in wide packed GEMV."
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "c220_q4_prepared_projection"
+weight_encoding = "q4_0"
+kernel_scheme = "ascend_q4_vocab"
+parameters = { vector_cores = "$vector_core_num", num_warps = 1 }
+contract = { k_alignment = 32, allowed_activation_modes = ["dynamic_fp8"] }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "c220_q4_prepared_projection"
+weight_encoding = "q4_0"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [256, 256]
+k_range = [8192, 8192]
+tile_m = 1
+tile_n = 8
+tile_k = 32
+num_warps = 1
+rationale = "Share FP8 preparation across packed rows for 256x8192 hyper-connection mixer down-projection."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "c220_q4_prepared_projection"
+weight_encoding = "q4_0"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [260, 260]
+k_range = [8192, 8192]
+tile_m = 1
+tile_n = 8
+tile_k = 32
+num_warps = 1
+rationale = "Share FP8 preparation across packed rows and distribute the narrow output in eight-row tiles."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "c220_q4_prepared_projection"
+weight_encoding = "q4_0"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [512, 512]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 16
+tile_k = 32
+num_warps = 1
+rationale = "Reuse the prepared FP8 activation with contiguous FP16 burst loads."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "c220_q4_prepared_projection"
+weight_encoding = "q4_0"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [2048, 2048]
+k_range = [512, 512]
+tile_m = 1
+tile_n = 16
+tile_k = 32
+num_warps = 1
+rationale = "Reuse the prepared FP8 activation for 2048x512 shared expert down-projections."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "c220_q4_prepared_projection"
+weight_encoding = "q4_0"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [2048, 2048]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 16
+tile_k = 32
+num_warps = 1
+rationale = "Reuse the prepared FP8 activation for 2048x2048 PLE value projection."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "c220_q4_prepared_projection"
+weight_encoding = "q4_0"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [2048, 2048]
+k_range = [4096, 4096]
+tile_m = 1
+tile_n = 16
+tile_k = 32
+num_warps = 1
+rationale = "Reuse the prepared FP8 activation with contiguous FP16 burst loads."
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "c220_q4_narrow"
+weight_encoding = "q4_0"
+kernel_scheme = "ascend_q4_narrow"
+parameters = { vector_cores = "$vector_core_num", num_warps = 1 }
+contract = { k_alignment = 32, allowed_activation_modes = ["ggml_q8_1_fp32"] }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "c220_q4_narrow"
+weight_encoding = "q4_0"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [16, 64]
+k_range = [1024, 4096]
+tile_m = 1
+tile_n = 1
+tile_k = 32
+num_warps = 1
+rationale = "Reuse prepared Q8_1 activations across independent output rows."

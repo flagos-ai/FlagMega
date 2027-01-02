@@ -9,6 +9,49 @@ import triton.language as tl
 
 
 @triton.jit
+def _depthwise_state_conv_step1(
+    source_ptr, weight_ptr, history_ptr, result_ptr, updated_ptr,
+    channel, valid,
+    HISTORY_SIZE: tl.constexpr, KERNEL: tl.constexpr, DILATION: tl.constexpr,
+    HISTORY_STRIDE_0: tl.constexpr, UPDATED_STRIDE_0: tl.constexpr, WEIGHT_STRIDE_0: tl.constexpr,
+    DTYPE: tl.constexpr, ROUND_PRODUCTS: tl.constexpr,
+    ROUND_BEFORE_ACTIVATION: tl.constexpr, CURRENT_FIRST: tl.constexpr,
+):
+    w_pad: tl.constexpr = triton.next_power_of_2(KERNEL)
+    h_pad: tl.constexpr = triton.next_power_of_2(HISTORY_SIZE)
+    x_cur = tl.load(source_ptr + channel, valid, 0).to(tl.float32)
+    w_idx = tl.arange(0, w_pad)
+    w = tl.load(
+        weight_ptr + channel[:, None] * WEIGHT_STRIDE_0 + w_idx[None, :],
+        valid[:, None] & (w_idx[None, :] < KERNEL),
+        0,
+    ).to(tl.float32)
+    h_idx = tl.arange(0, h_pad)
+    h_mask = valid[:, None] & (h_idx[None, :] < HISTORY_SIZE)
+    h = tl.load(history_ptr + channel[:, None] * HISTORY_STRIDE_0 + h_idx[None, :], h_mask, 0).to(tl.float32)
+    result = tl.full((64,), 0.0, tl.float32)
+    for tap in tl.static_range(0, KERNEL):
+        index = (tap + KERNEL - 1) % KERNEL if CURRENT_FIRST else tap
+        pos = index * DILATION - HISTORY_SIZE
+        value = tl.sum(tl.where(h_idx[None, :] == (pos + HISTORY_SIZE), h, 0.0), axis=1) if pos < 0 else x_cur
+        weight = tl.sum(tl.where(w_idx[None, :] == index, w, 0.0), axis=1)
+        if ROUND_PRODUCTS:
+            result += (value * weight).to(DTYPE).to(tl.float32)
+        else:
+            result = tl.fma(value, weight, result)
+    if ROUND_BEFORE_ACTIVATION:
+        result = result.to(DTYPE).to(tl.float32)
+    tl.store(result_ptr + channel, result * tl.sigmoid(result), valid)
+    h_next = tl.load(
+        history_ptr + channel[:, None] * HISTORY_STRIDE_0 + (h_idx[None, :] + 1),
+        valid[:, None] & (h_idx[None, :] < HISTORY_SIZE - 1),
+        0,
+    ).to(tl.float32)
+    upd = tl.where(h_idx[None, :] == HISTORY_SIZE - 1, x_cur[:, None], h_next)
+    tl.store(updated_ptr + channel[:, None] * UPDATED_STRIDE_0 + h_idx[None, :], upd, h_mask)
+
+
+@triton.jit
 def depthwise_state_convolution_kernel(
     source_ptr,
     weight_ptr,
@@ -38,6 +81,21 @@ def depthwise_state_convolution_kernel(
 ):
     channel = tl.program_id(0) * 64 + tl.arange(0, 64)
     valid = channel < CHANNELS
+    if (  # noqa: SIM102
+        not TRANSACTIONAL_VERIFY
+        and HISTORY_SIZE > 0 and HISTORY_SIZE <= 16 and KERNEL > 0 and KERNEL <= 8
+        and HISTORY_SIZE == (KERNEL - 1) * DILATION
+        and HISTORY_STRIDE_1 == 1 and UPDATED_STRIDE_1 == 1
+        and SOURCE_STRIDE_1 == 1 and RESULT_STRIDE_1 == 1 and WEIGHT_STRIDE_LAST == 1
+    ):
+        if tokens == 1:
+            _depthwise_state_conv_step1(
+                source_ptr, weight_ptr, history_ptr, result_ptr, updated_ptr,
+                channel, valid, HISTORY_SIZE, KERNEL, DILATION,
+                HISTORY_STRIDE_0, UPDATED_STRIDE_0, WEIGHT_STRIDE_0,
+                DTYPE, ROUND_PRODUCTS, ROUND_BEFORE_ACTIVATION, CURRENT_FIRST,
+            )
+            return
     for token in tl.range(0, tokens):
         result = tl.full((64,), 0.0, tl.float32)
         for tap in tl.static_range(0, KERNEL):

@@ -66,3 +66,12 @@ def test_ascend_split_n_renders_vector_offsets_and_tails(tmp_path, block):
         assert "for _fm_block in tl.range(0, 2):" in source
     else:
         assert "for _fm_block" not in source
+
+
+def test_ascend_split_n_caps_static_unrolling_for_large_k(tmp_path):
+    compiler = Compiler(CompileOptions(target="ascend-910"))
+    module = compiler.compile(_projection(256, 8192)).module
+    artifact = write_artifact(module, tmp_path / "artifact", target="ascend-910", emit_executable=True)
+    source = read_program_sources(artifact)
+    assert "for _fm_block in tl.range(0, 16):" in source
+    assert "tl.static_range" not in source

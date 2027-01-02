@@ -33,6 +33,12 @@ class AmdGfx1100Target(ConfiguredTarget):
             **policies,
         )
 
+    def register_graph_rewrites(self, registry):
+        super().register_graph_rewrites(registry)
+        registry.add(
+            "prepare_distribution_domains", self.execution_domain_policy.prepare_cooperative_distribution_domains,
+        )
+
     def with_placement(self, placement: Placement) -> AmdGfx1100Target:
         """Return the same RDNA policy with one explicit block placement.
 

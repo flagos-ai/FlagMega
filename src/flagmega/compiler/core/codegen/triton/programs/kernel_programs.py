@@ -21,6 +21,9 @@ from flagmega.compiler.core.codegen.triton.families.platforms.nvidia.sm120.proje
 from flagmega.compiler.core.codegen.triton.families.platforms.nvidia.sm120.projection_geometry import (
     nvfp4_gemv_task_geometry as nvfp4_gemv_task_geometry,
 )
+from flagmega.compiler.core.codegen.triton.programs.projection.program_phases import (
+    _prune_unused_ascend_arguments as _prune_unused_ascend_arguments,
+)
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError
 from flagmega.ir.formats.block_formats import Q5_V4_SPLIT_GEOMETRIES as Q5_V4_SPLIT_GEOMETRIES
 from flagmega.ir.formats.block_formats import (
@@ -107,9 +110,13 @@ def describe_kernel_programs(module, plan, descriptor):
             for index, options in shared_expert_launch_options(module, launches, descriptor["runtime_binding"]).items():
                 launches[index].update(options)
         if descriptor.get("platform") == "ascend":
-            return _project_inline_f16_arguments(projected)
-        if module.metadata.get("nvidia_pdl"):
+            return _prune_unused_ascend_arguments(_project_inline_f16_arguments(projected))
+        if module.metadata.get("nvidia_pdl") or _can_enable_static_pdl(module, descriptor, projected):
             enable_bounded_pdl(projected)
+        from .structured.pdl import attach_device_ragged_state_advance, attach_pdl_norm_sum_sq
+
+        attach_device_ragged_state_advance(module, descriptor, projected)
+        attach_pdl_norm_sum_sq(module, descriptor, projected)
         return projected
     requested = module.metadata.get("kernel_program_partition")
     if raw is None:
@@ -126,6 +133,19 @@ def describe_kernel_programs(module, plan, descriptor):
     for program, launch in zip(projected["programs"], projected["kernels"], strict=True):
         launch.update(ascend_program_options(descriptor.get("platform"), program["render_calls"]))
     return projected
+
+
+def _can_enable_static_pdl(module, descriptor, projected):
+    if module.metadata.get("prefer_static_pdl") is not True:
+        return False
+    from flagmega.abi.programs.contracts import is_static_pdl_eligible, is_static_pdl_schedule
+
+    return (
+        is_static_pdl_eligible(
+            module.metadata, module.metadata.get("target_capability", {}), descriptor["runtime_binding"],
+        )
+        and is_static_pdl_schedule(projected["kernels"])
+    )
 
 
 def _overlap_compact_bank_stage(projected):

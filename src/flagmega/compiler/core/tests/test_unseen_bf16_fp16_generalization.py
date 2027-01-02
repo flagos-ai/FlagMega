@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Single-token ordinary execution and Tensor Cores for unseen dense shapes."""
 
+from dataclasses import replace
+
 from flagmega.compiler.core.codegen.triton.tests._program_sources import read_program_sources
 from tests.compiler_host import compiler_for_target
 
@@ -11,6 +13,7 @@ from flagmega import ir
 from flagmega.compiler.core.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.compiler.core.importer.blocks.attention import apply_rotary
+from flagmega.compiler.core.importer.core.ragged import RaggedBatch
 from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 from flagmega.compiler.targets import NvidiaSm89Target, NvidiaSm90Target, NvidiaSm120Target
 
@@ -31,10 +34,14 @@ def _prefill(dtype, width, tokens):
     return builder.build(entry="main")
 
 
-def _decode(dtype, width, *, norm_rope=False, fp32_attention=False):
+def _decode(dtype, width, *, norm_rope=False, fp32_attention=False, batch=None, silu_mode="fast"):
     dim, vocab = 64, 4096
     heads = width // dim
-    state_config = PagedAttentionStateConfig(1, 2, dim, block_size=64, num_blocks=8, cache_dtype=dtype)
+    tokens = batch.tokens if batch is not None else 1
+    state_config = PagedAttentionStateConfig(
+        1, 2, dim, block_size=64, num_blocks=8, cache_dtype=dtype,
+        **(batch.paged_options if batch is not None else {}),
+    )
     layout = ("seq", "head", "dim")
 
     class Decode(ir.Module):
@@ -46,7 +53,7 @@ def _decode(dtype, width, *, norm_rope=False, fp32_attention=False):
                 parameters.append(result)
                 return result
 
-            value = tensor("value", (1, width))
+            value = tensor("value", (tokens, width))
             state = self.input("state", state_config.ref_type, id="state")
             layer = ir.F.builtin.scalar_const(ir.tensor_type("int32", ()), 0)
             advance = ir.F.builtin.scalar_const(ir.tensor_type("bool", ()), True)
@@ -54,10 +61,10 @@ def _decode(dtype, width, *, norm_rope=False, fp32_attention=False):
             weights = tuple(tensor(f"{role}_weight", (width, count * dim))
                             for role, count in zip("qkv", (heads, 2, 2), strict=True))
             q, k, v = (ir.F.math.matmul(norm, weight) for weight in weights)
-            q, k, v = tuple(ir.F.tensors.reshape(x, (1, count, dim))
+            q, k, v = tuple(ir.F.tensors.reshape(x, (tokens, count, dim))
                             for x, count in zip((q, k, v), (heads, 2, 2), strict=True))
-            cos = tensor("cos", (1, 1, dim))
-            sin = tensor("sin", (1, 1, dim))
+            cos = tensor("cos", (tokens, 1, dim))
+            sin = tensor("sin", (tokens, 1, dim))
             if norm_rope:
                 q = ir.F.nn.rms_norm(q, tensor("q_norm_weight", (dim,)), epsilon=1e-5)
                 k = ir.F.nn.rms_norm(k, tensor("k_norm_weight", (dim,)), epsilon=1e-5)
@@ -69,22 +76,23 @@ def _decode(dtype, width, *, norm_rope=False, fp32_attention=False):
             attention = ir.F.nn.paged_attention(q, state2, layer, layout=layout, scale=dim**-0.5, hidden_size=width, name="paged_attention")
             if fp32_attention:
                 attention = ir.F.tensors.cast(attention, dtype)
-            output = ir.F.math.matmul(ir.F.tensors.reshape(attention, (1, width)),
+            output = ir.F.math.matmul(ir.F.tensors.reshape(attention, (tokens, width)),
                                       tensor("output_weight", (width, width)), transpose_b=True, name="o_proj")
             residual = ir.F.math.add(output, value)
             norm = ir.F.nn.rms_norm(residual, tensor("post_norm_weight", (width,)), epsilon=1e-5, weight_bias=0.0)
-            gate = ir.F.math.matmul(norm, tensor("gate_weight", (width * 2, width)), transpose_b=True)
-            up = ir.F.math.matmul(norm, tensor("up_weight", (width * 2, width)), transpose_b=True)
-            glu = ir.F.math.mul(ir.F.math.silu(gate), up, name="glu")
+            gate = ir.F.math.matmul(norm, tensor("gate_weight", (width * 2, width)), transpose_b=True, name="gate_proj")
+            up = ir.F.math.matmul(norm, tensor("up_weight", (width * 2, width)), transpose_b=True, name="up_proj")
+            glu = ir.F.math.mul(ir.F.math.silu(gate, math_mode=silu_mode), up, name="glu")
             down = ir.F.math.matmul(glu, tensor("down_weight", (width, width * 2)), transpose_b=True, name="down_proj")
             logits = ir.F.math.matmul(down, tensor("lm_weight", (vocab, width)), transpose_b=True,
                                        output_data_type=ir.DType.FLOAT32, name="logits")
             token = ir.F.nn.greedy_sample(logits, name="token")
             self.function("main", (state, *parameters), (logits, token, state2))
 
-    return Decode(dialect="high_level", stage="imported", entry="main",
-                  metadata={"scope": "text-decoder", "hidden_size": width,
-                            "tokens_per_call": 1}).build()
+    metadata = {"scope": "text-decoder", "hidden_size": width, "tokens_per_call": 1}
+    if batch is not None:
+        metadata["shape_bucket"] = batch.declaration(logits=False)
+    return Decode(dialect="high_level", stage="imported", entry="main", metadata=metadata).build()
 
 
 def test_sm90_rms_norm_and_rotary_reach_microkernel_selection(tmp_path):
@@ -112,6 +120,47 @@ def test_sm90_fp32_paged_attention_keeps_cooperative_decode(tmp_path):
     assert "ragged_paged_attention" in source
     assert "ordinary_split_kv" not in source
     compile(source, "generated_kernels.py", "exec")
+
+
+@pytest.mark.parametrize("silu_mode", ("fast", "accurate"))
+def test_sm90_singleton_ragged_bf16_decode_uses_programmatic_launch(tmp_path, silu_mode):
+    from flagmega.artifacts import load_artifact, write_artifact
+
+    source = _decode(ir.DType.BFLOAT16, 896, batch=RaggedBatch(1, 1), silu_mode=silu_mode)
+    module = Compiler().compile(source).module
+    ir.verify_module(module)
+    artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
+    manifest, _ = load_artifact(artifact)
+    kernels = manifest["codegen"]["kernels"]
+    assert kernels
+    assert all(kernel["launch_pdl"] and kernel["program_kind"] == "ordinary"
+               and not kernel["requires_grid_wide_sync"] for kernel in kernels)
+    assert any("paged_attention" in kernel["calls"] for kernel in kernels)
+    fused = any(spec["kernel"] == "dense_matmul_glu" and spec["variant"] == "split_n_gemv"
+                for spec in manifest["codegen"]["kernel_template_specs"])
+    projection_calls = {call for kernel in kernels for call in kernel["calls"]} & {"gate_proj", "up_proj"}
+    if silu_mode == "fast":
+        assert fused
+        assert any(kernel["calls"] == ["glu"] for kernel in kernels)
+        assert not projection_calls
+    else:
+        assert not fused
+        assert projection_calls == {"gate_proj", "up_proj"}
+    source = read_program_sources(artifact)
+    assert "griddepcontrol.wait" in source
+    assert "griddepcontrol.launch_dependents" in source
+
+
+def test_sm90_explicit_numerical_contract_keeps_original_execution_domain(tmp_path):
+    from flagmega.artifacts import load_artifact, write_artifact
+
+    source = _decode(ir.DType.BFLOAT16, 896, batch=RaggedBatch(1, 1))
+    source = replace(source, metadata={**source.metadata, "numerical_contract": "explicit-bf16-schedule"})
+    module = Compiler().compile(source).module
+    ir.verify_module(module)
+    artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
+    manifest, _ = load_artifact(artifact)
+    assert not any(kernel.get("launch_pdl") for kernel in manifest["codegen"]["kernels"])
 
 
 @pytest.mark.parametrize("query_shape", ((1, 3, 64), (1, 4, 32), (2, 4, 64)))
@@ -275,6 +324,23 @@ def test_sm90_float16_prefill_matches_torch(tmp_path):
         GeneratedTirCallGraphModule.run_into(runtime, *args)
         assert torch.isfinite(output).all()
         assert torch.nn.functional.cosine_similarity(output.float().flatten(), expected.flatten(), dim=0) >= 0.999
+
+
+def test_sm90_float16_decode_artifact_preserves_cast_dtype_and_local_tiles(tmp_path):
+    from flagmega.artifacts import load_artifact, write_artifact
+
+    source = _decode(ir.DType.FLOAT16, 896)
+    module = Compiler().compile(source).module
+    artifact = write_artifact(module, tmp_path / "decode-artifact", target="nvidia-sm90", emit_executable=True)
+    manifest, reloaded = load_artifact(artifact)
+    assert reloaded.semantic_hash == module.semantic_hash
+    package = manifest["codegen"]
+    residual = next(program for program in package["kernels"] if "n43.vectorized.compute" in program["calls"])
+    assert residual["grid"] == [1, 1, 1]
+    record = next(record for record in package["program_sources"] if residual["symbol"] in record["symbols"])
+    emitted = (artifact / record["source"]).read_text()
+    local_add = emitted.split("n43_vectorized_compute(block_local_data):", 1)[1].split("@triton.jit", 1)[0]
+    assert "for local_start in tl.range(0, 896, 256):" in local_add
 
 
 @pytest.mark.gpu

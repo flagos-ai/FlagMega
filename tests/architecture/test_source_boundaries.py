@@ -203,7 +203,7 @@ def test_op_categorized_directory_taxonomy():
     }
     assert not _has_live_files(SOURCE / "compiler/targets/nvidia/ops")
     assert contents("compiler/targets/nvidia/sm89") == (set(), {"__init__.py", "target.py"})
-    assert contents("compiler/targets/nvidia/sm90") == ({"passes"}, {"__init__.py", "target.py"})
+    assert contents("compiler/targets/nvidia/sm90") == ({"passes"}, {"__init__.py", "target.py", "decode_policy.py"})
     assert contents("compiler/targets/nvidia/sm120") == ({"passes"}, {"__init__.py", "target.py", "decode_policy.py"})
     assert contents("compiler/targets/nvidia/sm90/passes") == (set(), {"__init__.py"})
     assert contents("compiler/targets/nvidia/sm120/passes") == (set(), {"__init__.py"})

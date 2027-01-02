@@ -6,14 +6,13 @@ import subprocess
 import sys
 from importlib import import_module
 from importlib.util import resolve_name
-from pathlib import Path
 from types import ModuleType
 
 import pytest
 
 
 
-from tests.architecture.source_paths import REPO, SOURCE, _live_files_under
+from tests.architecture.source_paths import SOURCE, _live_files_under
 
 _PREEXISTING_IR_CALLABLE_EXPORTS = {"flagmega.ir.fusion", "flagmega.ir.types.data_type"}
 
@@ -117,7 +116,7 @@ def _isolated_xdg_cache(tmp_path, monkeypatch):
 
 @pytest.mark.requires_reflink
 def test_numerical_contract_matches_head_and_verifies_materialized_artifact(
-    _isolated_xdg_cache, tmp_path, monkeypatch, materialized_source_example,
+    _isolated_xdg_cache, tmp_path, monkeypatch,
 ):
     from flagmega.artifacts import write_artifact
     from flagmega.artifacts.readonly import materialized_source
@@ -129,9 +128,11 @@ def test_numerical_contract_matches_head_and_verifies_materialized_artifact(
         _verify_cli,
         _write_with_recorded_contract,
     )
+    from flagmega.artifacts.readonly.tests.test_materialized_source_rdata import create_example
 
     assert materialized_source.numerical_contract() == current_materialization_contract().to_data()
     assert materialized_source.numerical_contract()["schema"] == MATERIALIZATION_CONTRACT_SCHEMA
+    materialized_source_example = create_example(tmp_path / "source")
     checkpoint, _, current, source, _, _ = materialized_source_example
     canonical = tmp_path / "canonical-contract"
     write_artifact(current, canonical, target="nvidia-sm120", checkpoint=checkpoint, readonly_source=source)

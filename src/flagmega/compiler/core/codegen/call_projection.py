@@ -338,6 +338,37 @@ def _with_implementation_parameter_defaults(kernel_calls, defaults_by_implementa
     return tuple(result)
 
 
+def _with_readonly_weight_preloads(module, calls_by_function):
+    """Prove the caller closure of inputs considered for early weight loads."""
+    requested = any(call.get("parameters", {}).get("pdl_weight_preload")
+                    for calls in calls_by_function.values() for call in calls)
+    if not requested:
+        return calls_by_function
+
+    from flagmega.abi.memory.readonly_layout import readonly_roots
+    from flagmega.ir import verify_buffer_plan
+
+    plan = verify_buffer_plan(module)
+    readonly = {}
+    projected = {}
+    for name, calls in calls_by_function.items():
+        output = []
+        for call in calls:
+            if call.get("parameters", {}).get("pdl_weight_preload"):
+                roots = []
+                for field in call["inputs"]:
+                    for binding in field["buffers"]:
+                        actual = binding["actual"]
+                        if actual not in readonly:
+                            readonly[actual] = bool(readonly_roots(plan, plan.buffer_map[actual]))
+                        if readonly[actual]:
+                            roots.append(actual)
+                call = {**call, "readonly_inputs": tuple(roots)}
+            output.append(call)
+        projected[name] = tuple(output)
+    return projected
+
+
 def _project_kernel_calls(
     module,
     abi,
@@ -356,6 +387,7 @@ def _project_kernel_calls(
         )
         for name in function_names
     }
+    kernel_calls = _with_readonly_weight_preloads(module, kernel_calls)
     encoded_calls = {
         name: prepare_kernel_calls(
             kernel_calls[name],

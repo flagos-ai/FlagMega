@@ -79,6 +79,13 @@ architecture = "sm120"
 template = "kernels/attention/ragged_paged_attention/platforms/nvidia/sm120/flash.py.jinja"
 
 [[shared_templates]]
+family = "ragged_paged_attention"
+variant = "indexed_bounded"
+platform = "ascend"
+architecture = "c220"
+template = "kernels/attention/ragged_paged_attention/portable.py.jinja"
+
+[[shared_templates]]
 family = "gqa_decode_fused"
 variant = "sm120_fused"
 platform = "nvidia"
@@ -120,12 +127,14 @@ template = "kernels/attention/update_paged_attention_kv_cache/decode.py.jinja"
 path = "kernels/attention/rotary_positions/portable.py.jinja"
 kind = "native_call"
 header = "rotary_positions/portable platform=generic"
+guard = "cooperative_guard"
 module = "flagmega.compiler.ops.attention.codegen.triton.kernels.portable.rotary_positions"
 symbol = "rotary_positions_kernel"
 alias = "_rotary_positions_kernel"
 family = "rotary_positions"
 variant = "portable"
 use_kernel_decorator = true
+needs_mesh = true
 operands = ["positions", "cos", "sin", "rows"]
 optional_operands = { table = "cos" }
 kwargs = { WIDTH = "width", TILE = "tile", THETA = "theta", SCALE = "scale", ACCURATE = "accurate", HAS_TABLE = "has_table?False", POSITIONS_IN_TABLE = "positions_in_table?0", FREQUENCIES = "frequencies_tuple?()" }
@@ -189,6 +198,13 @@ variant = "sm120_fused"
 module = "flagmega.compiler.ops.attention.codegen.triton.kernels.platforms.nvidia.sm120.fused_decode"
 phases = { fused_single = "gqa_decode_fused_single_row", fused_multi = "gqa_decode_fused_multi_row", advance = "gqa_advance_seq_kernel" }
 header = "gqa_decode_fused/sm120_fused platform=nvidia architecture=sm120"
+
+[[shared_templates]]
+family = "cooperative_norm_rope"
+variant = "split_half"
+platform = "nvidia"
+architecture = "sm90"
+template = "kernels/attention/cooperative_norm_rope/platforms/nvidia/sm90/split_half.py.jinja"
 
 [[shared_templates]]
 family = "ragged_paged_attention"

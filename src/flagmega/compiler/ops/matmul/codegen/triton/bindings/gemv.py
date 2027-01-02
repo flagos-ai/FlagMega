@@ -233,6 +233,7 @@ def _dense_matmul_mma_call(raw) -> dict[str, object]:
         # tile up to the next power of two; m_mask (< m_active_extent) drops the
         # padding rows on load and store, so results are unaffected.
         "local_m_padded": local_m_padded,
+        "ordered_mma": raw["semantic_attrs"].get("reduction_order") == "mma_k16",
         "block_m": block_m,
         "local_k_capacity": local_k,
         "local_n_capacity": local_n,
@@ -251,13 +252,17 @@ def _dense_matmul_mma_call(raw) -> dict[str, object]:
     }
 
 
-def _split_n_gemv_call(raw):
+def _split_n_gemv_call(raw, *, operands=None):
     from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
     glu = raw["family"] == "dense_matmul_glu"
-    lhs = _buffer(raw, "inputs", "value" if glu else "lhs")
-    rhs = _buffer(raw, "inputs", "gate_weight" if glu else "rhs")
-    result = _buffer(raw, "outputs", "result")
+    if operands is None:
+        lhs = _buffer(raw, "inputs", "value" if glu else "lhs")
+        rhs = _buffer(raw, "inputs", "gate_weight" if glu else "rhs")
+        result = _buffer(raw, "outputs", "result")
+        up = _buffer(raw, "inputs", "up_weight") if glu else None
+    else:
+        lhs, rhs, up, result = operands
     lhs_abi, rhs_abi, result_abi = (value["abi"] for value in (lhs, rhs, result))
     source = _scalar_last_axis_domain(lhs_abi, "_fm_k", owner="Split-N GEMV lhs")
     output = _scalar_last_axis_domain(result_abi, "_fm_n", owner="Split-N GEMV result")
@@ -291,7 +296,7 @@ def _split_n_gemv_call(raw):
     )
     epilogue = {}
     if glu:
-        up = _buffer(raw, "inputs", "up_weight")
+        assert up is not None
         if (_static_shape(up["abi"], "logical_shape") != (n, k)
                 or up["abi"]["scalar_dtype"] != rhs_abi["scalar_dtype"]):
             raise CodegenError("Split-N GLU requires matching gate and up weights.")
@@ -305,6 +310,25 @@ def _split_n_gemv_call(raw):
             "gate_clamp_max": attrs.get("gate_clamp_max"),
             "up_clamp": attrs.get("up_clamp"),
         }
+        if (
+            params.get("pdl_weight_preload") == 2 and k == 2048 and tile_n in (8, 16) and block_k == 256
+            and params["compute_num_warps"] == 8 and n % tile_n == 0
+            and attrs.get("round_activation", True)
+            and attrs.get("gate_clamp_max") is None and attrs.get("up_clamp") is None
+            and all(weight["actual"] in raw.get("readonly_inputs", ()) for weight in (rhs, up))
+        ):
+            dense_rows = ((lhs, (1, k)), (rhs, (n, k)), (up, (n, k)), (result, (1, n)))
+            if all(
+                tuple(buffer["abi"]["local_capacity_shape"]) == shape
+                and tuple(buffer["abi"]["scalar_storage_strides"]) == (shape[-1], 1)
+                and buffer["abi"].get("scalar_dtype") == "bfloat16"
+                and buffer["abi"].get("owner_count") == 1
+                and buffer["abi"].get("coordinate_space") == "canonical_global"
+                and tuple(buffer["abi"].get("logical_coordinate_expressions", ())) == ("local_coord_0", "local_coord_1")
+                and int(buffer["abi"].get("alignment_bytes", 1)) >= 16
+                for buffer, shape in dense_rows
+            ):
+                epilogue.update(handles_pdl=True, pipelined_dense_glu=True, readonly_pdl_prefetch=True)
     return {
         **epilogue,
         "weight_offset_2d": weight_offset_2d,

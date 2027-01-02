@@ -116,6 +116,46 @@ def device_info(torch, target):
     }
 
 
+def profile_decode(runtime, input_ids, state, logits, next_token):
+    from flagmega.optimize.telemetry.profile.backend import _TorchBackend, _profiler_rows
+
+    backend = _TorchBackend(str(input_ids.device))
+    calls = {
+        spec["entry_symbol"]: spec["calls"]
+        for spec in runtime.codegen.get("kernels", ()) if "entry_symbol" in spec
+    }
+    report = {
+        "runtime": type(runtime).__name__,
+        "host_graphs": len(getattr(runtime, "_cuda_graphs", ())),
+        "step_graphs": runtime.captured_graph_count,
+        "prepared_kernels": len(runtime._prepared),
+    }
+    print(f"Qwen4 device graph state {json.dumps(report)}", file=sys.stderr, flush=True)
+    modes = [("default", True)]
+    if backend.device.type == "cuda" or report["host_graphs"]:
+        modes.append(("eager", False))
+    for name, capture_graph in modes:
+        token, context = int(input_ids.item()), state.length
+        with backend.profiler() as profiler:
+            start = time.perf_counter()
+            runtime.run_into(logits, next_token, input_ids, state, capture_graph=capture_graph)
+            input_ids.copy_(next_token.reshape_as(input_ids))
+            backend.synchronize()
+            profiled_wall_ms = (time.perf_counter() - start) * 1000
+        rows = _profiler_rows(profiler)
+        report[name] = {
+            "input_token": token,
+            "context_tokens": context,
+            "profiled_wall_ms": profiled_wall_ms,
+            "device_ms": sum(row["device_ms"] for row in rows),
+            "top_entries": [
+                {**row, "logical_calls": calls.get(row["name"], ())}
+                for row in sorted(rows, key=lambda row: row["device_ms"], reverse=True)[:12]
+            ],
+        }
+    return report
+
+
 def decode(artifact, mode, target):
     import torch
     from flagmega.runtime import load
@@ -137,16 +177,26 @@ def decode(artifact, mode, target):
 
         if mode == "check":
             for index in range(CONTEXT + STEPS):
+                # Detect unwritten logit columns even when pooled storage is finite.
+                logits.fill_(float("nan"))
                 step()
                 if not torch.isfinite(logits).all().item():
                     raise RuntimeError(f"Non-finite Qwen4 logits at token {index + 1}.")
                 if not torch.equal(input_ids, logits.argmax(dim=-1)):
                     raise RuntimeError(f"Qwen4 greedy decode disagrees with logits at token {index + 1}.")
+            if target == "ascend-910":
+                try:
+                    report = profile_decode(runtime, input_ids, state, logits, next_token)
+                    print(f"Qwen4 NPU decode profile {json.dumps(report)}", file=sys.stderr, flush=True)
+                except Exception as error:
+                    print(f"Qwen4 NPU decode profile unavailable ({error}).", file=sys.stderr, flush=True)
             return CONTEXT + STEPS
 
         for _ in range(CONTEXT):
             step()
         accelerator.synchronize()
+        if mode == "profile":
+            return profile_decode(runtime, input_ids, state, logits, next_token)
         start = time.perf_counter()
         for _ in range(STEPS):
             step()
@@ -157,7 +207,7 @@ def decode(artifact, mode, target):
 def run_sample(artifact, mode, target):
     command = [sys.executable, "-m", "tests.integration.qwen4.performance_gate",
                "--artifact", str(artifact), "--mode", mode, "--target", target]
-    result = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+    result = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=180 if mode == "profile" else None)
     if result.returncode:
         print(result.stdout, file=sys.stderr, end="")
         raise SystemExit(result.returncode)
@@ -254,6 +304,12 @@ def run_gate(args, work):
             "max_slowdown": MAX_SLOWDOWN,
         }) + "\n", encoding="utf-8")
     if candidate_median > reference_median * (1 + MAX_SLOWDOWN):
+        if args.target == "nvidia-sm90":
+            try:
+                diagnostics = run_sample(work / "artifact", "profile", args.target)
+                print(f"Qwen4 CUDA regression profile {json.dumps(diagnostics)}", flush=True)
+            except (Exception, SystemExit) as error:
+                print(f"Qwen4 CUDA regression profile unavailable ({error}).", flush=True)
         raise SystemExit("Qwen4 decode performance regressed.")
 
 
@@ -267,7 +323,7 @@ def main():
     parser.add_argument("--candidate-revision")
     parser.add_argument("--candidate-flagmega")
     parser.add_argument("--artifact", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--mode", choices=("check", "measure"), help=argparse.SUPPRESS)
+    parser.add_argument("--mode", choices=("check", "measure", "profile"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.artifact and args.mode:
         print(json.dumps(decode(args.artifact, args.mode, args.target)), flush=True)

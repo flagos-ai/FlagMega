@@ -3,6 +3,41 @@
 # ascend/c220 implementations and schedule rules for moe operators.
 
 [[implementations]]
+family = "grouped_matmul"
+variant = "c220_q4_0_gemv"
+parameters = { tile_n = 32, compute_num_warps = 1, lane_fold_k_min = 512, lane_fold_k_max = 2048 }
+contract = { kernel_scheme = "q4_0_fp32", weight_encoding = "q4_0", k_alignment = 32, vector_core_work_distribution = true }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "routed_bank_gate_up"
+variant = "c220_q4_0_planar"
+priority = 305
+standalone_tasks = true
+fusion_kinds = ["routed_bank_gate_up"]
+parameters = { tile_n = 64, compute_num_warps = 1 }
+contract = { weight_encoding = "q4_0", vector_core_work_distribution = true }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }
+
+[[implementations]]
+family = "routed_bank_down"
+variant = "c220_q4_0_planar"
+priority = 305
+standalone_tasks = true
+fusion_kinds = ["routed_bank_down"]
+parameters = { tile_n = 64, compute_num_warps = 1 }
+contract = { weight_encoding = "q4_0", vector_core_work_distribution = true }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }
+
+[[fusion_rules]]
+pattern = "routed_moe_mlp"
+action = "prefer"
+dtype = "float32"
+m_range = [1, 8]
+max_region_ops = 112
+rationale = "Fuse singleton Q4_0 routed gate/up/SiLU and routed down/combine reductions across Ascend C220 vector cores"
+
+[[implementations]]
 id = "tir.routed_bank_gate_up.q4_0_planar_buffered_split_k"
 family = "routed_bank_gate_up"
 variant = "q4_0_planar"

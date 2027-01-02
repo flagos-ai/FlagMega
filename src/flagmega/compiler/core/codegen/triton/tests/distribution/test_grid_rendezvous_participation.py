@@ -47,17 +47,14 @@ def test_internal_grid_rendezvous_retains_every_block_in_selected_chips(barriers
         assert actual.count("== 1") == len(axes)
 
 
-def _run_cache_pipeline(directory, schedule):
+def _compile_cache_pipeline(directory, schedule):
     from dataclasses import replace
 
-    import torch
-    from flagmega.artifacts import write_artifact
+    from flagmega.artifacts import load_artifact, write_artifact
     from flagmega.compiler import Compiler
-    from flagmega.compiler.core.evaluator import PagedAttentionStateConfig, create_paged_attention_state
-    from flagmega.runtime import load
-    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime as GeneratedTirCallGraphModule
+    from flagmega.compiler.core.evaluator import PagedAttentionStateConfig
+    from flagmega.compiler.targets import NvidiaSm90Target
 
-    torch.set_num_threads(4)
     mesh = fm.Placement((8, 16), "yx", "bb")
     config = PagedAttentionStateConfig(1, 1, 32)
 
@@ -86,26 +83,38 @@ def _run_cache_pipeline(directory, schedule):
                 )
                 for name in ("q", "c", "w", "topk")
             }
-            pair = fm.F.tensors.reshape(fm.F.tensors.concat(values["c"], values["c"], axis=1), (1, 1, 64))
+            slots = fm.F.tensors.reshape(values["c"], (1, 1, 32))
             layer = fm.F.builtin.scalar_const(fm.tensor_type("int32", ()), 0)
             advance = fm.F.builtin.scalar_const(fm.tensor_type("bool", ()), True)
-            state = fm.F.nn.update_paged_attention_kv_cache_pair(pair, raw["state"], layer, advance,
-                                                                 layout=("seq", "head", "dim"))
-            attrs = {"qk_head_dim": 16, "value_head_dim": 16, "latent_dim": 32}
-            ql = fm.F.nn.mla_projection(values["q"], values["w"], fm.F.builtin.none(), direction="absorb_query",
-                                        **attrs)
-            latent = fm.F.nn.dsa_paged_attention(
+            no_advance = fm.F.builtin.scalar_const(fm.tensor_type("bool", ()), False)
+            layout = ("seq", "head", "dim")
+            state = fm.F.nn.update_paged_attention_kv_cache(
+                slots, raw["state"], layer, no_advance, cache_kind="key", layout=layout, name="cache_key",
+            )
+            state = fm.F.nn.update_paged_attention_kv_cache(
+                slots, state, layer, advance, cache_kind="value", layout=layout, name="cache_value",
+            )
+            weights = fm.F.tensors.reshape(values["w"], (2, 32, 32))
+            keys = fm.F.tensors.slice(weights, starts=(0,), ends=(16,), axes=(1,))
+            query = fm.F.tensors.reshape(values["q"], (2, 16, 1))
+            query = fm.F.tensors.broadcast_to(query, shape=(2, 16, 32))
+            ql = fm.F.tensors.reshape(fm.F.math.reduce_sum(fm.F.math.mul(query, keys), axes=(1,)), (1, 2, 32))
+            latent = fm.F.nn.paged_attention(
                 ql,
-                values["topk"],
                 state,
                 layer,
+                values["topk"],
                 scale=0.25,
-                layout=("seq", "head", "dim"),
+                layout=layout,
                 hidden_size=64,
                 probability_rounding="online_bf16",
+                name="latent_attention",
             )
-            context = fm.F.nn.mla_projection(latent, values["w"], fm.F.builtin.none(), direction="expand_value",
-                                             **attrs)
+            value_weights = fm.F.tensors.slice(weights, starts=(16,), ends=(32,), axes=(1,))
+            latent = fm.F.tensors.reshape(latent, (2, 1, 32))
+            latent = fm.F.tensors.broadcast_to(latent, shape=(2, 16, 32))
+            products = fm.F.math.mul(latent, value_weights)
+            context = fm.F.tensors.reshape(fm.F.math.reduce_sum(products, axes=(2,)), (1, 2, 16))
             context = fm.F.distributed.force_boxing(context, fm.logical_type(context.type))
             split = fm.DistributedType(kinds["sentinel"], (fm.SBP.split_contiguous((0, 1), 1), ), mesh)
             local = fm.F.distributed.force_boxing(raw["sentinel"], split)
@@ -119,19 +128,50 @@ def _run_cache_pipeline(directory, schedule):
         metadata={"auto_distribution": {"placement": mesh.to_data()}},
     ).build()
     compiler = Compiler()
-    if schedule == "bf16_mma":
-        from flagmega.compiler.targets import NvidiaSm90Target
-
-        base = compiler.target.triton_implementation_model
-        catalog = replace(
-            base,
-            implementations=tuple(
-                replace(value, parameters={**value.parameters, "decode_schedule": schedule, "compute_num_warps": 8}
-                        ) if value.id == "tir.dsa_paged_attention.decode" else value for value in base.implementations),
-        )
-        compiler = compiler_for_target(NvidiaSm90Target(triton_implementation_model=catalog), compiler.options)
+    variant = "indexed_mma" if schedule == "bf16_mma" else "indexed"
+    base = compiler.target.triton_implementation_model
+    catalog = replace(
+        base,
+        implementations=tuple(
+            impl for impl in base.implementations
+            if impl.family != "ragged_paged_attention"
+            or impl.variant not in ("indexed", "indexed_mma",)
+            or impl.variant == variant
+        ),
+    )
+    compiler = compiler_for_target(NvidiaSm90Target(triton_implementation_model=catalog), compiler.options)
     compiled = compiler.compile(source).module
     artifact = write_artifact(compiled, directory / "artifact", target="nvidia-sm90", emit_executable=True)
+    manifest, _ = load_artifact(artifact)
+    codegen = manifest["codegen"]
+    assert codegen["grid"] == [128, 1, 1]
+    events = codegen["entry_events"]
+    updates = [event for event in events if event.get("call") in {"cache_key", "cache_value"}]
+    assert {event["call"] for event in updates} == {"cache_key", "cache_value"}
+    assert all(event["execution_kind"] == "synchronized_local" and event["participation_active"] == "True"
+               for event in updates)
+    assert any(event["kind"] == "barrier" and event["scope"] == "grid"
+               and event["before"] == "latent_attention"
+               and any(physical["physical_id"].endswith("state.kv_caches") for physical in event["ranges"])
+               for event in events)
+    assert any(item["kernel"] == "ragged_paged_attention" and item["variant"] == variant
+               for item in manifest["codegen"]["kernel_template_specs"])
+    return compiled, artifact, config
+
+
+@pytest.mark.parametrize("schedule", ["simt", "bf16_mma"])
+def test_cache_pipeline_preserves_grid_rendezvous_in_artifact(tmp_path, schedule):
+    _compile_cache_pipeline(tmp_path, schedule)
+
+
+def _run_cache_pipeline(directory, schedule):
+    import torch
+    from flagmega.compiler.core.evaluator import create_paged_attention_state
+    from flagmega.runtime import load
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime
+
+    torch.set_num_threads(4)
+    compiled, artifact, config = _compile_cache_pipeline(directory, schedule)
     runtime = load(artifact, device="cuda:0")
     state = create_paged_attention_state(config, device="cuda")
     state.seq_lens.fill_(1)
@@ -162,15 +202,17 @@ def _run_cache_pipeline(directory, schedule):
         buffers[ids[0]] = output
     args = tuple(buffers[spec["buffer"]] for spec in runtime.external_arguments)
     try:
-        GeneratedTirCallGraphModule.prepare(runtime, *args)
-        print(runtime.resource_report, flush=True)
-        GeneratedTirCallGraphModule.run_into(runtime, *args)
+        TritonCallGraphRuntime.prepare(runtime, *args)
+        reports = runtime.resource_report
+        print(reports, flush=True)
+        TritonCallGraphRuntime.run_into(runtime, *args)
         torch.cuda.synchronize()
         torch.testing.assert_close(context, torch.full_like(context, 48), rtol=0, atol=0)
         torch.testing.assert_close(aux, values["sentinel"] * 2, rtol=0, atol=0)
         assert state.seq_lens.item() == 2
-        assert runtime.resource_report["grid"] == [128, 1, 1]
-        assert runtime.resource_report["spill_bytes"] == 0
+        reports = (reports,) if isinstance(reports, dict) else reports
+        assert any(report["grid"] == [128, 1, 1] and report["cooperative_grid"] for report in reports)
+        assert all(report["spill_bytes"] == 0 for report in reports)
     finally:
         runtime.close()
 
@@ -183,9 +225,10 @@ def test_exclusive_cache_update_rendezvous_then_latent_attention(tmp_path, sched
     # Bound the child lifetime: the regression was a device barrier deadlock.
     result = subprocess.run(
         [
-            sys.executable, "-m", "flagmega.compiler.core.codegen.triton.tests.distribution.test_grid_rendezvous_participation",
-            str(tmp_path), schedule
+            sys.executable, "-c", "import runpy, sys; runpy.run_path(sys.argv.pop(1), run_name='__main__')",
+            str(Path(__file__).resolve()), str(tmp_path), schedule
         ],
+        cwd=Path(__file__).resolve().parents[8],
         env=dict(os.environ, OMP_NUM_THREADS="4", MKL_NUM_THREADS="4"),
         capture_output=True,
         text=True,

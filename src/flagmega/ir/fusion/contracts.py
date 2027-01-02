@@ -13,7 +13,8 @@ from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types.distributed_inference import tensor_of
 
 ELEMENTWISE_OP_NAMES = frozenset({
-    "math.add", "math.clamp", "math.mul", "math.div", "math.exp", "math.scale", "math.sigmoid", "math.silu", "nn.elu",
+    "math.add", "math.clamp", "math.mul", "math.div", "math.exp", "math.rsqrt", "math.scale", "math.sigmoid",
+    "math.silu", "nn.elu",
     "math.vectorized_binary", "math.vectorized_unary", "tensors.cast"})
 
 POINTWISE_OPS = frozenset(

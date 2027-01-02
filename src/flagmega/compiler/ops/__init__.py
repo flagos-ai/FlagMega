@@ -145,15 +145,15 @@ def ensure_distributed_providers_loaded() -> tuple[ModuleType, ...]:
 
 
 def ensure_fusion_matchers_loaded() -> tuple[ModuleType, ...]:
-    """Discover and import every high-level fusion matcher module under ``compiler/ops/fused/``."""
+    """Discover and import high-level fusion matcher modules in the fused op domain."""
     fused_dir = _OPS_ROOT / "fused"
-    if not fused_dir.is_dir():
-        return ()
     modules: list[ModuleType] = []
-    for path in sorted(fused_dir.glob("fuse_*.py")):
-        if path.stem == "fuse_regions":
+    for path in sorted(fused_dir.rglob("fuse_*.py")):
+        relative = path.relative_to(fused_dir)
+        if path.stem == "fuse_regions" or any(part in {"codegen", "tests"} for part in relative.parts[:-1]):
             continue
-        modules.append(import_module(f"{__name__}.fused.{path.stem}"))
+        dotted = ".".join(relative.with_suffix("").parts)
+        modules.append(import_module(f"{__name__}.fused.{dotted}"))
     return tuple(modules)
 
 

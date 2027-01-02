@@ -257,6 +257,22 @@ def test_qwen4_packed_projections_select_q8_1_activations(split_checkpoint):
     assert all(node.attrs.get("activation_quantization") == expected[encoding] for node, encoding in projections)
 
 
+def test_qwen4_gguf_reuses_combined_gdn_gate_projection(split_checkpoint):
+    graph = import_model(GGUFCheckpoint(split_checkpoint[0][0]))
+    [recurrent] = [node for node in graph.nodes if node.op == "nn.gated_delta_net"]
+    beta, decay = (graph.node_map[value] for value in recurrent.inputs[4:6])
+    assert beta.op == decay.op == "tensors.slice"
+    assert beta.inputs == decay.inputs
+    joint = graph.node_map[beta.inputs[0]]
+    assert joint.op == "math.matmul"
+    assert joint.type.dtype == DType.FLOAT32
+    assert joint.attrs["activation_quantization"] == "ggml_q8_1_fp32"
+    assert graph.node_map[joint.inputs[1]].attrs["native_encoding"] == "IQ4_XS"
+    width = recurrent.attrs["num_value_heads"]
+    assert beta.attrs["starts"] == (0,) and beta.attrs["ends"] == (width,)
+    assert decay.attrs["starts"] == (width,)
+
+
 def test_qwen4_gguf_preserves_reference_activation_types(split_checkpoint):
     checkpoint = GGUFCheckpoint(split_checkpoint[0][0])
     graph = import_model(checkpoint)

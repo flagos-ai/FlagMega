@@ -53,12 +53,8 @@ def {{ call.symbol }}({{ call.signature }}):
     local_start = tl.program_id(0) * {{ call.tile }}
 {% elif call.task_partition is defined and tasks_per_owner | default(1) > 1 %}
     for local_start in tl.range(_flagmega_task_index * {{ call.tile }}, {{ call.active_elements | default(call.local_capacity) }}, {{ tasks_per_owner * call.tile }}):
-{% elif call.task_launch_recipe | default(none) %}
-{% if call.task_launch_recipe.program_kind == 'persistent' %}
+{% elif call.task_launch_recipe | default(none) and not (call.cta_private_frame | default(false)) %}
     for local_start in tl.range(tl.program_id(0) * {{ call.tile }}, {{ call.active_elements | default(call.local_capacity) }}, tl.num_programs(0) * {{ call.tile }}):
-{% else %}
-    for local_start in tl.range(tl.program_id(0) * {{ call.tile }}, (tl.program_id(0) + 1) * {{ call.tile }}, {{ call.tile }}):
-{% endif %}
 {% elif triton_emit_task_loop | default(false) and tasks_per_owner | default(1) > 1 %}
     for local_start in tl.range(_flagmega_task_index.to(tl.int32) * {{ call.tile }}, {{ call.active_elements | default(call.local_capacity) }}, {{ tasks_per_owner * call.tile }}):
 {% else %}

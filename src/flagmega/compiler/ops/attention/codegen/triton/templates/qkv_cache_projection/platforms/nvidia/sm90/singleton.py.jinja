@@ -1,0 +1,229 @@
+# flagmega-kernel: qkv_cache_projection/singleton platform=nvidia/sm90
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+
+{% import "entrypoints/platforms/nvidia/launch_helpers.py.jinja" as pdl %}
+{% if handles_pdl | default(false) and render_calls | selectattr("pipelined_qkv_weights", "defined") | selectattr("pipelined_qkv_weights") | list %}
+from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.nvidia.sm90.dense_glu_pdl import (
+    _load_weight as _qkv_load_weight,
+)
+{% endif %}
+
+{% macro load_reg_norm_x(call, col_expr, indent) %}
+{{ indent }}_xv = tl.load({{ call.hidden }} + ({{ col_expr }}), eviction_policy="evict_last").to(tl.float32)
+{% if call.norm_weight_bias == "0.0" %}
+{{ indent }}_nw = tl.load({{ call.norm_scale }} + ({{ col_expr }}), eviction_policy="evict_last").to(tl.float32)
+{% else %}
+{{ indent }}_nw = (tl.load({{ call.norm_scale }} + ({{ col_expr }}), eviction_policy="evict_last").to(tl.float32) + {{ call.norm_weight_bias }}).to(tl.bfloat16).to(tl.float32)
+{% endif %}
+{{ indent }}x = tle.gpu.set_layout((((_xv * inverse_rms).to(tl.bfloat16).to(tl.float32) * _nw).to(tl.bfloat16).to(tl.float32))[None, :], weight_layout)
+{% endmacro %}
+
+{% macro project_chunk(call, indent) %}
+{{ indent }}x = tle.gpu.set_layout(tl.load(shared + column + (chunk - 1) * K_TILE)[None, :], weight_layout).to(tl.float32)
+{{ indent }}next0 = _qkv_load_weight(weight, first_row, columns + chunk * K_TILE, {{ call.hidden_size }}, weight_layout)
+{{ indent }}acc0 = tl.fma(x, pending0.to(tl.float32), acc0)
+{{ indent }}pending0 = next0
+{{ indent }}next1 = _qkv_load_weight(weight, second_row, columns + chunk * K_TILE, {{ call.hidden_size }}, weight_layout)
+{{ indent }}acc1 = tl.fma(x, pending1.to(tl.float32), acc1)
+{{ indent }}pending1 = next1
+{% endmacro %}
+
+{% for call in render_calls if call.family == "qkv_cache_projection" and call.variant == "singleton" %}
+{% set pipelined = (handles_pdl | default(false)) and (call.pipelined_qkv_weights | default(false)) %}
+{% set sharded_reg_norm = pipelined and (call.sum_sq_ptr is defined) %}
+{{ entry.kernel_decorator(call, prefer_inline=(launch_pdl | default(false))) }}
+def {{ call.symbol }}({{ call.signature }}):
+    HALF: tl.constexpr = {{ call.head_dim // 2 }}
+    Q_PAIRS: tl.constexpr = {{ call.query_heads }} * HALF
+    KV_PAIRS: tl.constexpr = {{ call.kv_heads }} * HALF
+    K_TILE: tl.constexpr = {{ call.block_k }}
+    PAIR_TILE: tl.constexpr = {{ call.tile_pairs }}
+    pid = tl.program_id(0)
+    q_section = pid < Q_PAIRS // PAIR_TILE
+    k_section = pid < (Q_PAIRS + KV_PAIRS) // PAIR_TILE
+    section_base = tl.where(q_section, 0, tl.where(k_section, Q_PAIRS, Q_PAIRS + KV_PAIRS))
+{% if pipelined %}
+    weight_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 8], [1, 32], [{{ num_warps }}, 1], [1, 0])
+    pair_layout: tl.constexpr = tle.gpu.SlicedEncoding(1, weight_layout)
+    column_layout: tl.constexpr = tle.gpu.SlicedEncoding(0, weight_layout)
+    pair = pid * PAIR_TILE - section_base + tle.gpu.set_layout(tl.arange(0, PAIR_TILE), pair_layout)
+{% else %}
+    pair = pid * PAIR_TILE - section_base + tl.arange(0, PAIR_TILE)
+{% endif %}
+    head = pair // HALF
+    d = pair % HALF
+    row = head * (2 * HALF) + d
+
+    weight = tl.where(q_section, {{ call.q_weight }}, tl.where(k_section, {{ call.k_weight }}, {{ call.v_weight }}))
+{% if sharded_reg_norm %}
+{% set preloads = call.pipelined_qkv_weights %}
+    STEPS: tl.constexpr = {{ call.hidden_size // call.block_k }}
+    RELEASE_STEP: tl.constexpr = max({{ preloads }}, STEPS // 2)
+    column = tle.gpu.set_layout(tl.arange(0, K_TILE), column_layout)
+    columns = tle.gpu.set_layout(column[None, :], weight_layout)
+    first_row = tle.gpu.set_layout(row[:, None], weight_layout)
+    second_row = first_row + HALF
+{% for stripe in range(preloads) %}
+    preload0_{{ stripe }} = _qkv_load_weight(weight, first_row, columns + {{ stripe }} * K_TILE, {{ call.hidden_size }}, weight_layout)
+    preload1_{{ stripe }} = _qkv_load_weight(weight, second_row, columns + {{ stripe }} * K_TILE, {{ call.hidden_size }}, weight_layout)
+{% endfor %}
+{{ pdl.wait() }}
+    shard_layout: tl.constexpr = tle.gpu.BlockEncoding([1], [32], [{{ num_warps }}], [0])
+    shard = tle.gpu.set_layout(tl.arange(0, 32), shard_layout)
+    sum_sq = tl.sum(tl.load({{ call.sum_sq_ptr }} + shard, eviction_policy="evict_last"), 0)
+    inverse_rms = tl.rsqrt(sum_sq / {{ call.hidden_size }} + {{ call.norm_epsilon }})
+    acc0 = tle.gpu.set_layout(tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32), weight_layout)
+    acc1 = tle.gpu.set_layout(tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32), weight_layout)
+{% if (call.hidden_size // call.block_k == 4) and (preloads == 2) %}
+{{ load_reg_norm_x(call, "column", "    ") }}
+    acc0 = tl.fma(x, preload0_0.to(tl.float32), acc0)
+    acc1 = tl.fma(x, preload1_0.to(tl.float32), acc1)
+    w0_2 = _qkv_load_weight(weight, first_row, columns + 2 * K_TILE, {{ call.hidden_size }}, weight_layout)
+    w1_2 = _qkv_load_weight(weight, second_row, columns + 2 * K_TILE, {{ call.hidden_size }}, weight_layout)
+{{ load_reg_norm_x(call, "column + K_TILE", "    ") }}
+    acc0 = tl.fma(x, preload0_1.to(tl.float32), acc0)
+    acc1 = tl.fma(x, preload1_1.to(tl.float32), acc1)
+{{ pdl.launch_dependents() }}
+    w0_3 = _qkv_load_weight(weight, first_row, columns + 3 * K_TILE, {{ call.hidden_size }}, weight_layout)
+    w1_3 = _qkv_load_weight(weight, second_row, columns + 3 * K_TILE, {{ call.hidden_size }}, weight_layout)
+{{ load_reg_norm_x(call, "column + 2 * K_TILE", "    ") }}
+    acc0 = tl.fma(x, w0_2.to(tl.float32), acc0)
+    acc1 = tl.fma(x, w1_2.to(tl.float32), acc1)
+{{ load_reg_norm_x(call, "column + 3 * K_TILE", "    ") }}
+    acc0 = tl.fma(x, w0_3.to(tl.float32), acc0)
+    acc1 = tl.fma(x, w1_3.to(tl.float32), acc1)
+{% else %}
+{% for stripe in range(preloads - 1) %}
+{{ load_reg_norm_x(call, "column + " ~ stripe ~ " * K_TILE", "    ") }}
+    acc0 = tl.fma(x, preload0_{{ stripe }}.to(tl.float32), acc0)
+    acc1 = tl.fma(x, preload1_{{ stripe }}.to(tl.float32), acc1)
+{% endfor %}
+    pending0 = preload0_{{ preloads - 1 }}
+    pending1 = preload1_{{ preloads - 1 }}
+    for chunk in tl.range({{ preloads }}, RELEASE_STEP, loop_unroll_factor=1):
+        next0 = _qkv_load_weight(weight, first_row, columns + chunk * K_TILE, {{ call.hidden_size }}, weight_layout)
+        next1 = _qkv_load_weight(weight, second_row, columns + chunk * K_TILE, {{ call.hidden_size }}, weight_layout)
+{{ load_reg_norm_x(call, "column + (chunk - 1) * K_TILE", "        ") }}
+        acc0 = tl.fma(x, pending0.to(tl.float32), acc0)
+        acc1 = tl.fma(x, pending1.to(tl.float32), acc1)
+        pending0 = next0
+        pending1 = next1
+{{ pdl.launch_dependents() }}
+    for chunk in tl.range(RELEASE_STEP, STEPS, loop_unroll_factor=1):
+        next0 = _qkv_load_weight(weight, first_row, columns + chunk * K_TILE, {{ call.hidden_size }}, weight_layout)
+        next1 = _qkv_load_weight(weight, second_row, columns + chunk * K_TILE, {{ call.hidden_size }}, weight_layout)
+{{ load_reg_norm_x(call, "column + (chunk - 1) * K_TILE", "        ") }}
+        acc0 = tl.fma(x, pending0.to(tl.float32), acc0)
+        acc1 = tl.fma(x, pending1.to(tl.float32), acc1)
+        pending0 = next0
+        pending1 = next1
+{{ load_reg_norm_x(call, "column + (STEPS - 1) * K_TILE", "    ") }}
+    acc0 = tl.fma(x, pending0.to(tl.float32), acc0)
+    acc1 = tl.fma(x, pending1.to(tl.float32), acc1)
+{% endif %}
+{% elif pipelined %}
+    norm_layout: tl.constexpr = tle.gpu.BlockEncoding([8], [32], [{{ num_warps }}], [0])
+    norm_lane = tle.gpu.set_layout(tl.arange(0, {{ call.norm_tile }}), norm_layout)
+    scale = (tl.load({{ call.norm_scale }} + ({{ call.norm_full_scale_offset }}), norm_lane < {{ call.hidden_size }}, other=0, eviction_policy="evict_last").to(tl.float32) + {{ call.norm_weight_bias }}).to(tl.bfloat16)
+    column = tle.gpu.set_layout(tl.arange(0, K_TILE), column_layout)
+    columns = tle.gpu.set_layout(column[None, :], weight_layout)
+    first_row = tle.gpu.set_layout(row[:, None], weight_layout)
+    second_row = first_row + HALF
+{% set preloads = call.pipelined_qkv_weights %}
+    # Only the captured projection weights and scale are independent of the producer.
+{% for stripe in range(preloads) %}
+    preload0_{{ stripe }} = _qkv_load_weight(weight, first_row, columns + {{ stripe }} * K_TILE, {{ call.hidden_size }}, weight_layout)
+    preload1_{{ stripe }} = _qkv_load_weight(weight, second_row, columns + {{ stripe }} * K_TILE, {{ call.hidden_size }}, weight_layout)
+{% endfor %}
+{{ pdl.wait() }}
+    raw_hidden = tl.load({{ call.hidden }} + ({{ call.norm_hidden_offset }}), norm_lane < {{ call.hidden_size }}, other=0, eviction_policy="evict_last").to(tl.float32)
+    inverse_rms = tl.rsqrt(tl.sum(raw_hidden * raw_hidden, 0) / {{ call.hidden_size }} + {{ call.norm_epsilon }})
+    normalized = ((raw_hidden * inverse_rms).to(tl.bfloat16) * scale).to(tl.bfloat16)
+    scratch = tle.gpu.alloc(({{ call.norm_tile }},), tl.bfloat16, nv_mma_shared_layout=False)
+    shared = tle.gpu.local_ptr(scratch, (0,))
+    tl.store(shared + norm_lane, normalized)
+    tl.debug_barrier()
+    STEPS: tl.constexpr = {{ call.hidden_size // call.block_k }}
+    RELEASE_STEP: tl.constexpr = max({{ preloads }}, STEPS // 2)
+    acc0 = tle.gpu.set_layout(tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32), weight_layout)
+    acc1 = tle.gpu.set_layout(tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32), weight_layout)
+{% for stripe in range(preloads - 1) %}
+    x = tle.gpu.set_layout(tl.load(shared + column + {{ stripe }} * K_TILE)[None, :], weight_layout).to(tl.float32)
+    acc0 = tl.fma(x, preload0_{{ stripe }}.to(tl.float32), acc0)
+    acc1 = tl.fma(x, preload1_{{ stripe }}.to(tl.float32), acc1)
+{% endfor %}
+    pending0 = preload0_{{ preloads - 1 }}
+    pending1 = preload1_{{ preloads - 1 }}
+    for chunk in tl.range({{ preloads }}, RELEASE_STEP, loop_unroll_factor=1):
+{{ project_chunk(call, "        ") }}
+{{ pdl.launch_dependents() }}
+    for chunk in tl.range(RELEASE_STEP, STEPS, loop_unroll_factor=1):
+{{ project_chunk(call, "        ") }}
+    x = tle.gpu.set_layout(tl.load(shared + column + (STEPS - 1) * K_TILE)[None, :], weight_layout).to(tl.float32)
+    acc0 = tl.fma(x, pending0.to(tl.float32), acc0)
+    acc1 = tl.fma(x, pending1.to(tl.float32), acc1)
+{% else %}
+    weight_row_stride = tl.where(q_section, {{ call.q_strides[0] }}, tl.where(k_section, {{ call.k_strides[0] }}, {{ call.v_strides[0] }}))
+    weight_k_stride = tl.where(q_section, {{ call.q_strides[1] }}, tl.where(k_section, {{ call.k_strides[1] }}, {{ call.v_strides[1] }}))
+    weight_row = weight + row[:, None] * weight_row_stride
+{% if call.norm_scale is defined %}
+    norm_layout: tl.constexpr = tle.gpu.BlockEncoding([8], [32], [{{ num_warps }}], [0])
+    norm_lane = tle.gpu.set_layout(tl.arange(0, {{ call.norm_tile }}), norm_layout)
+    scale = (tl.load({{ call.norm_scale }} + ({{ call.norm_full_scale_offset }}), norm_lane < {{ call.hidden_size }}, other=0).to(tl.float32) + {{ call.norm_weight_bias }}).to(tl.bfloat16)
+    raw_hidden = tl.load({{ call.hidden }} + ({{ call.norm_hidden_offset }}), norm_lane < {{ call.hidden_size }}, other=0).to(tl.float32)
+    inverse_rms = tl.rsqrt(tl.sum(raw_hidden * raw_hidden, 0) / {{ call.hidden_size }} + {{ call.norm_epsilon }})
+    normalized = ((raw_hidden * inverse_rms).to(tl.bfloat16) * scale).to(tl.bfloat16)
+    scratch = tle.gpu.alloc(({{ call.norm_tile }},), tl.bfloat16, nv_mma_shared_layout=False)
+    shared = tle.gpu.local_ptr(scratch, (0,))
+    tl.store(shared + norm_lane, normalized)
+    tl.debug_barrier()
+{% endif %}
+    acc0 = tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32)
+    acc1 = tl.full((PAIR_TILE, K_TILE), 0.0, tl.float32)
+    for chunk in tl.range(0, {{ call.hidden_size // call.block_k }}):
+        kk = chunk * K_TILE + tl.arange(0, K_TILE)
+{% if call.norm_scale is defined %}
+        x = tl.load(shared + kk).to(tl.float32)
+{% else %}
+        x = tl.load({{ call.hidden }} + ({{ call.hidden_offset }}), eviction_policy="evict_last").to(tl.float32)
+{% endif %}
+        w0 = tl.load(weight_row + kk[None, :] * weight_k_stride, eviction_policy="evict_first").to(tl.float32)
+        w1 = tl.load(weight_row + HALF * weight_row_stride + kk[None, :] * weight_k_stride, eviction_policy="evict_first").to(tl.float32)
+        acc0 = tl.fma(x[None, :], w0, acc0)
+        acc1 = tl.fma(x[None, :], w1, acc1)
+{% endif %}
+
+    # Match the materialized BF16 matmul rounding before the FP32 rotary math.
+    value0 = tl.sum(acc0, 1).to(tl.bfloat16)
+    value1 = tl.sum(acc1, 1).to(tl.bfloat16)
+{% if pipelined %}
+    out_pid = tl.inline_asm_elementwise("mov.u32 $0, %ctaid.x;", constraints="=r", args=[], dtype=tl.int32, is_pure=False, pack=1)
+    q_section = out_pid < Q_PAIRS // PAIR_TILE
+    k_section = out_pid < (Q_PAIRS + KV_PAIRS) // PAIR_TILE
+    section_base = tl.where(q_section, 0, tl.where(k_section, Q_PAIRS, Q_PAIRS + KV_PAIRS))
+    pair = out_pid * PAIR_TILE - section_base + tle.gpu.set_layout(tl.arange(0, PAIR_TILE), pair_layout)
+    head = pair // HALF
+    d = pair % HALF
+{% endif %}
+    if k_section:
+        cosine = tl.load({{ call.rope }} + ({{ call.rope_cos }}), eviction_policy="evict_last")
+        sine = tl.load({{ call.rope }} + ({{ call.rope_sin }}), eviction_policy="evict_last")
+        a = value0.to(tl.float32)
+        b = value1.to(tl.float32)
+        value0 = (a * cosine - b * sine).to(tl.bfloat16)
+        value1 = (b * cosine + a * sine).to(tl.bfloat16)
+
+    if q_section:
+        tl.store({{ call.query }} + ({{ call.query_offset0 }}), value0)
+        tl.store({{ call.query }} + ({{ call.query_offset1 }}), value1)
+    else:
+        slot = tl.load({{ call.slots }}, eviction_policy="evict_last")
+        if (slot >= 0) & (slot < {{ call.blocks * call.block_size }}):
+            page = slot // {{ call.block_size }}
+            offset = slot % {{ call.block_size }}
+            layer = {{ call.layer }}
+            plane = tl.where(k_section, 0, 1)
+            tl.store({{ call.cache }} + ({{ call.cache_offset0 }}), value0)
+            tl.store({{ call.cache }} + ({{ call.cache_offset1 }}), value1)
+
+{% endfor %}

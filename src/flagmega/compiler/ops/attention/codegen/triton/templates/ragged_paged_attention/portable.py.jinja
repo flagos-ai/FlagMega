@@ -1,75 +1,31 @@
 # flagmega-kernel: ragged_paged_attention/portable platform=generic
 {% import "entrypoints/_common.py.jinja" as entry with context %}
+{% from "kernels/attention/ragged_paged_attention/_index_bound.py.jinja" import index_bound %}
+{% from "kernels/attention/ragged_paged_attention/_kv_load.py.jinja" import coordinates, load_value %}
 {% if render_calls | default([]) | selectattr("kv_quant", "defined") | selectattr("kv_quant", "equalto", "nvfp4_g16") | list %}
 from flagmega.compiler.ops.attention.codegen.triton.kernels.portable.pack_nvfp4 import load_nvfp4_kv as _load_nvfp4_kv
 {% endif %}
-{% macro coordinates(call) %}
-{% if call.indices %}
-        lane = begin + row
-        position = tl.load({{ call.indices }} + ({{ call.index_offset }}), lane < {{ call.index_width }}, other=-1)
-        valid = (lane < {{ call.index_width }}) & (position >= 0) & (position < prefix)
+{% from "kernels/attention/ragged_paged_attention/_normalized_prefix.py.jinja" import attend_short with context %}
+{% macro attend(call) %}
+{% if call.value_parts | default(1) > 1 %}
+    head_task = task // {{ call.value_parts }}
+    value_dim = (task % {{ call.value_parts }}) * {{ call.value_tile }} + tl.arange(0, {{ call.value_tile }})
+    split_fold_layout: tl.constexpr = tle.gpu.BlockEncoding([1, 8], [4, 8], [{{ num_warps }}, 1], [1, 0])
 {% else %}
-        position = begin + row
-        valid = (position < prefix){{ " & (row < " ~ call.softmax_block ~ ")" if call.online else "" }}
+    head_task = task
 {% endif %}
-        page = tl.load({{ call.pages }} + lo * {{ call.page_width }} + position // {{ call.block }}, valid, other=0)
-        plane = (page.to(tl.int64) * {{ call.layers }} + {{ call.layer }}) * 2 * {{ call.storage_rows * call.heads * call.width }}
-        row_index = (position % {{ call.block }}) * {{ call.heads }} + kv_head
-        mask = valid[:, None] & (dim[None, :] < {{ call.width }})
-{% if call.kv_quant == "nvfp4_g16" %}
-        key = _load_nvfp4_kv({{ call.cache }} + plane[:, None], row_index, dim, mask, {{ call.block * call.heads }})
-{% else %}
-        address = (plane + row_index * {{ call.width }})[:, None] + dim[None, :]
-        key = tl.load({{ call.cache }} + address, mask, other=0)
-{% if call.quantized_cache %}
-{% if call.kv_quant == "fp8_e4m3" %}
-        scale_index = row_index[:, None]
-{% else %}
-        scale_index = row_index[:, None] * {{ call.width // 64 }} + dim[None, :] // 64
-{% endif %}
-        scale_base = ({{ call.cache }} + plane + {{ call.block * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
-        key = key.to({{ "tl.float8e4nv" if call.kv_quant == "fp8_e4m3" else "tl.int8" }}, bitcast=True).to(tl.float32) * tl.load(scale_base[:, None] + scale_index, mask, other=0)
-{% else %}
-        key = key.to(tl.float32)
-{% endif %}
-{% endif %}
-{% endmacro %}
-{% macro load_value(call) %}
-{% if call.kv_quant == "nvfp4_g16" %}
-        value = _load_nvfp4_kv(
-            {{ call.cache }} + plane[:, None] + {{ call.storage_rows * call.heads * call.width }},
-            row_index, dim, mask, {{ call.block * call.heads }},
-        )
-{% else %}
-        value = tl.load({{ call.cache }} + address + {{ call.storage_rows * call.heads * call.width }}, mask, other=0)
-{% if call.quantized_cache %}
-        value_scale_base = ({{ call.cache }} + plane + {{ (call.storage_rows + call.block) * call.heads * call.width }}).to(tl.pointer_type(tl.float16))
-        value = value.to({{ "tl.float8e4nv" if call.kv_quant == "fp8_e4m3" else "tl.int8" }}, bitcast=True).to(tl.float32) * tl.load(value_scale_base[:, None] + scale_index, mask, other=0)
-{% else %}
-        value = value.to(tl.float32)
-{% endif %}
-{% endif %}
-{% endmacro %}
-{% for call in render_calls | default([]) %}
-{% if call.family == "ragged_paged_attention" and call.variant == "portable" %}
-{{ entry.kernel_decorator(call) }}
-def {{ call.symbol }}({{ call.signature }}):
-{% if tile_grid_stride | default(false) %}
-    for task in tl.range(tl.program_id(0), ({{ call.tokens }}) * {{ call.query_heads }}, tl.num_programs(0)):
-{% else %}
-    task = tl.program_id(0)
-{% endif %}
-{% filter indent(4 if tile_grid_stride | default(false) else 0, true) %}
-    token = task // {{ call.query_heads }}
-    head = task % {{ call.query_heads }}
+    token = head_task // {{ call.query_heads }}
+    head = head_task % {{ call.query_heads }}
     kv_head = head // {{ call.query_heads // call.heads }}
     lo = 0
+{% if call.sequences not in (1, "1") %}
     hi = {{ call.sequences }}
     while lo + 1 < hi:
         mid = (lo + hi) // 2
         split = tl.load({{ call.offsets }} + mid)
         lo = tl.where(split <= token, mid, lo)
         hi = tl.where(split <= token, hi, mid)
+{% endif %}
 {% if call.is_ragged_state %}
     q_end = tl.load({{ call.offsets }} + lo + 1)
     kv_length = tl.load({{ call.lengths }} + lo)
@@ -81,6 +37,10 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endif %}
     dim = tl.arange(0, {{ call.tile_d }})
     query = tl.load({{ call.query }} + ({{ call.query_offset }}), dim < {{ call.width }}, other=0).to(tl.float32)
+{% if call.short_prefix_tile | default(false) %}
+{{ attend_short(call) }}
+{% endif %}
+{% filter indent(4 if call.short_prefix_tile | default(false) else 0, first=True) %}
     row = tl.arange(0, {{ call.tile_kv }})
     maximum = -float("inf")
     denominator = 0.0
@@ -102,7 +62,11 @@ def {{ call.symbol }}({{ call.signature }}):
         maximum = updated
     accumulator /= denominator
 {% else %}
-    kv_limit = {% if call.indices %}tl.minimum(prefix, {{ call.index_width }}){% else %}prefix{% endif %}
+{% if call.index_scan_tile | default(0) %}
+{{ index_bound(call) }}
+{% else %}
+    kv_limit = {% if call.indices %}{{ call.index_width }}{% else %}prefix{% endif %}
+{% endif %}
 
     for begin in tl.range(0, kv_limit, {{ call.tile_kv }}):
 {{ coordinates(call) }}
@@ -116,7 +80,7 @@ def {{ call.symbol }}({{ call.signature }}):
     tl.device_assert(denominator > 0.0, "Sparse paged attention selected no visible key")
 {% endif %}
     # The normalized-probability contract rounds probabilities before PV.
-    accumulator = tl.full(({{ call.tile_d }},), 0, tl.float32)
+    accumulator = tl.full(({{ call.value_tile | default(call.tile_d) }},), 0, tl.float32)
     for begin in tl.range(0, kv_limit, {{ call.tile_kv }}):
 {{ coordinates(call) }}
         score = tl.sum(key * query[None, :], 1) * {{ call.scale }}
@@ -126,9 +90,25 @@ def {{ call.symbol }}({{ call.signature }}):
 {{ load_value(call) }}
         accumulator += tl.sum(probability[:, None] * value, 0)
 {% endif %}
-    tl.store({{ call.output }} + ({{ call.output_offset }}), accumulator, dim < {{ call.width }})
 {% endfilter %}
-
+    tl.store({{ call.output }} + ({{ call.output_offset }}), accumulator, {{ "value_dim" if call.value_parts | default(1) > 1 else "dim" }} < {{ call.width }})
+{% endmacro %}
+{% for call in render_calls | default([]) %}
+{% if call.family == "ragged_paged_attention" and call.variant in ("portable", "indexed_bounded") %}
+{{ entry.kernel_decorator(call, prefer_inline=(launch_pdl | default(false))) }}
+def {{ call.symbol }}({{ call.signature }}):
+{% if call.cooperative_single_token | default(false) %}
+    blocks_xy = tl.num_programs(0) * tl.num_programs(1)
+    block = tl.program_id(0) + tl.num_programs(0) * tl.program_id(1) + blocks_xy * tl.program_id(2)
+    for task in tl.range(block, {{ call.query_heads }}, blocks_xy * tl.num_programs(2)):
+{{ attend(call) | indent(4, true) }}
+{% elif tile_grid_stride | default(false) %}
+    for task in tl.range(tl.program_id(0), ({{ call.tokens }}) * {{ call.query_heads }} * {{ call.value_parts | default(1) }}, tl.num_programs(0)):
+{{ attend(call) | indent(4, true) }}
+{% else %}
+    task = tl.program_id(0)
+{{ attend(call) }}
+{% endif %}
 
 {% endif %}
 {% endfor %}

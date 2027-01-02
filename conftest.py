@@ -11,14 +11,14 @@
 
 from __future__ import annotations
 
+import tempfile
 from importlib import import_module
 from pathlib import Path
-import tempfile
 
 import pytest
 
 _CHECKOUT_PKG = (Path(__file__).resolve().parent / "src" / "flagmega").resolve()
-_BACKENDS = ("nvidia", "amd")
+_BACKENDS = ("nvidia", "amd", "ascend")
 _FICLONE = 0x40049409
 
 _reflink: bool | None = None
@@ -50,11 +50,12 @@ def _attach_checkout_test_paths() -> None:
 def active_backend() -> str:
     """The backend of the installed FlagTree wheel, or '' when unknown."""
     try:
-        from triton._flagtree_backend import FLAGTREE_BACKEND
+        from triton import _flagtree_backend
+
+        if _flagtree_backend.FLAGTREE_BACKEND:
+            return _flagtree_backend.FLAGTREE_BACKEND
     except Exception:  # noqa: BLE001 - a missing wheel is not a collection error
-        FLAGTREE_BACKEND = ""
-    if FLAGTREE_BACKEND:
-        return FLAGTREE_BACKEND
+        pass
     try:
         import torch
     except ImportError:

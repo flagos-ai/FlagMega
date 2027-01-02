@@ -284,6 +284,9 @@ def _dense_matmul_core(raw) -> dict[str, object]:
         "accumulate_helper": accumulate_helper,
         "block_k": block_k,
         "tile_n": tile_n,
+        "reduction_pipeline_stages": raw["parameters"].get("reduction_pipeline_stages"),
+        "reduction_values_per_lane": raw["parameters"].get("reduction_values_per_lane"),
+        "reduction_lanes_per_warp": raw["parameters"].get("reduction_lanes_per_warp"),
         "output_type": _triton_dtype(str(result_abi["scalar_dtype"])),
         "host_tensor_descriptor_requests": descriptor_requests,
     }

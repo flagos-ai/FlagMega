@@ -10,7 +10,7 @@ from flagmega.compiler.core.codegen.triton.families.bindings.common import regis
 from flagmega.compiler.core.codegen.triton.families.selection.workspaces import register_workspace_calculator
 from flagmega.compiler.core.codegen.triton.layout.operand_bindings import _buffer, _pointer, _static_shape
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
-from flagmega.compiler.core.codegen.triton.traits.quant_dequant import quant_dequant_trait
+from flagmega.compiler.core.codegen.triton.traits.quant_dequant import quant_affine_minimum_trait, quant_dequant_trait
 from flagmega.compiler.ops.fused.codegen.triton.select import register_fused_region_provider
 from flagmega.errors import CodegenError
 from flagmega.ir import DType, Node, QuantizedTensorType, TupleType
@@ -37,7 +37,7 @@ def _address(buffer, coordinates):
     return f"{_pointer(buffer)} + ({emit_local_scalar_offset(buffer['abi'], coordinates)})"
 
 
-def weight_load(raw, formal, width, k, *, expert=None):
+def weight_load(raw, formal, width, k, *, expert=None, affine_minimum=False):
     params = raw["parameters"]
     codes = _buffer(raw, "inputs", formal)
     rows = ("_fm_col[:, None]", "_fm_k[None, :]")
@@ -46,11 +46,13 @@ def weight_load(raw, formal, width, k, *, expert=None):
     encoding = params["encoding"]
     if scale_block is None:
         try:
-            trait = quant_dequant_trait(encoding)
+            trait = quant_affine_minimum_trait(encoding) if affine_minimum else quant_dequant_trait(encoding)
         except KeyError as error:
             raise CodegenError(f"No Triton dequantization trait for {encoding!r}.") from error
         row = rows[0] if expert is None else f"({expert} * {width} + {rows[0]})"
         return trait.load(_pointer(codes), row, rows[1], "_fm_live", k), "\n".join((*trait.imports, trait.definition()))
+    if affine_minimum:
+        raise CodegenError("Affine minimum correction requires native GGUF weight headers.")
 
     block_n, block_k = scale_block
     scales = _buffer(raw, "inputs", formal, 1)
@@ -72,8 +74,9 @@ def weight_load(raw, formal, width, k, *, expert=None):
         else:
             decoded = f"({decoded}) * {NVFP4_GLOBAL_SCALE!r}"
     else:
-        value = f"tl.load({_address(codes, dims)}, _fm_live, 0)"
         dtype = codes["abi"]["scalar_dtype"]
+        padding = "0.0" if dtype == DType.FLOAT8_E4M3FN else "0"
+        value = f"tl.load({_address(codes, dims)}, _fm_live, {padding})"
         if dtype == "uint8":
             value += ".to(tl.int8, bitcast=True)"
         decoded, helper = f"{value}.to(tl.float32) * {scale}.to(tl.float32)", ""

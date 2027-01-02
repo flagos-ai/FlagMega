@@ -1,0 +1,61 @@
+# flagmega-kernel: paged_sparse_index_select/c220_phased platform=ascend architecture=c220
+{% import "kernels/attention/paged_sparse_index_select/_ranking.py.jinja" as ranking %}
+{% set calls = render_calls | selectattr("family", "equalto", "paged_sparse_index_select") | list %}
+{% if calls | selectattr("native_phase", "equalto", "rank") | list %}
+{{ ranking.merge_topk() | trim }}
+{% endif %}
+{% for call in calls %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    base = tl.load({{ call.slots }}).to(tl.int32)
+{% if call.native_phase == "score" %}
+    task = tl.program_id(0)
+    token = task // {{ call.score_tasks }}
+    own = (base + token + 1) // {{ call.pool }}
+    if (token < {{ call.tokens }}) & (own > {{ call.k_groups }}):
+{{ ranking.prepare_query(call) | trim | indent(8, true) }}
+        p_idx = tl.arange(0, {{ call.tile_p }})
+        rank_keys = {{ call.rank_keys }} + token * {{ call.rank_stride }}
+        for start in tl.range((task % {{ call.score_tasks }}) * {{ call.tile_p }}, groups, {{ call.score_tasks * call.tile_p }}):
+            group = start + p_idx
+            valid_g = group < groups
+{{ ranking.score_groups(call) | trim | indent(12, true) }}
+            tl.store(rank_keys + group, packed, valid_g)
+{% elif call.native_phase == "rank" %}
+    token = tl.program_id(0)
+    own = (base + token + 1) // {{ call.pool }}
+    if (token < {{ call.tokens }}) & (own > {{ call.k_groups }}):
+        row_first = token // {{ call.query_block }} * {{ call.query_block }}
+        row_limit = tl.minimum(row_first + {{ call.query_block }}, {{ call.tokens }})
+        groups = (base + row_limit) // {{ call.pool }}
+        rank_keys = {{ call.rank_keys }} + token * {{ call.rank_stride }}
+        ranks = tl.arange(0, {{ call.k_pad }})
+        top_keys = tl.zeros(({{ call.k_pad }},), tl.int64)
+        for start in tl.range(0, groups, {{ call.k_pad }}):
+            group = start + ranks
+            candidates = tl.load(rank_keys + group, group < groups, other=0)
+            top_keys = _flagmega_sparse_merge_topk(top_keys, candidates, {{ call.k_pad }}, {{ call.k_groups }})
+        # All source score chunks are consumed before reusing their storage.
+        tl.store(rank_keys + ranks, top_keys, ranks < {{ call.k_groups }})
+{% else %}
+{% set output_width = call.budget + call.pool - 1 %}
+    task = tl.program_id(0)
+    token = task // {{ call.output_tiles }}
+    prefix = base + token + 1
+    own = prefix // {{ call.pool }}
+    offsets = (task % {{ call.output_tiles }}) * {{ call.tile_out }} + tl.arange(0, {{ call.tile_out }})
+    active = (token < {{ call.tokens }}) & (offsets < {{ output_width }})
+    if own > {{ call.k_groups }}:
+        ranked_slot = offsets < {{ call.budget }}
+        rank_keys = {{ call.rank_keys }} + token * {{ call.rank_stride }}
+        key = tl.load(rank_keys + offsets // {{ call.pool }}, active & ranked_slot, other=0)
+        group = (0x7FFFFFFF - (key & 0x7FFFFFFF)).to(tl.int32)
+        selected = tl.where((key != 0) & (group < own), group * {{ call.pool }} + offsets % {{ call.pool }}, -1)
+        tail_index = own * {{ call.pool }} + offsets - {{ call.budget }}
+        index = tl.where(ranked_slot, selected, tail_index)
+        tl.store({{ call.result }} + token * {{ output_width }} + offsets, tl.where(index < prefix, index, -1), active)
+    else:
+        tl.store({{ call.result }} + token * {{ output_width }} + offsets, tl.where(offsets < prefix, offsets, -1), active)
+{% endif %}
+
+{% endfor %}

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import contextmanager
 
 from flagmega.errors import ArtifactError
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
@@ -12,6 +13,19 @@ from flagmega.runtime.backends.triton.kernel_programs import verified_kernel_pro
 from flagmega.runtime.backends.triton.prepared import prepare_jit_kernel
 from flagmega.runtime.backends.triton.staged_launch import _DynamicWeightStagedProgram
 from flagmega.runtime.core.tensor_abi import _device_core_count, _torch
+
+
+@contextmanager
+def _describe_jit_failure(spec, grid, default_symbol):
+    try:
+        yield
+    except Exception as error:
+        if hasattr(error, "add_note"):
+            symbol = spec.get("symbol", default_symbol)
+            entry = spec.get("entry_symbol", symbol)
+            calls = ", ".join(spec.get("calls") or ())
+            error.add_note(f"Triton launch {symbol!r} (entry {entry!r}, grid {grid}, calls [{calls}]).")
+        raise
 
 
 def _kernel_launch_specs(self) -> tuple[dict[str, object], ...]:
@@ -168,16 +182,17 @@ def _prepare_backend(self, external_arguments: tuple[object, ...]) -> None:
                 if grid[0] > stream_contract.get("resident_ctas_per_sm", 6) * cores:
                     raise ArtifactError(f'Q8 polling grid {grid[0]} exceeds six-CTA resident capacity')
             if frozen is None:
-                instance = prepare_jit_kernel(
-                    kernel,
-                    bound_arguments,
-                    spec["dynamic_argument_indices"],
-                    grid=grid,
-                    contract=contract,
-                    allocation_device=self._device,
-                    device_hal=getattr(self, "_device_hal", None),
-                    **options,
-                )
+                with _describe_jit_failure(spec, grid, self.codegen.get("symbol")):
+                    instance = prepare_jit_kernel(
+                        kernel,
+                        bound_arguments,
+                        spec["dynamic_argument_indices"],
+                        grid=grid,
+                        contract=contract,
+                        allocation_device=self._device,
+                        device_hal=getattr(self, "_device_hal", None),
+                        **options,
+                    )
             else:
                 instance = frozen.prepare(
                     kernel,

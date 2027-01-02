@@ -264,9 +264,13 @@ def _elementwise_call(raw) -> dict[str, object]:
         _validate_corex_elementwise_tiles(
             raw, variant, lhs, rhs, result_abi, schedule, tile, fixed_tile, recipe
         )
+    scoped = any(
+        operand["abi"].get("pool_scope_stride_bytes", 0) for operand in (lhs, rhs, result) if operand is not None
+    )
     return {
         **({"task_partition": fixed_tensor_partition(domain["capacity"], fixed_tile)} if fixed_tile else {}),
         **({"flat_elementwise_tiles": True, "requires_task_launch": True} if corex_tiles else {}),
+        **({"cta_private_frame": True} if scoped else {}),
         "fusion_lines":
         fusion_lines,
         "fusion_value":
@@ -365,6 +369,7 @@ _POINTWISE = {
               ("tl.minimum(tl.maximum(value, minimum), maximum)",)),
     "scale": ("source", ", scale: tl.constexpr", ("value * scale",)),
     "exp": ("source", "", ("tl.exp(value)",)),
+    "rsqrt": ("source", "", ("tl.rsqrt(value)",)),
     "sigmoid": ("source", "", ("tl.sigmoid(value)",)),
     "silu": ("source", "", ("value * tl.sigmoid(value)",)),
     "signed_root_sigmoid": ("source", ", floor_epsilon: tl.constexpr = 1e-6", (

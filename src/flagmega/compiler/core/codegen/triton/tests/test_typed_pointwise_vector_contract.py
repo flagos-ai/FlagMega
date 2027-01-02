@@ -38,7 +38,7 @@ def test_typed_pointwise_contract_survives_normal_selection_and_codegen(tmp_path
     assert "# flagmega-kernel: pack/" not in read_program_sources(tmp_path / "codegen")
 
 
-@pytest.mark.parametrize("op", ["math.div", "math.exp", "math.sigmoid"])
+@pytest.mark.parametrize("op", ["math.div", "math.exp", "math.rsqrt", "math.sigmoid"])
 @pytest.mark.parametrize("shape", [(), (2, 7)])
 def test_scalar_only_pointwise_schemas_remain_explicit(op, shape):
     with pytest.raises(IRSchemaError, match="scalar|BF16/FP32"):
@@ -71,3 +71,22 @@ def test_typed_pointwise_gpu_matches_independent_lane_reference(tmp_path, op, sh
         assert runtime.resource_report["spill_bytes"] == 0
     finally:
         runtime.close()
+
+
+@pytest.mark.parametrize("dtype", ("bfloat16", "float32"))
+def test_rsqrt_pointwise_evaluation_and_lowering(dtype, tmp_path):
+    from flagmega.compiler.core.evaluator import DictWeightResolver, TorchEvaluator
+
+    class Graph(fm.Module):
+        def forward(self):
+            x = self.input("x", fm.tensor_type(dtype, (6,)))
+            y = fm.F.math.rsqrt(x, name="y")
+            self.function("main", (x,), (y,))
+
+    torch = pytest.importorskip("torch")
+    source = Graph(dialect="high_level", stage="imported", entry="main").build()
+    values = torch.tensor([0, -1, 0.125, 2, 4, float("inf")], dtype=getattr(torch, dtype))
+    actual, = TorchEvaluator(DictWeightResolver({})).run(source, {"x": values})
+    torch.testing.assert_close(actual, values.float().rsqrt().to(values.dtype), atol=0, rtol=0, equal_nan=True)
+    render_triton_package(Compiler().compile(source).module, tmp_path / "codegen")
+    assert "tl.rsqrt" in read_program_sources(tmp_path / "codegen")

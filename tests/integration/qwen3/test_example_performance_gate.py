@@ -45,6 +45,51 @@ def test_generates_reproducible_bf16_checkpoint(tmp_path):
     assert weights.unique(dim=0).shape[0] == model_config["vocab_size"]
 
 
+def test_build_performance_artifact_selects_single_token_decode(tmp_path, monkeypatch):
+    from flagmega.runtime import GeneratedTirPagedAttentionModelModule, load
+
+    build_artifact = producer["build_artifact"]
+    monkeypatch.setitem(build_artifact.__globals__, "MODEL_CONFIG", config())
+    artifact = tmp_path / "artifact"
+
+    manifest = build_artifact(artifact, "nvidia-sm90")
+    report = json.loads(producer["run_cli"]("query", "artifact", artifact, "--json", capture=True))
+
+    assert manifest["metadata"]["numerical_contract"] == producer["PROFILE"]
+    assert not any(item["candidate_id"] == "vectorization.last_axis" for item in manifest["selections"])
+    assert report["result"]["launches"] == 1
+    assert isinstance(load(artifact), GeneratedTirPagedAttentionModelModule)
+
+
+def test_amd_gfx1100_single_token_decode_uses_one_cooperative_launch(tmp_path, monkeypatch):
+    build_artifact = producer["build_artifact"]
+    monkeypatch.setitem(build_artifact.__globals__, "MODEL_CONFIG", config())
+
+    artifact = tmp_path / "artifact"
+    build_artifact(artifact, "amd-gfx1100")
+    report = json.loads(producer["run_cli"]("query", "artifact", artifact, "--json", capture=True))
+
+    assert report["result"]["launches"] == 1
+
+
+def test_amd_gfx1100_rotary_stays_ordinary_with_separate_rope_launches(tmp_path):
+    checkpoint = tmp_path / "checkpoint"
+    producer["generate_checkpoint"](checkpoint, {**config(), "num_hidden_layers": 2})
+    artifact = tmp_path / "artifact"
+    run_cli = producer["run_cli"]
+    run_cli("compile", "--model", checkpoint, "--full-model", "--shape-bucket-segment", 0,
+            "--target", "amd-gfx1100", "--emit-executable", "--output", artifact)
+    run_cli("verify", artifact / "ir" / "final.py", "--expect-stage", "bufferized_tir",
+            "--expect-dialect", "bufferized_tir")
+    run_cli("artifact", "verify", artifact)
+
+    report = json.loads(run_cli("query", "artifact", artifact, "--json", capture=True))
+    kernels = report["result"]["kernels"]
+    assert any(kernel["program_kind"] == "ordinary" and "nn.rope" in kernel["semantic_ops"] for kernel in kernels)
+    rotary, = (kernel for kernel in kernels if "nn.rotary_embedding" in kernel["semantic_ops"])
+    assert rotary["program_kind"] == "ordinary"
+
+
 def test_gate_measures_only_the_candidate(tmp_path, monkeypatch, capsys):
     run_gate = gate["run_gate"]
     namespace = run_gate.__globals__
@@ -78,6 +123,43 @@ def test_gate_measures_only_the_candidate(tmp_path, monkeypatch, capsys):
     report = json.loads(result.read_text())
     assert report["target"] == "nvidia-sm90"
     assert report["candidate_median_ms_per_token"] == 1.0
+
+
+
+def test_numeric_gate_reports_first_nonfinite_token(tmp_path, monkeypatch):
+    import torch
+    from flagmega import runtime
+
+    class Decode:
+        def __init__(self):
+            self.token = 0
+
+        def create_state(self):
+            return None
+
+        def create_outputs(self):
+            return torch.empty((1, 2)), torch.empty((1,), dtype=torch.int32)
+
+        def prepare(self, *args, **kwargs):
+            pass
+
+        def run_into(self, logits, next_token, input_ids, state):
+            self.token += 1
+            logits.fill_(1.0 if self.token != 2 else float("nan"))
+            next_token.zero_()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(runtime, "load", lambda *args, **kwargs: Decode())
+    tensor, empty = torch.tensor, torch.empty
+    monkeypatch.setattr(torch, "tensor", lambda *args, device=None, **kwargs: tensor(*args, **kwargs))
+    monkeypatch.setattr(torch, "empty", lambda *args, device=None, **kwargs: empty(*args, **kwargs))
+    decode = gate["decode"]
+    monkeypatch.setitem(decode.__globals__, "CONTEXT", 2)
+    monkeypatch.setitem(decode.__globals__, "STEPS", 1)
+    with pytest.raises(RuntimeError, match="Non-finite logits at token 2"):
+        decode(tmp_path, "check")
 
 
 def test_rejects_unmeasured_hardware():

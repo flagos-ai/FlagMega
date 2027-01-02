@@ -61,7 +61,7 @@ def _dense_task_geometry_legal(lhs, rhs, result, transpose_b, tokens, implementa
     )
 
 
-def supports_ordinary_dense_decode(module, target):
+def supports_ordinary_dense_decode(module, target, *, allow_singleton_ragged=False):
     """Require a legal zero-barrier implementation across the decode graph."""
     placements = getattr(getattr(target, "options", None), "placements", ())
     if (not placements or any(placement.physical_level_size("c") * placement.physical_level_size("d") != 1
@@ -111,7 +111,9 @@ def supports_ordinary_dense_decode(module, target):
             low_precision |= logical_type(module.node_map[node.inputs[0]].type).dtype in _ORDINARY_DECODE_DTYPES
         elif definition is not None and definition.ordinary_local_family is not None:
             if not has_zero_barrier_family(definition.ordinary_local_family) or (
-                node.op == "nn.paged_attention" and not ordinary_paged_attention_supported(node, module)
+                node.op == "nn.paged_attention" and not ordinary_paged_attention_supported(
+                    node, module, allow_singleton_ragged=allow_singleton_ragged,
+                )
             ):
                 return False
     return low_precision
@@ -231,11 +233,13 @@ def prepare_ordinary_decode(module, target):
     return module if policy is None else policy.prepare_ordinary_decode_graph(module)
 
 
-def lower_ordinary_decode(module, *, admit):
+def lower_ordinary_decode(module, *, admit, allow_singleton_ragged=False):
     """Normalize an ordinary decode graph after the target admits its domain."""
     if (module.metadata.get("single_gpu_ordinary_decode")
             and (module.metadata.get("kernel_program_kind") not in (None, "ordinary")
-                 or any(node.op == "nn.paged_attention" and not ordinary_paged_attention_supported(node, module)
+                 or any(node.op == "nn.paged_attention" and not ordinary_paged_attention_supported(
+                            node, module, allow_singleton_ragged=allow_singleton_ragged,
+                        )
                         for node in module.nodes))):
         metadata = dict(module.metadata)
         metadata.pop("single_gpu_ordinary_decode")

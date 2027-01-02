@@ -196,7 +196,7 @@ def test_legacy_policy_name_remains_a_pyftt_compatibility_alias():
     )
 
 
-def test_same_chip_parameter_views_only_on_rdna():
+def test_same_chip_parameter_views_are_target_selected():
     from flagmega.compiler.core.passes.distributed.materialize.realization import SameChipParameterViewReshardRealizationPolicy
     from flagmega.compiler.targets import get_target
 
@@ -226,7 +226,7 @@ def test_same_chip_parameter_views_only_on_rdna():
         chip_owned, chip_gathered, DistributedReshardSourceKind.FUNCTION_PARAMETER,
         DistributedReshardUsageKind.INTERNAL)) != DistributedReshardRealization.SHARDED_VIEW
 
-    for name in ("amd-gfx1100", "amd-gfx1201"):
+    for name in ("amd-gfx1100", "amd-gfx1201", "nvidia-sm90"):
         assert isinstance(get_target(name).distributed_reshard_realization_policy(),
                           SameChipParameterViewReshardRealizationPolicy)
     assert type(get_target("nvidia-sm120").distributed_reshard_realization_policy()) is PyFttDistributedReshardRealizationPolicy

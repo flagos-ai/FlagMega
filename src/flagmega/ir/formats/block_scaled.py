@@ -304,15 +304,7 @@ def block_scaled_linear(value, weight, weight_scale_inv, *, block_n: int, block_
             return native_linear(ggml_q8_1_hp_dequantize(value), weight, weight_encoding,
                                  output_dtype=output_dtype or value.dtype)
         if activation_quantization == "ggml_q8_1_ds4":
-            decoded, minima = decode_native_rows(weight, weight_encoding, logical_k=value.shape[-1],
-                                                return_group_minima=True)
-            codes, scale = _ggml_q8_1_quantize(value, fp32=True)
-            narrow_scale = scale.half().float()
-            operand = (codes * narrow_scale).reshape_as(value)
-            code_sum = codes.sum(dim=-1)
-            header_sum = (code_sum * scale.squeeze(-1)).half().float()
-            correction = header_sum - code_sum * narrow_scale.squeeze(-1)
-            return (operand @ decoded.T - correction @ minima.T).to(output_dtype or value.dtype)
+            return ggml_q8_1_affine_linear(value, weight, weight_encoding).to(output_dtype or value.dtype)
         if activation_quantization == FP16_OPERANDS:
             decoded = decode_native_rows(weight, weight_encoding, logical_k=value.shape[-1])
             return (value.half().float() @ decoded.half().float().T).to(output_dtype or value.dtype)
@@ -367,6 +359,20 @@ def ggml_q8_1_hp_dequantize(value):
     relative = torch.where(mean > 0, scales / mean, torch.zeros_like(scales))
     quantized = torch.round(blocks * inverse)
     return (quantized * (relative.half().float() * mean.half().float())).reshape_as(value)
+
+
+def ggml_q8_1_affine_linear(value, weight, weight_encoding):
+    from flagmega.ir.formats.quantized import decode_native_rows
+
+    decoded, minima = decode_native_rows(weight, weight_encoding, logical_k=value.shape[-1],
+                                        return_group_minima=True)
+    codes, scale = _ggml_q8_1_quantize(value, fp32=True)
+    narrow_scale = scale.half().float()
+    operand = (codes * narrow_scale).reshape_as(value)
+    code_sum = codes.sum(dim=-1)
+    header_sum = (code_sum * scale.squeeze(-1)).half().float()
+    correction = header_sum - code_sum * narrow_scale.squeeze(-1)
+    return operand @ decoded.T - correction @ minima.T
 
 
 def _ggml_q8_1_quantize(value, *, fp32):

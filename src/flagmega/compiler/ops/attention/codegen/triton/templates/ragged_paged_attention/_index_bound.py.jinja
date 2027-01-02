@@ -1,0 +1,40 @@
+{% macro index_bound(call, split=false, split_filter=false) %}
+    # Walk the index row backwards until a chunk contains a visible slot.
+    # The causal prefix bounds index values, while the row may contain holes or duplicates.
+    scan_lane = tl.arange(0, {{ call.index_scan_tile }})
+{% set hoisted_split_mod = split_filter and (call.index_scan_tile % call.tile_kv == 0) and (call.num_splits <= 64) %}
+{% if hoisted_split_mod %}
+{% set tiles_per_chunk = call.index_scan_tile // call.tile_kv %}
+{% set split_recip = (65536 + call.num_splits - 1) // call.num_splits %}
+    scan_lane_tile = scan_lane // {{ call.tile_kv }}
+    scan_lane_mod = scan_lane_tile - ((scan_lane_tile * {{ split_recip }}) >> 16) * {{ call.num_splits }}
+{% endif %}
+{% if split %}
+    split_width = tl.cdiv({{ call.index_width }}, {{ call.tile_kv * call.num_splits }}) * {{ call.tile_kv }}
+    scan_chunk = tl.cdiv(split_width, {{ call.index_scan_tile }})
+{% else %}
+    scan_chunk = tl.cdiv({{ call.index_width }}, {{ call.index_scan_tile }})
+{% endif %}
+    kv_limit = 0
+    while (scan_chunk > 0) & (kv_limit == 0):
+        scan_chunk -= 1
+{% if split %}
+        offset = scan_chunk * {{ call.index_scan_tile }} + scan_lane
+        tile = offset // {{ call.tile_kv }} * {{ call.num_splits }} + split
+        scan_position = tile * {{ call.tile_kv }} + offset % {{ call.tile_kv }}
+{% else %}
+        scan_position = scan_chunk * {{ call.index_scan_tile }} + scan_lane
+{% endif %}
+{% if hoisted_split_mod %}
+        want_mod = (split - (scan_chunk * {{ tiles_per_chunk }}) % {{ call.num_splits }} + {{ call.num_splits }}) % {{ call.num_splits }}
+        in_split = (scan_position < {{ call.index_width }}) & (scan_lane_mod == want_mod)
+        index = tl.load({{ call.indices }} + ({{ call.index_scan_offset }}), in_split, other=-1)
+{% elif split_filter %}
+        in_split = (scan_position < {{ call.index_width }}) & (((scan_position // {{ call.tile_kv }}) % {{ call.num_splits }}) == split)
+        index = tl.load({{ call.indices }} + ({{ call.index_scan_offset }}), in_split, other=-1)
+{% else %}
+        index = tl.load({{ call.indices }} + ({{ call.index_scan_offset }}), scan_position < {{ call.index_width }}, other=-1)
+{% endif %}
+        visible = (index >= 0) & (index < prefix)
+        kv_limit = tl.max(tl.where(visible, scan_position + 1, 0), 0)
+{% endmacro %}

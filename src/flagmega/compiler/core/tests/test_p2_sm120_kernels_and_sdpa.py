@@ -127,7 +127,7 @@ def test_nvfp4_dispatches_sm120_mma_and_gemv_and_sm90_local(tmp_path):
     )
 
 
-def test_iq4_xs_dispatches_nvidia_dp4a_on_sm120_and_local_on_sm90(tmp_path):
+def test_iq4_xs_dispatches_dp4a_on_sm120_and_native_projection_on_sm90(tmp_path):
     n, k = 256, 256
     # IQ4_XS stores 136 bytes per 256-element superblock.
     class Iq4Model(Module):
@@ -150,9 +150,103 @@ def test_iq4_xs_dispatches_nvidia_dp4a_on_sm120_and_local_on_sm90(tmp_path):
     assert "# flagmega-kernel: quantized_matmul/nvidia_dp4a" in _compile_source(
         mod, "nvidia-sm120", tmp_path / "sm120_dp4a"
     )
-    assert "# flagmega-kernel: quantized_matmul/portable" in _compile_source(
-        mod, "nvidia-sm90", tmp_path / "sm90_dp4a"
+    assert "# flagmega-kernel: quantized_matmul/sm90_native_projection" in _compile_source(
+        mod, "nvidia-sm90", tmp_path / "sm90_native"
     )
+
+
+@pytest.mark.parametrize("mode", ("ggml_q8_1", "none"))
+def test_sm90_q6_k_projection_prepares_only_explicit_q8_1(tmp_path, mode):
+    class Q6Projection(Module):
+        def forward(self):
+            x = self.input("x", tensor_type("float32", (1, 512)))
+            codes = self.input("codes", tensor_type("uint8", (1025, 420)))
+            weight = F.tensors.quantize(
+                codes, encoding="q6_k", native_encoding="Q6_K", logical_dtype="float32", logical_width=512,
+            )
+            result = F.math.matmul(x, weight, transpose_b=True, activation_quantization=mode)
+            self.function("main", (x, codes), (result,))
+
+    module = Q6Projection(dialect="high_level", stage="imported", entry="main").build()
+    source = _compile_source(module, "nvidia-sm90", tmp_path)
+    if mode == "ggml_q8_1":
+        assert "# flagmega-kernel: quantized_matmul/sm90_q6_k_projection" in source
+        assert "PHASE='prepare'" in source and "PHASE='gemv'" in source
+    else:
+        assert "# flagmega-kernel: quantized_matmul/portable" in source
+
+
+@pytest.mark.parametrize(("k", "n", "mode", "tile"), [
+    (2048, 32, "ggml_q8_1_fp32", "dp4a"),
+    (8192, 260, "ggml_q8_1_fp32", "dp4a"),
+    (4096, 2048, "ggml_q8_1_fp32", "dp4a"),
+    (2048, 512, "ggml_q8_1_fp32", 2),
+    (2048, 8192, "ggml_q8_1_fp32", "dp4a"),
+    (2048, 8192, "none", None),
+    (8192, 260, "none", None),
+    (2048, 32, "none", None),
+    (2048, 31, "ggml_q8_1_fp32", None),
+    (2048, 512, "none", None),
+    (8192, 1024, "ggml_q8_1_fp32", None),
+    (2048, 260, "ggml_q8_1_fp32", None),
+    (2048, 513, "ggml_q8_1_fp32", None),
+])
+def test_sm90_iq4_xs_prepares_activations_for_scheduled_projections(tmp_path, k, n, mode, tile):
+    class Projection(Module):
+        def forward(self):
+            x = self.input("x", tensor_type("float32", (1, k)))
+            codes = self.input("codes", tensor_type("uint8", (n, k // 256 * 136)))
+            weights = F.tensors.quantize(
+                codes, encoding="iq4_xs", native_encoding="IQ4_XS", logical_dtype="float32", logical_width=k,
+            )
+            result = F.math.matmul(x, weights, transpose_b=True, activation_quantization=mode)
+            self.function("main", (x, codes), (result,))
+
+    module = Projection(dialect="high_level", stage="imported", entry="main").build()
+    source = _compile_source(module, "nvidia-sm90", tmp_path)
+    if tile == "dp4a":
+        assert "# flagmega-kernel: quantized_matmul/nvidia_dp4a" in source
+        assert '"pipelined_cs"' in source
+        assert "PHASE='prepare'" not in source
+    elif tile is not None:
+        assert "# flagmega-kernel: quantized_matmul/sm90_iq4_xs_prepared" in source
+        assert "PHASE='prepare'" in source and "PHASE='gemv'" in source
+        assert f"TILE_N={tile}, WEIGHT_ROW_STRIDE=" in source
+    else:
+        assert "# flagmega-kernel: quantized_matmul/sm90_native_projection" in source
+
+
+@pytest.mark.parametrize(("n", "k", "mode", "tile"), (
+    (8193, 2048, "ggml_q8_1_ds4", 16),
+    (8193, 2048, "ggml_q8_1_fp32", None),
+    (4096, 2048, "ggml_q8_1_ds4", None),
+    (260, 8192, "ggml_q8_1_ds4", "dp4a"),
+    (12288, 2048, "ggml_q8_1_ds4", "dp4a"),
+    (261, 8192, "ggml_q8_1_ds4", None),
+    (260, 8192, "ggml_q8_1_fp32", None),
+))
+def test_sm90_q5_k_shares_ds4_preparation_for_scheduled_projections(tmp_path, n, k, mode, tile):
+    class Projection(Module):
+        def forward(self):
+            source = self.input("source", tensor_type("float32", (1, k)))
+            codes = self.input("codes", tensor_type("uint8", (n, k // 256 * 176)))
+            weight = F.tensors.quantize(
+                codes, encoding="q5_k", native_encoding="Q5_K", logical_dtype="float32", logical_width=k,
+            )
+            result = F.math.matmul(source, weight, transpose_b=True, activation_quantization=mode)
+            self.function("main", (source, codes), (result,))
+
+    module = Projection(dialect="high_level", stage="imported", entry="main").build()
+    source = _compile_source(module, "nvidia-sm90", tmp_path)
+    if tile == "dp4a":
+        assert "# flagmega-kernel: quantized_matmul/sm90_q5_k_ds4_dp4a" in source
+        assert "PHASE='prepare'" not in source
+    elif tile is not None:
+        assert "# flagmega-kernel: quantized_matmul/sm90_q5_k_ds4_prepared" in source
+        assert "PHASE='prepare'" in source and "PHASE='gemv'" in source
+        assert f"TILE_N={tile}, WEIGHT_ROW_STRIDE=" in source
+    else:
+        assert "# flagmega-kernel: quantized_matmul/sm90_native_projection" in source
 
 
 def test_ragged_paged_attention_dispatches_sm120_flash_for_prefill_and_local_for_decode(tmp_path):

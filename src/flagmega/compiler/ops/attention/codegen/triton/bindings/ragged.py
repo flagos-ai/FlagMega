@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bind one-owner ragged kernels to bufferized scalar storage."""
 
-from math import log2
+from math import e, log2
 
 from flagmega.compiler.core.codegen.triton.families.bindings.common import (
     _buffer,
@@ -13,6 +13,7 @@ from flagmega.compiler.core.codegen.triton.families.bindings.common import (
     _triton_dtype,
     register_builtin_family_encoder,
 )
+from flagmega.compiler.core.codegen.triton.layout.affine_index import simplify_affine_index
 from flagmega.compiler.core.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.compiler.ops.attention.codegen.triton.workspaces import uses_fp8_union_schedule
 from flagmega.ir import type_from_data
@@ -41,13 +42,12 @@ def _axis(buffer, axis=0):
 
 
 def _attention_offset(raw, buffer, token, head, dim):
-    axes = {"seq": token, "head": head, "dim": dim}
     lanes = int(buffer["abi"].get("scalar_lane_count", 1))
-    if lanes > 1:
-        axes["dim"] = f"(({dim}) // {lanes})"
-    coordinates = tuple(axes[axis] for axis in raw["semantic_attrs"]["layout"])
+    axes = {"seq": token, "head": head, "dim": f"(({dim}) // {lanes})" if lanes > 1 else dim}
+    coords = tuple(axes[axis] for axis in raw["semantic_attrs"]["layout"])
     lane = None if lanes == 1 else f"(({dim}) % {lanes})"
-    return emit_local_scalar_offset(buffer["abi"], coordinates, lane_coordinate=lane)
+    offset = emit_local_scalar_offset(buffer["abi"], coords, lane_coordinate=lane)
+    return simplify_affine_index(offset, _truncating=True) if lanes > 1 else offset
 
 
 @register_builtin_family_encoder('rotary_positions')
@@ -58,6 +58,8 @@ def rotary_positions_call(raw):
     cache = raw["inputs"][2].get("buffers", ()) if len(raw["inputs"]) > 2 else ()
     table = _input(raw, "cache") if cache else None
     return {
+        **({"cooperative_guard": "(tl.program_id(0) == 0) & (tl.program_id(1) == 0) & (tl.program_id(2) == 0)"}
+           if raw.get("parameters", {}).get("cooperative_single_token") else {}),
         "positions": _pointer(positions),
         "cos": _pointer(_output(raw, "result_0")),
         "sin": _pointer(_output(raw, "result_1")),
@@ -100,6 +102,7 @@ def ragged_kv_update_call(raw):
     pair = raw["semantic_op"] == "nn.update_paged_attention_kv_cache_pair"
     return {
         **result, "chunk": _pointer(slots), "tile": min(256, _next_power_of_two(width * heads)),
+        "cooperative_single_token": raw.get("parameters", {}).get("cooperative_single_token", False),
         "tokens": _axis(slots),
         "key": pair or attrs["cache_kind"] == "key", "value": pair or attrs["cache_kind"] == "value",
         "key_offset": _attention_offset(raw, slots, "token", "head", "dim"),
@@ -122,9 +125,11 @@ def ragged_paged_attention_call(raw):
     output = _output(raw)
     attrs = raw["semantic_attrs"]
     heads = _shape(query)[attrs["layout"].index("head")]
+    tokens = _axis(query, attrs["layout"].index("seq"))
     has_indices = any(field["formal"] == "indices" and field["buffers"] for field in raw["inputs"])
     indices = _input(raw, "indices") if has_indices else None
-    online = indices is None and attrs.get("probability_rounding") == "online_bf16"
+    indexed_layout = raw.get("variant") in ("indexed", "indexed_mma")
+    online = (indices is None or indexed_layout) and attrs.get("probability_rounding") == "online_bf16"
     params = raw.get("parameters", {})
     block_size = attrs["softmax_block_size"] if online else int(params.get("tile_kv", 32))
     tile_m = params.get("flash_tile_m", params.get("tile_m", 64))
@@ -176,11 +181,50 @@ def ragged_paged_attention_call(raw):
             "num_stages": int(params.get("num_stages", 1)),
             "native_phases": phase_geometry,
         }
+    if raw.get("variant") in ("indexed_split_kv", "c220_indexed_split_kv"):
+        num_splits = int(params["num_splits"])
+        merge_tile = int(params["merge_tile"])
+        merge_tiles = -(-result["width"] // merge_tile)
+        is_c220 = raw.get("variant") == "c220_indexed_split_kv"
+        gqa_decode_extra = {
+            "gqa_partial_m": _pointer(_buffer(raw, "workspaces", "gqa_partial_m")),
+            "gqa_partial_l": _pointer(_buffer(raw, "workspaces", "gqa_partial_l")),
+            "gqa_partial_acc": _pointer(_buffer(raw, "workspaces", "gqa_partial_acc")),
+            "num_splits": num_splits,
+            "split_pad": _next_power_of_two(num_splits),
+            "merge_tile": merge_tile,
+            "merge_tiles": merge_tiles,
+            "native_phases": (
+                ("split_kv", (heads * num_splits, 1, 1) if is_c220 else (heads, num_splits, 1), 4, None),
+                ("merge_kv", (heads * merge_tiles, 1, 1) if is_c220 else (heads, merge_tiles, 1), 4, None),
+            ),
+        }
     gqa_group = heads // result["heads"] if result["heads"] > 0 else 1
     gqa_q_tok = tile_m // gqa_group if (not gqa_decode_extra and gqa_group >= 4 and tile_m % gqa_group == 0) else 0
     flash_head_expr = "q_heads[:, None]" if gqa_q_tok else "head"
+    key_dtype = _dtype(_input(raw, "state"))
+    prefix_tile = params.get("normalized_prefix_tile", 0)
+    cooperative = params.get("cooperative_single_token", False)
+    ordinary_short_prefix = tokens in (1, "1") and result["width"] == 64
+    short_prefix_tile = (
+        prefix_tile if prefix_tile == 128 and block_size == 32
+        and (cooperative or ordinary_short_prefix) and not online and indices is None
+        and _dtype(query) == key_dtype == "tl.bfloat16" and result["width"] in (64, 128)
+        else 0
+    )
+    value_parts = int(params.get("normalized_value_parts", 1)) if not cooperative else 1
+    pdl_decode_extra = {}
+    if raw.get("variant") == "pdl_decode":
+        pdl_decode_extra = {
+            "handles_pdl": True,
+            "pdl_block_n": int(params.get("block_n", 32)),
+        }
     bound = {
         **result,
+        **pdl_decode_extra,
+        "value_parts": value_parts,
+        "value_tile": _next_power_of_two(result["width"] // value_parts),
+        "cooperative_single_token": cooperative,
         "quantized_cache": result["kv_quant"] is not None,
         "query": _pointer(query), "output": _pointer(output), "query_heads": heads,
         "gate": _pointer(gate) if gate is not None else None,
@@ -190,15 +234,23 @@ def ragged_paged_attention_call(raw):
         "tile_d": _next_power_of_two(result["width"]), "tile_kv": _next_power_of_two(block_size),
         "tile_m": tile_m, "tile_n": tile_n,
         "num_stages": params.get("num_stages", 1) if gqa_decode else params.get("flash_num_stages", 2),
+        "short_prefix_tile": short_prefix_tile,
         "online": online, "softmax_block": block_size, "reverse": attrs.get("softmax_traversal") == "reverse",
-        "tokens": _axis(query, attrs["layout"].index("seq")),
+        "tokens": tokens,
         "scale": repr(attrs["scale"]), "query_dtype": _dtype(query),
         "indices": _pointer(indices) if indices else None,
         "index_width": _axis(indices, 1) if indices else None,
+        "index_scan_tile": params.get("index_scan_tile", 0),
+        "index_scan_offset": emit_local_scalar_offset(indices["abi"], ("token", "scan_position")) if indices else None,
         "index_row_stride": indices["abi"]["scalar_storage_strides"][0] if indices else 0,
         "index_offset": emit_local_scalar_offset(indices["abi"], ("token", "begin + row")) if indices else None,
         "query_offset": _attention_offset(raw, query, "token", "head", "dim"),
-        "output_offset": _attention_offset(raw, output, "token", "head", "dim"),
+        "output_offset": _attention_offset(raw, output, "token", "head", "value_dim" if value_parts > 1 else "dim"),
+        **({
+            "mma_query_offset": _attention_offset(raw, query, "0", "head[:, None]", "reduction[None, :]"),
+            "mma_output_offset": _attention_offset(raw, output, "0", "head[:, None]", "dim[None, :]"),
+            "scale_log2": repr(float(attrs["scale"]) * log2(e)),
+        } if raw.get("variant") == "indexed_mma" else {}),
         "flash_query_offset": _attention_offset(raw, query, "q_rows[:, None]", flash_head_expr, "dim[None, :]"),
         "flash_output_offset": _attention_offset(raw, output, "q_rows[:, None]", flash_head_expr, "dim[None, :]"),
         **strides, **gqa_decode_extra,

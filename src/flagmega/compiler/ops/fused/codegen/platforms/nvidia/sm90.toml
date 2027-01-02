@@ -8,3 +8,101 @@ action = "prefer"
 weight_encoding = "q8_0"
 m_range = [1, 8]
 rationale = "Decode RMSNorm+Q8_0 quantization saves launch and HBM round-trip on SM90"
+
+[[fusion_rules]]
+pattern = "attention_epilogue"
+action = "prefer"
+dtype = "bfloat16"
+ops_range = [7, 8]
+max_region_ops = 8
+rationale = "Singleton QKV, optional input RMSNorm, RoPE and paged cache writes share one tiled SM90 launch"
+
+[[implementations]]
+family = "hc_stream_collapse"
+variant = "tiled"
+standalone_tasks = true
+parameters = { tile_n = 256 }
+contract = { fusion_kinds = ["hc_stream_collapse"] }
+facts = { required_codegen_backend = "triton" }
+
+[[fusion_rules]]
+pattern = "residual_stream_mix"
+action = "prefer"
+dtype = "float32"
+ops_range = [4, 10]
+max_region_ops = 10
+rationale = "Use tiled SM90 launches for FP32 gated residual normalization and stream collapse."
+
+
+[[implementations]]
+family = "injected_stream_rms"
+variant = "tiled"
+standalone_tasks = true
+fusion_kinds = ["injected_stream_rms"]
+facts = { required_codegen_backend = "triton" }
+
+
+[[implementations]]
+family = "packed_hc_stream_collapse"
+variant = "iq4_xs"
+standalone_tasks = true
+fusion_kinds = ["packed_hc_stream_collapse"]
+parameters = { tile_n = 4, compute_num_warps = 8 }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[implementations]]
+family = "packed_hc_down_gate"
+variant = "iq4_xs"
+standalone_tasks = true
+fusion_kinds = ["packed_hc_down_gate"]
+parameters = { compute_num_warps = 4 }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[implementations]]
+family = "iq4_xs_swiglu"
+variant = "dp4a"
+standalone_tasks = true
+fusion_kinds = ["iq4_xs_swiglu"]
+parameters = { tile_n = 8, compute_num_warps = 8 }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[implementations]]
+family = "mixed_stream_residual"
+variant = "tiled"
+standalone_tasks = true
+fusion_kinds = ["mixed_stream_residual"]
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[fusion_rules]]
+pattern = "norm_rope"
+action = "prefer"
+dtype = "float32"
+m_range = [1, 16]
+n_range = [128, 256]
+ops_range = [2, 3]
+rationale = "Fuse FP32 head-wise RMSNorm with partial RoPE on Hopper decode"
+
+[[fusion_rules]]
+pattern = "norm_rope"
+action = "prefer"
+dtype = "float32"
+ops_range = [4, 16]
+max_region_ops = 16
+rationale = "Apply split-half rotation and FP32 RMSNorm to the same cooperative output shard"
+
+
+[[fusion_rules]]
+pattern = "norm_epilogue"
+action = "prefer"
+dtype = "float32"
+ops_range = [2, 2]
+rationale = "Round a cooperative FP32 RMSNorm result directly to the BF16 projection input"
+
+[[fusion_rules]]
+pattern = "matmul_epilogue"
+action = "prefer"
+dtype = "bfloat16"
+m_range = [1, 1]
+n_range = [1, 1]
+ops_range = [4, 4]
+rationale = "Fuse final RMSNorm, vocabulary projection, FP32 logits cast, and greedy argmax into persistent SM90 PDL phases"

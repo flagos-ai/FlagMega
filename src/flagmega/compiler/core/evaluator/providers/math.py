@@ -48,11 +48,25 @@ def evaluate_exp(cls, node, arguments, context):
     return value.float().exp().to(value.dtype)
 
 
+@register_evaluator('math.rsqrt')
+def evaluate_rsqrt(cls, node, arguments, context):
+    value = cls.value.read(arguments)
+    return value.float().rsqrt().to(value.dtype)
+
+
 @register_evaluator('math.matmul')
 def evaluate_mat_mul(cls, node, arguments, context):
     lhs = cls.lhs.read(arguments)
     rhs = cls.rhs.read(arguments)
     quantized = isinstance(lhs, QuantizedValue) or isinstance(rhs, QuantizedValue)
+    if node.attrs.get("activation_quantization") == "ggml_q8_1_ds4":
+        from flagmega.errors import EvaluationError
+        from flagmega.ir.formats.block_scaled import ggml_q8_1_affine_linear
+
+        if rhs.packed is None or rhs.scales is not None:
+            raise EvaluationError("Stored Q8_1 sums require native Q4_K or Q5_K weight headers.")
+        result = ggml_q8_1_affine_linear(lhs, rhs.packed, rhs.type.encoding.name.upper())
+        return (result * (rhs.attrs or {}).get("global_scale", 1.0)).to(context.torch_dtype(node.type.dtype))
     if node.attrs.get("activation_quantization") and isinstance(rhs, QuantizedValue):
         lhs = _quantized_matmul_activation(dequantized(lhs), rhs, node.attrs["activation_quantization"])
     lhs, rhs = dequantized(lhs), dequantized(rhs)
@@ -79,7 +93,7 @@ def _quantized_matmul_activation(lhs, rhs, mode):
 
     if mode == "fp16_operands":
         return lhs.half().float()
-    if mode in {"ggml_q8_1", "ggml_q8_1_ds4", "ggml_q8_1_fp32", "q8_0_rne_f32"}:
+    if mode in {"ggml_q8_1", "ggml_q8_1_fp32", "q8_0_rne_f32"}:
         return ggml_q8_1_dequantize(lhs, fp32=mode != "ggml_q8_1")
     if mode == "q8_1_rne_hp":
         return ggml_q8_1_hp_dequantize(lhs)

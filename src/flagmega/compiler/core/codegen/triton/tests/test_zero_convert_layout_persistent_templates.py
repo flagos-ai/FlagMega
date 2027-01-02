@@ -8,6 +8,7 @@ import pytest
 
 from flagmega.compiler.core.codegen.triton.templates import TritonTemplateRegistry
 from flagmega.ir.formats.block_scaled import block_scaled_linear
+from flagmega.ir.formats.quantized import decode_native_rows
 from flagmega.compiler.core.codegen.triton.tests.ttgir_checks import assert_no_layout_changes
 from tests.data.iq4 import packed_rows
 from tests.devices import requires_nvidia_sm90
@@ -73,27 +74,112 @@ def test_native_projection(tmp_path, encoding, quantization, gated, tasks):
     if gated:
         gate = torch.tensor([0.25, 2.0, -0.5, 0.0], device="cuda")
         result = torch.full((4, rows), float("nan"), device="cuda")
-        call = dict(family="gated_block_fp8", signature="source, weight, result, gate", gate="gate",
-                    writer_active="True", logical_n=rows, n_gates=4, local_m=1)
+        signature = "source, weight, result, gate"
+        gate_operand = dict(gate="gate", gates=4)
         arguments = (source, weight, result, gate)
         expected = gate[:, None] * expected[None, :]
     else:
         result = torch.full((rows + 3,), float("nan"), device="cuda")
-        call = dict(
-            family="block_fp8", variant="simt", signature="source, weight, result",
-            weight_encoding=encoding, activation_quantization=quantization,
-            local_n_capacity=rows if tasks == 1 else 8, n_mask=f"local_n_offsets < {rows}",
-            weight_row_offset=f"local_n_offsets * {row_bytes}", destination_offset="local_n_offsets",
-        )
+        signature = "source, weight, result"
+        gate_operand = {}
         arguments = (source, weight, result)
-    ttgir = launch(tmp_path, f"quantized/{call['family']}/simt",
-                   {**call, "value": "source", "weight": "weight", "result": "result",
-                    "tile_n": 16, "k": k, "row_bytes": row_bytes}, arguments, tasks=tasks)
+    call = dict(
+        family="quantized_matmul", variant="sm90_native_projection", signature=signature,
+        encoding=encoding.lower(), mode=quantization, tokens=1, width=rows, k=k,
+        tile=16 if tasks == 1 else 4, local_n_capacity=rows if tasks == 1 else 8,
+        source_ptr="source", weight_ptr="weight", output_ptr="result",
+        source_row_stride=k, weight_row_stride=row_bytes, output_row_stride=result.numel(),
+        **gate_operand,
+    )
+    ttgir = launch(
+        tmp_path, "matmul/quantized_matmul/platforms/nvidia/sm90/native_projection", call, arguments, tasks=tasks,
+    )
     if not gated:
         assert result[rows:].isnan().all()
         result = result[:rows]
     torch.testing.assert_close(result, expected, rtol=2e-5, atol=2e-5)
     assert_no_layout_changes(ttgir)
+
+
+@pytest.mark.parametrize("aligned", [False, True])
+def test_q5_k_dp4a_matches_ds4_rounding(tmp_path, aligned):
+    rows, k = 8, 512
+    generator = torch.Generator().manual_seed(530)
+    source = torch.randn((1, k), generator=generator).cuda()
+    source[:, :32] = 0
+    source[:, 32:64] = torch.tensor([0.5, -0.5, 2.5, -2.5, 127, -127, 63, -63], device="cuda").repeat(4)
+    blocks, _ = packed_rows("Q5_K", rows, k // 256)
+    q4 = torch.from_numpy(blocks).cuda().reshape(rows, k // 256, 144)
+    high = torch.randint(0, 256, (rows, k // 256, 32), dtype=torch.uint8, generator=generator).cuda()
+    packed = torch.cat((q4[..., :16], high, q4[..., 16:]), dim=-1).reshape(rows, -1)
+    row_stride = packed.shape[-1] + (16 if aligned else 3)
+    weight = torch.empty((rows, row_stride), dtype=torch.uint8, device="cuda")
+    weight[:, :packed.shape[-1]] = packed
+    result = torch.full((rows + 3,), float("nan"), device="cuda")
+    call = dict(
+        family="quantized_matmul", variant="sm90_q5_k_ds4_dp4a", signature="source, weight, result",
+        tokens=1, width=rows, k=k, tile=4, local_n_capacity=rows, num_warps=4,
+        source_ptr="source", weight_ptr="weight", output_ptr="result",
+        source_row_stride=k, weight_row_stride=row_stride, output_row_stride=rows,
+        aligned_packed_rows=aligned, wide_source=aligned, schedule="pipelined_cs",
+    )
+    launch(tmp_path, "matmul/quantized_matmul/platforms/nvidia/sm90/q5_k_ds4_dp4a",
+           call, (source, weight, result), tasks=2)
+    expected = block_scaled_linear(
+        source, packed, torch.ones((rows, k // 256), device="cuda"), block_n=1, block_k=256,
+        activation_quantization="ggml_q8_1_ds4", weight_encoding="Q5_K",
+    ).flatten()
+    torch.testing.assert_close(result[:rows], expected, rtol=2e-5, atol=2e-5)
+    assert result[rows:].isnan().all()
+
+
+@pytest.mark.parametrize("aligned_words", [False, True])
+def test_q6_k_projection_preserves_q8_rounding_and_output_tail(tmp_path, aligned_words):
+    rows, k = 33, 2048
+    generator = torch.Generator().manual_seed(406)
+    packed = torch.randint(0, 256, (rows, k // 256, 210), dtype=torch.uint8, generator=generator)
+    scale = torch.rand((rows, k // 256, 1), generator=generator).mul(0.01).half()
+    packed[..., 208:] = scale.view(torch.uint8)
+    weight = packed.reshape(rows, -1).cuda()
+    source = torch.randn(k, generator=generator).cuda()
+    source[:32] = 0
+    source[32:64] = torch.tensor([1, -1, 2.5, -2.5, 127, -127, 63, -63], device="cuda").repeat(4)
+    prepared = torch.full_like(source, float("nan"))
+    result = torch.full((rows + 3,), float("nan"), device="cuda")
+    call = dict(
+        family="quantized_matmul", variant="sm90_q6_k_projection", signature="source, weight, result, prepared",
+        width=rows, k=k, tile=16, source_ptr="source", weight_ptr="weight", prepared_ptr="prepared",
+        output_ptr="result", weight_row_stride=weight.shape[-1], aligned_words=aligned_words,
+    )
+    layout_checks = []
+    for phase, tasks in (("prepare", k // 128), ("gemv", -(-rows // 16))):
+        phase_dir = tmp_path / phase
+        phase_dir.mkdir()
+        layout_checks.append(launch(
+            phase_dir, "matmul/quantized_matmul/platforms/nvidia/sm90/q6_k_projection",
+            {**call, "native_phase": phase, "local_n_capacity": tasks}, (source, weight, result, prepared), tasks=tasks,
+        ))
+    groups = source.reshape(-1, 32)
+    scale = groups.abs().amax(dim=1, keepdim=True) / 127
+    units = groups / torch.where(scale > 0, scale, 1.0)
+    magnitude = units.abs()
+    codes = units.sign() * (magnitude.floor() + (magnitude - magnitude.floor() >= 0.5))
+    expected_activation = codes.clamp(-127, 127) * scale.half().float()
+    if aligned_words:
+        packed_codes = prepared.view(torch.int8)[:k]
+        scales = prepared[k // 4:k // 4 + k // 32]
+        torch.testing.assert_close(packed_codes, codes.clamp(-127, 127).flatten().to(torch.int8), rtol=0, atol=0)
+        torch.testing.assert_close(scales, scale.half().float().flatten(), rtol=0, atol=0)
+    else:
+        torch.testing.assert_close(prepared, expected_activation.flatten(), rtol=0, atol=0)
+    values = decode_native_rows(weight, "Q6_K").reshape(rows, -1, 32)
+    lanes = torch.zeros_like(values[:, 0])
+    for group, activation in enumerate(expected_activation):
+        lanes += values[:, group] * activation
+    torch.testing.assert_close(result[:rows], lanes.sum(dim=1), rtol=5e-6, atol=2e-4)
+    assert result[rows:].isnan().all()
+    for ttgir in layout_checks:
+        assert_no_layout_changes(ttgir)
 
 
 @pytest.mark.parametrize("rounding", ["online_bf16", "two_pass"])
@@ -108,16 +194,16 @@ def test_simt_paged_attention(tmp_path, rounding):
     result = torch.full_like(query, float("nan"))
     scale = dim**-0.5
     call = dict(
-        family="dsa_paged_attention", variant="decode", decode_schedule="simt",
+        family="ragged_paged_attention", variant="indexed",
         signature="query, cache, table, topk, position, result",
-        query="query", kv_cache="cache", block_table="table", topk="topk", slot_mapping="position", result="result",
-        head_dim=dim, token_tile=tile, topk_width=width, topk_stride=1, block_size=page_size,
-        cache_strides=(2 * page_size * dim, 0, page_size * dim, dim, dim), layer_id=0,
-        head_sharded=False, num_query_heads=2, num_kv_heads=1, query_head_stride=dim, query_dim_stride=1,
-        result_head_stride=dim, result_dim_stride=1, writer_active="True", probability_rounding=rounding,
-        query_value_type="tl.bfloat16", scale=scale,
+        query="query", cache="cache", pages="table", indices="topk", slots="position", output="result",
+        width=dim, tile_d=dim, tile_kv=tile, index_width=width, block=page_size, layer=0,
+        query_heads=2, heads=1, layers=1, query_offset=f"head * {dim} + dim",
+        output_offset=f"head * {dim} + dim", index_offset="begin + row", is_ragged_state=False,
+        online=rounding == "online_bf16", softmax_block=tile, query_dtype="tl.bfloat16", scale=scale,
     )
-    ttgir = launch(tmp_path, "attention/dsa_paged_attention/decode", call, (query, cache, table, topk, position, result))
+    ttgir = launch(tmp_path, "attention/ragged_paged_attention/platforms/nvidia/sm90/indexed",
+                   call, (query, cache, table, topk, position, result))
     tokens = topk[(topk >= 0) & (topk <= position)]
     pages = table[tokens // page_size]
     keys, values = (cache[pages, i, tokens % page_size].float() for i in range(2))
@@ -150,21 +236,22 @@ def test_qsa_ranking(tmp_path, warps, budget, length, pages):
         query.zero_()
     table = torch.arange(pages - 1, -1, -1, dtype=torch.int32, device="cuda")
     group_tile = pages * page_size // ratio
-    rank_keys = torch.zeros((group_tile,), dtype=torch.uint64, device="cuda")
+    rank_keys = torch.empty((group_tile,), dtype=torch.int64, device="cuda")
     position = torch.tensor([length - 1], dtype=torch.int32, device="cuda")
     result = torch.full((budget + ratio - 1,), -99, dtype=torch.int32, device="cuda")
     call = dict(
-        family="qsa_indexer", variant="decode", can_rank=True,
+        family="paged_sparse_index_select", variant="ranked",
         signature="query, cache, table, norm, rank_keys, position, result",
-        query="query", cache="cache", table="table", layer=0, norm="norm", rank_keys="rank_keys",
-        position="position", result="result", writer_active="True", page_size=page_size,
-        cache_strides=(page_size * dim, 0, 0, dim), heads=heads, dim=dim, ratio=ratio, budget=budget,
-        width=budget + ratio - 1, score_tile=2, winner_tile=1 << (budget // ratio - 1).bit_length(),
-        group_tile=group_tile, output_tile=1 << (budget + ratio - 2).bit_length(),
-        ratio_tile=ratio, head_tile=heads, dim_tile=dim, rotary_half=32, log2_theta=13.287712379549449,
-        epsilon=1e-6, scale=dim**-0.5,
+        query="query", cache="cache", pages="table", layer=0, norm="norm", rank_keys="rank_keys",
+        slots="position", result="result", block=page_size,
+        cache_strides=(page_size * dim, 0, 0, dim), query_strides=(heads * dim, dim, 1),
+        heads=heads, heads_pad=heads, width=dim, pool=ratio, budget=budget, pooled=False,
+        tile_p=2, k_pad=1 << (budget // ratio - 1).bit_length(), k_groups=budget // ratio,
+        group_tile=group_tile, tile_out=1 << (budget + ratio - 2).bit_length(),
+        tile_d=dim, rotary=64, log2_theta=13.287712379549449,
+        epsilon=1e-6, score_scale=dim**-0.5, dtype="tl.bfloat16", selection_order="score",
     )
-    ttgir = launch(tmp_path, "attention/qsa_indexer/decode", call,
+    ttgir = launch(tmp_path, "attention/paged_sparse_index_select/platforms/nvidia/sm90/ranked", call,
                    (query, cache, table, norm, rank_keys, position, result), warps=warps)
     complete = length // ratio
     keys = cache[table].reshape(-1, dim)[:complete * ratio]

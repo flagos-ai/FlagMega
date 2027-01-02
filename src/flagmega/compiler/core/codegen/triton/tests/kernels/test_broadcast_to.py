@@ -15,6 +15,12 @@ from flagmega.ir.ops.tests.primitive_helpers import primitive_module
 from tests.devices import require_nvidia_sm90
 
 
+def test_scalar_broadcast_to_compiles():
+    module = primitive_module(fm.get_definition("tensors.broadcast_to"), (fm.tensor_type("float32", ()),), shape=())
+    compiled = Compiler().compile(replace(module, stage="distribute")).module
+    assert compiled.stage == "bufferized_tir"
+
+
 @pytest.mark.parametrize("shape,output_shape,vector,split", [
     ((8, 1), (8, 5), False, False),
     ((7, ), (3, 7), True, False),

@@ -9,6 +9,10 @@ from flagmega.abi.programs.prefill_projection import prefill_slice_recipe
 from flagmega.compiler.core.codegen.categories import register_declared_kernel_family
 from flagmega.compiler.core.codegen.triton.families.bindings.common import (
     _active_prefix_size,
+    _buffer,
+    _next_power_of_two,
+    _pointer,
+    _static_shape,
     _tensor_type,
     register_builtin_family_encoder,
 )
@@ -20,6 +24,10 @@ from flagmega.compiler.core.codegen.triton.layout.single_owner import (
     corex_g32_diagnostic,
     corex_slice_recipe,
     corex_token_rows,
+)
+from flagmega.compiler.ops.tensor.codegen.triton.transpose_2d import (
+    bind_c220_transpose_2d,
+    propose_c220_transpose_2d,
 )
 from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.ir import SBP, DistributedType, Node, get_definition
@@ -62,6 +70,10 @@ class TensorTransformCandidateProvider:
             if source.rank > 1 and indices.rank == 1:
                 return propose_ragged(node, context, "gather_rows", indices.shape[0])
         implementations = context.implementations(family, indexing="local")
+        if family == "permute":
+            proposal, implementations = propose_c220_transpose_2d(node, context, implementations)
+            if proposal is not None:
+                return proposal
         if family == "concat":
             result_type = tensor_of(context.module.node_map[node.id].type)
             axis = normalize_axis(node.attrs["axis"], result_type.rank)
@@ -95,7 +107,7 @@ class TensorTransformCandidateProvider:
             and node.metadata.get("kernel_program_kind") in (None, "ordinary")
             and single_block_type and mesh in (None, ExecutionMesh.fixed((1,)), ExecutionMesh.dynamic())
         )
-        sym_gpu_tiled = single_gpu_mesh and not rows.is_fixed and not corex_g32_diagnostic(context)
+        sym_gpu_tiled = single_gpu_mesh and rows is not None and not rows.is_fixed and not corex_g32_diagnostic(context)
         tiled = rows is not None and all(dim.is_fixed for dim in features) and (
             mesh == ExecutionMesh.dynamic() or sym_gpu_tiled
         )
@@ -212,6 +224,8 @@ def tensor_transform_call(raw):
     input_tensor, output_tensor = tensor_of(source_type), tensor_of(result_type)
     if input_tensor.dtype != output_tensor.dtype or input_tensor.rank != output_tensor.rank:
         raise CodegenError("Tensor transforms require matching scalar/vector dtype and rank.")
+    if raw["semantic_op"] == "tensors.permute" and raw["variant"] == "c220_transpose_2d":
+        return bind_c220_transpose_2d(raw, source, result, input_abi, output_abi)
     domain = _scalar_local_domain(output_abi, "offsets", bounded=True)
     coordinates = list(domain["local_coordinates"])
     attrs = raw["semantic_attrs"]
@@ -460,37 +474,26 @@ def gather_call(raw):
         emit_local_scalar_offset(
             index_buffer["abi"], index_coordinates, lane_coordinate=domain["lane_coordinate"],
             bounded_vars=domain.get("bounded_vars")),
-        "source_offset":
-        emit_local_scalar_offset(source["abi"], value_coordinates, lane_coordinate=domain["lane_coordinate"],
-                                 bounded_vars=domain.get("bounded_vars")),
-        "result_offset":
-        emit_local_scalar_offset(
+        "source_offset": emit_local_scalar_offset(
+            source["abi"], value_coordinates, lane_coordinate=domain["lane_coordinate"],
+            bounded_vars=domain.get("bounded_vars"),
+        ),
+        "result_offset": emit_local_scalar_offset(
             result["abi"], domain["local_coordinates"], lane_coordinate=domain["lane_coordinate"],
-            bounded_vars=domain.get("bounded_vars")),
-        "writer_active":
-        _canonical_writer_active(result["abi"]),
-        "tile":
-        int(raw["parameters"]["elements_per_program"]),
+            bounded_vars=domain.get("bounded_vars"),
+        ),
+        "writer_active": _canonical_writer_active(result["abi"]),
+        "tile": int(raw["parameters"]["elements_per_program"]),
     }
 
 
 @register_builtin_family_encoder('gather_rows')
 def gather_rows_call(raw):
-    from math import prod
-
-    from flagmega.compiler.core.codegen.triton.families.bindings.common import (
-        _buffer,
-        _next_power_of_two,
-        _pointer,
-        _static_shape,
-    )
-
-    source = _buffer(raw, "inputs", "value")
-    indices = _buffer(raw, "inputs", "indices")
+    source, indices = _buffer(raw, "inputs", "value"), _buffer(raw, "inputs", "indices")
     result = _buffer(raw, "outputs", "result")
     width = prod(_static_shape(result["abi"], "local_capacity_shape")[1:])
     return {
-        "source": _pointer(source), "indices": _pointer(indices), "result": _pointer(result),
-        "width": width, "tile": min(256, _next_power_of_two(width)), "tokens": emit_active_extent(source["abi"], 0),
+        "source": _pointer(source), "indices": _pointer(indices), "result": _pointer(result), "width": width,
+        "tile": min(256, _next_power_of_two(width)), "tokens": emit_active_extent(source["abi"], 0),
         "rows": emit_active_extent(indices["abi"], 0),
     }

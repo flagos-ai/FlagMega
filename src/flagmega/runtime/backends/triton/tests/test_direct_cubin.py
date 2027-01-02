@@ -33,6 +33,13 @@ from flagmega.runtime.hal.nvidia.direct_cubin import (
 )
 
 
+@pytest.fixture(autouse=True)
+def nvidia_driver_environment(monkeypatch):
+    import torch
+
+    monkeypatch.setattr(torch.version, "hip", None)
+
+
 def test_direct_cubin_handles_belong_to_the_live_driver(monkeypatch):
     from flagmega.runtime.hal.nvidia import direct_cubin
 

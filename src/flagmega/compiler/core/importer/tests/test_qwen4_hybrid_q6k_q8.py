@@ -24,6 +24,23 @@ def test_hc8_rounds_using_stored_scale():
     assert codes.flatten()[:2].tolist() == [127, 64]
 
 
+def test_qwen4_single_token_fp32_projection_preserves_matmul():
+    from flagmega.compiler.models.qwen4_moe.decoder import linear
+    from flagmega.ir import Module, tensor_type
+
+    class Projection(Module):
+        def forward(self):
+            value = self.input("value", tensor_type("float32", (1, 2048)))
+            weight = self.input("weight", tensor_type("float32", (256, 2048)))
+            self.function("main", (value, weight), (linear(value, weight, name="router_logits"),))
+
+    module = Projection(dialect="high_level", stage="imported", entry="main").build()
+    projection = module.node_map[module.function_map["main"].outputs[0]]
+    assert projection.op == "math.matmul"
+    assert projection.attrs["transpose_b"] is True
+    assert projection.type == tensor_type("float32", (1, 256))
+
+
 def test_hybrid_q6k_q8_projection_formats_and_lowering():
     from flagmega.compiler.models.qwen4_moe.decoder import linear
     from flagmega.compiler.models.qwen4_moe.importer import Qwen4MoeImporter

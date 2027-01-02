@@ -117,6 +117,7 @@ def test_dspark_load_defaults_to_resident_packed_head(tmp_path, monkeypatch):
     scales = SimpleNamespace(device=device, dtype=torch.float16, shape=(config.vocab_size, config.hidden_size // 32),
                              is_contiguous=lambda: True)
     packed = codes, scales
+    monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _: (12, 0))
     monkeypatch.setattr(DSparkHead, "load", lambda *_, **kwargs: kwargs)
     loaded = load_dspark_head(tmp_path, config, device, verify_head_weights=lambda: packed)

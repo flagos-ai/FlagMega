@@ -35,6 +35,9 @@ supports_async_dma = true
 [calibration]
 launch_overhead_us = 1.5
 
+[policy_thresholds]
+repack_avoid_min_bytes = 1
+
 [fusion]
 enabled_patterns = ["matmul_epilogue", "norm_quant", "elementwise_chain"]
 minimum_savings_bytes = 1

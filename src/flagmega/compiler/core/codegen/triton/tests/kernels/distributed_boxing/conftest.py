@@ -25,12 +25,15 @@ def partial_sum_module(values=1, partial_axes=(0, 1), *, use_mean=False):
         def forward(self):
             source = self.input("source", value_type)
             local = fm.F.distributed.force_boxing(source, distributed, name="load")
-            stats = fm.F.nn.norm_stats(local, axis=1, use_mean=use_mean, name="stats")
-            result = fm.F.distributed.force_boxing(
-                stats,
-                fm.logical_type(stats.type),
-                name="reduce",
-            )
+            square = fm.F.math.mul(local, local, name="square")
+            operands = (local, square) if use_mean else (square,)
+            reduced = []
+            for operand in operands:
+                partial = fm.F.math.reduce_sum(operand, axes=(1,), keep_dims=True)
+                assert partial.type.partial is not None
+                materialized = fm.F.distributed.force_boxing(partial, fm.logical_type(partial.type))
+                reduced.append(fm.F.tensors.reshape(materialized, (1, values, 1)))
+            result = fm.F.tensors.concat(*reduced, axis=0) if use_mean else reduced[0]
             self.function("main", (source, ), (result, ))
 
     module = PartialSum(

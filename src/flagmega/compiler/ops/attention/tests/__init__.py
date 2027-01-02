@@ -1,3 +1,3 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for attention code generation."""
+"""Tests for attention compilation."""

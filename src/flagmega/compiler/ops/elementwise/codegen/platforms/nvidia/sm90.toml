@@ -1,0 +1,11 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[[implementations]]
+id = "tir.reduce_sum.tiled_rows_short_middle_axis"
+family = "reduce_sum"
+variant = "tiled_rows"
+requires = ["ptx"]
+parameters = { elements_per_program = 256, row_tile = 64 }
+contract = { indexing = "local" }
+facts = { required_codegen_backend = "triton", internal_grid_barriers = 0 }

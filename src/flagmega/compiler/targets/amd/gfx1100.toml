@@ -50,3 +50,16 @@ max_sram_fraction = 0.75
 name = "amd-gfx1100/v1"
 inherit_portable = true
 use_cost_model = true
+
+[catalog.override_contract."tir.rotary_positions.portable"]
+cooperative_single_token = true
+
+[catalog.override_contract."tir.ragged_kv_update.portable"]
+cooperative_single_token = true
+
+[catalog.override_contract."tir.ragged_paged_attention.portable"]
+cooperative_single_token = true
+
+[catalog.override_parameters."tir.dense_matmul.scalar_gemv"]
+# Amortize the scalar GEMV loop over vector loads along the contiguous K axis.
+block_k = 512

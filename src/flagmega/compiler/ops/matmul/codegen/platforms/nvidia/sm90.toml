@@ -1,0 +1,372 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[[implementations]]
+id = "tir.dense_matmul.sm90_cooperative_gemv"
+family = "dense_matmul"
+variant = "gemv"
+priority = 85
+# Reuse each activation load across output channels and keep the K128 fold.
+parameters = { block_k = 128, tile_n = 8, reduction_pipeline_stages = 2 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, transpose_b = true }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+id = "tir.dense_matmul.sm90_cooperative_gemv_unpipelined"
+family = "dense_matmul"
+variant = "gemv"
+priority = 86
+parameters = { block_k = 128, tile_n = 8, compute_num_warps = 8, reduction_values_per_lane = 4, reduction_lanes_per_warp = 32 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, transpose_b = true, required_numerical_contract = "vllm-493bd8323-inductor-level3" }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+id = "tir.dense_matmul.sm90_cooperative_gemv_k512"
+family = "dense_matmul"
+variant = "gemv"
+priority = 88
+parameters = { block_k = 512, tile_n = 16, compute_num_warps = 8, reduction_values_per_lane = 8, reduction_lanes_per_warp = 32 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, transpose_b = true, required_numerical_contract = "vllm-493bd8323-inductor-level3" }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+id = "tir.dense_matmul.sm90_cooperative_gemv_n64"
+family = "dense_matmul"
+variant = "gemv"
+priority = 89
+parameters = { block_k = 256, tile_n = 64, compute_num_warps = 8, reduction_values_per_lane = 8, reduction_lanes_per_warp = 32 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", cooperative_bf16_gemv = true, minimum_local_output_extent = 48, transpose_b = true, required_numerical_contract = "vllm-493bd8323-inductor-level3" }
+facts = { required_codegen_backend = "triton" }
+
+[[implementations]]
+id = "tir.dense_matmul.ordered_mma_k16"
+family = "dense_matmul"
+variant = "mma"
+requires = ["wmma"]
+parameters = { block_k = 16, tile_m = 16, tile_n = 64 }
+contract = { supports_local_row_loop = true, input_kind = "logical", epilogue = "none", vectorization_kind = "scalar", distribution_kind = "canonical", required_reduction_order = "mma_k16" }
+facts = { portable_triton = true, ordered_mma_accumulation = true }
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm90_native_projection"
+requires = ["ptx"]
+standalone_tasks = true
+kernel_scheme = "native_packed_gemv"
+contract = { weight_encodings = ["iq4_xs", "q4_k", "q5_k"], k_alignment = 256, supported_dtypes = ["float32", "float16", "bfloat16"], allowed_activation_modes = ["none", "ggml_q8_1", "ggml_q8_1_fp32", "ggml_q8_1_ds4"] }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm90_native_projection"
+m_range = [1, 1]
+n_range = [1, 8]
+tile_m = 1
+tile_n = 4
+tile_k = 128
+num_warps = 4
+rationale = "Hopper packed SIMT projection with four-row tiles for narrow outputs."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm90_native_projection"
+m_range = [1, 1]
+n_range = [9, 1048576]
+tile_m = 1
+tile_n = 16
+tile_k = 128
+num_warps = 4
+rationale = "Hopper packed SIMT projection with a common row layout for loads, reductions and stores."
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm90_q5_k_ds4_dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "q5_k"
+kernel_scheme = "native_packed_gemv"
+contract = { k_alignment = 512, requires_full_output_tiles = true, allowed_activation_modes = ["ggml_q8_1_ds4"], supported_dtypes = ["float32"], bind_extra_params = ["dp4a_schedule"] }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm90_q5_k_ds4_dp4a"
+weight_encoding = "q5_k"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [8192, 16384]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 32
+tile_k = 256
+num_warps = 16
+extra_params = { dp4a_schedule = "pipelined_nc" }
+rationale = "Use full Hopper output tiles and register-prefetched Q5_K pairs for wide singleton projections."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm90_q5_k_ds4_dp4a"
+weight_encoding = "q5_k"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [128, 512]
+k_range = [8192, 8192]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 16
+extra_params = { dp4a_schedule = "pipelined_nc" }
+rationale = "Split the long K axis across four warps per output row and prefetch paired Q5_K blocks."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm90_q5_k_ds4_dp4a"
+weight_encoding = "q5_k"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [256, 768]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 16
+extra_params = { dp4a_schedule = "pipelined_nc" }
+rationale = "Use a compact four-row CTA and split K across warps for narrow Q5_K projections."
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm90_q5_k_ds4_prepared"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "q5_k"
+kernel_scheme = "q5_k_ds4_prepared"
+contract = { k_alignment = 256, allowed_activation_modes = ["ggml_q8_1_ds4"] }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm90_q5_k_ds4_prepared"
+weight_encoding = "q5_k"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [8192, 32768]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 16
+tile_k = 256
+num_warps = 4
+rationale = "Share the exact Q8_1 DS4 group preparation across wide Hopper Q5_K projections."
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "nvidia_dp4a"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "iq4_xs"
+kernel_scheme = "dp4a"
+contract = { k_alignment = 512, tile_n_ladder = [32, 16, 8, 4, 2, 1], bind_extra_params = ["dp4a_schedule", "simt_k128_order", "exact_div"], supported_dtypes = ["float32"], allowed_activation_modes = ["ggml_q8_1_fp32"] }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a"
+weight_encoding = "iq4_xs"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [260, 260]
+k_range = [8192, 8192]
+tile_m = 1
+tile_n = 4
+tile_k = 256
+num_warps = 4
+extra_params = { dp4a_schedule = "pipelined_cs" }
+rationale = "Use one warp per output row and keep the native IQ4_XS weights packed along the long K axis."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a"
+weight_encoding = "iq4_xs"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [1024, 3072]
+k_range = [512, 512]
+tile_m = 1
+tile_n = 8
+tile_k = 256
+num_warps = 8
+extra_params = { dp4a_schedule = "pipelined_cs" }
+rationale = "Use one warp per row when the IQ4_XS reduction contains one packed K512 pair."
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm90_iq4_xs_prepared"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "iq4_xs"
+kernel_scheme = "iq4_xs_prepared"
+contract = { k_alignment = 256, allowed_activation_modes = ["ggml_q8_1_fp32"] }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm90_iq4_xs_prepared"
+weight_encoding = "iq4_xs"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [64, 512]
+k_range = [4096, 16384]
+tile_m = 1
+tile_n = 1
+tile_k = 256
+num_warps = 4
+rationale = "Prepare Q8_1 activations once and launch one packed FP32 dot per output row."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a"
+weight_encoding = "iq4_xs"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [32, 128]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 1
+tile_k = 256
+num_warps = 4
+extra_params = { dp4a_schedule = "pipelined_cs" }
+rationale = "Pack Q8_1 activation in the same CTA as each narrow projection row, using four independent K512 stripes."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm90_iq4_xs_prepared"
+weight_encoding = "iq4_xs"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [512, 512]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 2
+tile_k = 256
+num_warps = 2
+rationale = "Reuse the prepared Q8_1 activation and assign two independent row warps per CTA."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a"
+weight_encoding = "iq4_xs"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [2048, 2048]
+k_range = [4096, 4096]
+tile_m = 1
+tile_n = 16
+tile_k = 256
+num_warps = 16
+extra_params = { dp4a_schedule = "pipelined_cs" }
+rationale = "Project one packed IQ4_XS row per warp with pipelined K512 block pairs."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "nvidia_dp4a"
+weight_encoding = "iq4_xs"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [8192, 8192]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 32
+tile_k = 256
+num_warps = 8
+extra_params = { dp4a_schedule = "pipelined_cs" }
+rationale = "Reuse Q8_1 activation packets across thirty-two native IQ4_XS output rows."
+
+[[implementations]]
+family = "quantized_matmul"
+variant = "sm90_q6_k_projection"
+requires = ["ptx"]
+standalone_tasks = true
+weight_encoding = "q6_k"
+kernel_scheme = "q6_k_projection"
+contract = { k_alignment = 256, allowed_activation_modes = ["ggml_q8_1"] }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm90_q6_k_projection"
+weight_encoding = "q6_k"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [1024, 1048576]
+tile_m = 1
+tile_n = 16
+tile_k = 256
+num_warps = 4
+rationale = "Prepare shared Q8_1 values once and keep Q6_K packed through Hopper SIMT GEMV."
+
+[[schedule_rules]]
+op_kind = "matmul"
+variant = "sm90_q6_k_projection"
+weight_encoding = "q6_k"
+dtype = "float32"
+m_range = [1, 1]
+n_range = [248320, 248320]
+k_range = [2048, 2048]
+tile_m = 1
+tile_n = 8
+tile_k = 256
+num_warps = 2
+rationale = "Stream aligned Q6_K block pairs through two warps using shared packed Q8_1 activations."
+
+[[implementations]]
+id = "tir.dense_matmul_glu.sm90_split_n_gemv"
+family = "dense_matmul_glu"
+variant = "split_n_gemv"
+requires = ["ptx"]
+parameters = { tile_n = 8, block_k = 256, compute_num_warps = 8, pdl_weight_preload = 2 }
+contract = { fusion_kinds = ["paired_dense_glu", "rms_paired_dense_glu"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
+facts = { required_codegen_backend = "triton", isolated_launch = true, default_maxnreg = 64 }
+
+[[implementations]]
+id = "tir.dense_matmul_glu.sm90_split_n_gemv_grouped"
+family = "dense_matmul_glu"
+variant = "split_n_gemv"
+requires = ["ptx"]
+parameters = { tile_n = 16, block_k = 256, compute_num_warps = 8, pdl_weight_preload = 2 }
+contract = { fusion_kinds = ["rms_paired_dense_glu"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
+facts = { required_codegen_backend = "triton", isolated_launch = true }
+
+[[implementations]]
+id = "tir.dense_matmul_residual.sm90_split_n_gemv"
+family = "dense_matmul_residual"
+variant = "split_n_gemv"
+requires = ["ptx"]
+parameters = { pdl_weight_preload = 1, stats_tile_n = 8, warp_row_fold = true }
+contract = { fusion_kinds = ["dense_projection_residual"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
+facts = { required_codegen_backend = "triton", isolated_launch = true, default_maxnreg = 128 }
+
+[[implementations]]
+id = "tir.dense_matmul_residual.sm90_pdl_down_gemv"
+family = "dense_matmul_residual"
+variant = "split_n_gemv"
+requires = ["ptx"]
+parameters = { tile_n = 2, block_k = 1024, compute_num_warps = 4, pdl_weight_preload = 3 }
+contract = { fusion_kinds = ["dense_projection_residual"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
+facts = { required_codegen_backend = "triton", isolated_launch = true, default_maxnreg = 64 }
+
+[[implementations]]
+id = "tir.dense_matmul_residual.sm90_pdl_o_gemv"
+family = "dense_matmul_residual"
+variant = "split_n_gemv"
+requires = ["ptx"]
+parameters = { tile_n = 8, block_k = 512, compute_num_warps = 4, pdl_weight_preload = 4, stats_tile_n = 8 }
+contract = { fusion_kinds = ["dense_projection_residual"], supports_task_launch_recipe = true, requires_dynamic_mesh = true }
+facts = { required_codegen_backend = "triton", isolated_launch = true, default_maxnreg = 128 }
+
+[[implementations]]
+id = "tir.dense_rms_logits_argmax.sm90_pdl_vocab"
+family = "dense_rms_logits_argmax"
+variant = "pdl_vocab"
+requires = ["ptx"]
+requires_feature = "pdl"
+parameters = { tile_n = 8, block_k = 256, compute_num_warps = 4, pdl_weight_preload = 3, max_ctas = 764 }
+contract = { fusion_kinds = ["rms_dense_logits_argmax"] }
+facts = { required_codegen_backend = "triton", isolated_launch = true, internal_grid_barriers = 0 }

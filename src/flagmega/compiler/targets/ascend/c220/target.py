@@ -10,6 +10,7 @@ from flagmega.compiler.core.targets.plugin import ConfiguredTarget
 from flagmega.compiler.core.targets.topology import DeviceTopologyProfile, _reconfigure_topology_target
 from flagmega.compiler.targets.ascend import Ascend910Capability, Ascend910Machine
 from flagmega.ir import ExecutionMesh, Placement
+from flagmega.ir.schemas.decode_geometry import is_exact_single_token
 from flagmega.ir.schemas.execution_mesh import node_execution_mesh
 
 
@@ -43,6 +44,62 @@ class Ascend910Target(ConfiguredTarget):
     def with_topology(self, topology: DeviceTopologyProfile | str) -> "Ascend910Target":
         return _reconfigure_topology_target(self, topology)
 
+    def prepare_before_hoist(self, module):
+        module = super().prepare_before_hoist(module)
+        if (
+            self.codegen_backend in (None, "triton")
+            and module.metadata.get("scope") == "text-decoder"
+            and is_exact_single_token(module)
+        ):
+            from flagmega.compiler.ops.attention.fuse_rope import fuse_rotary_blocks
+
+            module = fuse_rotary_blocks(module, fuse_repeated_fp32=True)
+        return module
+
+    def prepare_pre_vectorize(self, module):
+        module = super().prepare_pre_vectorize(module)
+        if self.codegen_backend not in (None, "triton"):
+            return module
+        catalog = self.implementation_catalog()
+        if catalog is None:
+            return module
+        supported = catalog.supported_fusion_kinds(self.hardware)
+        if "routed_bank_gate_up" in supported:
+            from flagmega.compiler.ops.fused.routed.fuse_packed import preserve_packed_routed_gate_up
+
+            module = preserve_packed_routed_gate_up(module)
+        if "hc_stream_collapse" in supported:
+            from flagmega.compiler.ops.fused.hyper.fuse_stream_collapse import mark_hc_stream_collapse_operands
+
+            module = mark_hc_stream_collapse_operands(module)
+        if "mixed_stream_residual" in supported:
+            from flagmega.compiler.ops.fused.hyper.fuse_mixed_stream_residual import preserve_mixed_stream_residual
+
+            module = preserve_mixed_stream_residual(module)
+        if "injected_stream_rms" in supported:
+            from flagmega.compiler.ops.fused.hyper.fuse_injected_rms import preserve_injected_rms
+
+            module = preserve_injected_rms(module)
+        if "q4_0_swiglu" in supported:
+            from flagmega.compiler.ops.fused.gated.fuse_q4_0_swiglu import preserve_q4_0_swiglu
+
+            module = preserve_q4_0_swiglu(module)
+        return module
+
+    def prefer_scalar_vectorization(self, node, module) -> bool:
+        if any(node.metadata.get(kind) for kind in (
+            "packed_routed_gate_up_candidate",
+            "hc_stream_collapse_operand",
+            "gated_rms_candidate",
+            "mixed_stream_candidate",
+            "q4_0_swiglu_candidate",
+        )):
+            return True
+        return super().prefer_scalar_vectorization(node, module)
+
+    def allow_scalar_boundary_repack_avoidance(self, module) -> bool:
+        return self.execution_domain_policy.supports_quantized_expert_decode(module, weight_encoding="q4_0")
+
     def _ordinary_domains(self, module):
         mesh = ExecutionMesh.fixed((1,), axes=("b",)).to_data()
         nodes = tuple(
@@ -57,3 +114,10 @@ class Ascend910Target(ConfiguredTarget):
         return replace(module, nodes=nodes)
 
     prepare_distribution_search = _ordinary_domains
+
+    def canonicalize_tir_weights(self, module, *, final=False):
+        if not final or self.codegen_backend not in (None, "triton"):
+            return module
+        from flagmega.compiler.targets.ascend.planar_q4_weights import canonicalize_ascend_planar_q4_weights
+
+        return canonicalize_ascend_planar_q4_weights(module, vector_cores=self.machine.capability.vector_core_num)
