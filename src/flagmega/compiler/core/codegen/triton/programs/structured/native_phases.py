@@ -120,6 +120,10 @@ class StructuredNativePhases:
                 phase_launch.pop("maxnreg", None)
             if "phase_launch_recipe" in extra:
                 phase_launch["launch_recipe"] = extra["phase_launch_recipe"]
+            if "phase_launch_options" in extra:
+                from flagmega.abi.programs.contracts import vector_core_launch_options
+
+                phase_launch.update(vector_core_launch_options(extra["phase_launch_options"]))
             self.invoke(name, phase_program, phase_launch, environment, path=path)
 
 

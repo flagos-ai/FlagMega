@@ -14,8 +14,9 @@ from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.q
 
 
 @triton.jit
-def q4_0_swiglu_prepare(source, prepared, K: tl.constexpr):
-    prepare_q4_fp8_strided(source, prepared, K)
+def q4_0_swiglu_prepare(source, prepared, K: tl.constexpr, GROUP_TILE: tl.constexpr = 1,
+                        SINGLE_WAVE: tl.constexpr = False):
+    prepare_q4_fp8_strided(source, prepared, K, GROUP_TILE, SINGLE_WAVE)
 
 
 @triton.jit

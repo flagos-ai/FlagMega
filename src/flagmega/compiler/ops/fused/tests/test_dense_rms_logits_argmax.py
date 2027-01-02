@@ -93,16 +93,16 @@ def test_ascend_short_middle_axis_reduce_sum_uses_contiguous_tiled_rows(tmp_path
 
 
 @pytest.mark.parametrize(
-    ("width", "k", "expected_layout", "expected_symbol", "expected_phases"),
+    ("width", "k", "expected_layout", "expected_fp16", "expected_symbol", "expected_phases"),
     [
-        (12288, 2048, "tiled_k_major", "_flagmega_ascend_tiled_planar_q4_0_gemv", 2),
-        (2048, 4096, "tiled_k_major", "_flagmega_inline_f16_q4_0_gemv", 3),
-        (2048, 512, "tiled_k_major", "_flagmega_ascend_tiled_planar_q4_0_gemv", 1),
-        (260, 8192, "matrix", "_flagmega_ascend_matrix_planar_q4_0_gemv", 2),
+        (12288, 2048, "tiled_k_major", True, "_flagmega_inline_f16_q4_0_gemv", 3),
+        (2048, 4096, "tiled_k_major", True, "_flagmega_inline_f16_q4_0_gemv", 3),
+        (2048, 512, "tiled_k_major", False, "_flagmega_ascend_tiled_planar_q4_0_gemv", 1),
+        (260, 8192, "matrix", False, "_flagmega_ascend_matrix_planar_q4_0_gemv", 2),
     ],
 )
 def test_ascend_constant_q4_0_repacks_to_planar_layouts(
-    tmp_path, width, k, expected_layout, expected_symbol, expected_phases,
+    tmp_path, width, k, expected_layout, expected_fp16, expected_symbol, expected_phases,
 ):
     class ConstProjection(ir.Module):
         def forward(self):
@@ -120,7 +120,7 @@ def test_ascend_constant_q4_0_repacks_to_planar_layouts(
         node.op == "tensors.repack"
         and node.attrs.get("transform") == "q4_0_planar"
         and node.attrs.get("options", {}).get("layout") == expected_layout
-        and node.attrs.get("options", {}).get("fp16_codes") is True
+        and bool(node.attrs.get("options", {}).get("fp16_codes", False)) is expected_fp16
         for recipe in compiled.constant_recipes
         for node in recipe.nodes
     )
@@ -153,7 +153,7 @@ def test_ascend_constant_q4_0_swiglu_fuses_with_shared_fp8_prep(tmp_path):
     compiled = Compiler(CompileOptions(target="ascend-910", codegen_backend="triton")).compile(imported).module
     assert any(sel.candidate_id == "tir.q4_0_swiglu.c220_q4_0_swiglu" for sel in compiled.selections)
     package = render_triton_package(compiled, tmp_path)
-    assert [k["grid"] for k in package["kernels"]] == [[48, 1, 1], [48, 1, 1], [8, 1, 1]]
+    assert [k["grid"] for k in package["kernels"]] == [[32, 1, 1], [48, 1, 1], [8, 1, 1]]
     source = read_program_sources(tmp_path, package)
     ast.parse(source)
     assert "q4_0_swiglu_f16_split_k" in source

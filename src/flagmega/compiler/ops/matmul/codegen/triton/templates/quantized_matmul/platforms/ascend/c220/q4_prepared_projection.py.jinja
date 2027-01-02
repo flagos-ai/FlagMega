@@ -7,7 +7,7 @@ from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.q
 
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
-    _flagmega_prepare_q4_fp8_strided({{ call.source_ptr }}, {{ call.prepared_ptr }}, {{ call.k }})
+    _flagmega_prepare_q4_fp8_strided({{ call.source_ptr }}, {{ call.prepared_ptr }}, {{ call.k }}, {{ call.planar_prep_group_tile | default(1) }}, {{ call.planar_prep_single_wave | default(false) }})
 {% elif call.native_phase == "prepare" %}
 from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.vocab_gemv import (
     prepare_q4_fp8 as _flagmega_prepare_q4_fp8,

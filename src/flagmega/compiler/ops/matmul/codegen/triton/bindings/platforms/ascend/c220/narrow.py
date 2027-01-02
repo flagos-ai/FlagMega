@@ -36,11 +36,14 @@ def encode_narrow_q4(raw, source, result, width, k):
     cores = int(params["vector_cores"])
     warps = int(params["compute_num_warps"])
     planar = params.get("planar_q4_0_layout") == "matrix"
+    groups = k // 32
+    tile_n = 2 if (planar and k <= 2048 and (groups & (groups - 1)) == 0 and width % 2 == 0) else 1
+    gemv_grid = min(cores, -(-width // tile_n))
     phases = (
-        (("gemv", (min(cores, width), 1, 1), warps, None),)
+        (("gemv", (gemv_grid, 1, 1), warps, None),)
         if planar
         else (
-            ("prepare", (min(cores, k // 32), 1, 1), warps, None),
+            ("prepare", (min(cores, groups), 1, 1), warps, None),
             ("gemv", (min(cores, width), 1, 1), warps, None),
         )
     )
@@ -48,6 +51,7 @@ def encode_narrow_q4(raw, source, result, width, k):
         "width": width,
         "k": k,
         "planar": planar,
+        "tile_n": tile_n,
         "source_ptr": _pointer(source),
         "weight_ptr": _pointer(weight),
         "prepared_ptr": _pointer(prepared),

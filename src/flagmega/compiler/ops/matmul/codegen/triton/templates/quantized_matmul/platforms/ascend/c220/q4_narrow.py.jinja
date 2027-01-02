@@ -17,7 +17,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% elif call.planar | default(false) %}
     _flagmega_narrow_q4_gemv(
         {{ call.source_ptr }}, {{ call.weight_ptr }}, {{ call.output_ptr }}, {{ call.k }}, {{ call.width }},
-        True, True,
+        True, True, {{ call.tile_n | default(1) }},
     )
 {% else %}
     _flagmega_narrow_q4_gemv(

@@ -51,20 +51,21 @@ def _fresh_id(base: str, occupied: set[str]) -> str:
 
 
 def _inline_f16_split_k(n: int, k: int, vector_cores: int) -> tuple[int, int] | None:
-    """Choose a 1-wave split-K FP16-code schedule for underfilled wide projections."""
+    """Choose a split-K FP16-code schedule for underfilled wide projections."""
     groups = k // 32
     if groups < 64:
         return None
-    for tile in (512, 64):
-        tiles, rem = divmod(n, tile)
-        if rem or not 0 < tiles < vector_cores:
-            continue
+    tiles, rem = divmod(n, 512)
+    if not rem and 0 < tiles < vector_cores:
         wave_splits, split_rem = divmod(vector_cores, tiles)
-        if split_rem or not 3 <= wave_splits <= 12:
-            continue
-        if (wave_splits - 1) * (-(-groups // wave_splits)) >= groups:
-            continue
-        return tile, wave_splits
+        splits = wave_splits if (not split_rem and 3 <= wave_splits <= 12) else groups // 8
+        if tiles * splits >= vector_cores and (splits - 1) * (-(-groups // splits)) < groups:
+            return 512, splits
+    tiles, rem = divmod(n, 64)
+    if not rem and 0 < tiles < vector_cores:
+        wave_splits, split_rem = divmod(vector_cores, tiles)
+        if not split_rem and 3 <= wave_splits <= 12 and (wave_splits - 1) * (-(-groups // wave_splits)) < groups:
+            return 64, wave_splits
     return None
 
 
@@ -104,10 +105,10 @@ def _choose_planar_spec(
         return ("matrix", None, False, 1)
     if variant == "c220_q4_0_swiglu":
         if n % 64 != 0 or k < 64 or k % 64 != 0:
-            return ("matrix", None, True, 1)
+            return ("matrix", None, False, 1)
         tiles = n // 64
-        splits = lcm(vector_cores, 2 * tiles) // (2 * tiles)
-        if 1 < splits <= k // 32 and 2 * tiles * splits == vector_cores:
+        splits = vector_cores // (2 * tiles)
+        if 1 < splits <= k // 32:
             return ("tiled_k_major", 64, True, splits)
         return ("tiled_k_major", 64, True, 1)
     if variant == "c220_q4_vocab" and n >= 65536 and n % 512 == 0:
@@ -119,8 +120,8 @@ def _choose_planar_spec(
     wide_min_tasks = (2 * vector_cores + 2) // 3
     for tile_n in (256, 128, 64):
         if n % tile_n == 0 and n // tile_n >= wide_min_tasks:
-            return ("tiled_k_major", tile_n, True, 1)
-    return ("matrix", None, True, 1)
+            return ("tiled_k_major", tile_n, False, 1)
+    return ("matrix", None, False, 1)
 
 
 def _is_packable_q4_type(value_type, expected_rank: int) -> tuple[int, ...] | None:

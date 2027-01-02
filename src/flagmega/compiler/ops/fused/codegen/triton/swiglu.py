@@ -104,6 +104,11 @@ def propose_q4_0_swiglu_region(node: Node, context, _hint: Mapping[str, object])
 
 @register_builtin_family_encoder("q4_0_swiglu")
 def q4_0_swiglu_call(raw) -> dict[str, object]:
+    from flagmega.compiler.ops.matmul.codegen.triton.bindings.platforms.ascend.c220.vocab import (
+        prep_fp8_schedule,
+        split_k_group_tile,
+    )
+
     source, gate, up = (arg["buffers"][0] for arg in raw["inputs"])
     output = raw["outputs"][0]["buffers"][0]
     prepared = _buffer(raw, "workspaces", "prepared_value")
@@ -117,25 +122,25 @@ def q4_0_swiglu_call(raw) -> dict[str, object]:
     split_k = int(params.get("planar_q4_0_split_k", 1))
     tile = int(params.get("planar_q4_0_tile_n") or params["tile_n"])
     groups = k // 32
-    prep_grid = min(vector_cores, groups)
+    prep_grid, prep_group_tile = prep_fp8_schedule(k, vector_cores)
+    prep_single_wave = prep_grid * prep_group_tile >= groups
     src_ptr, prep_ptr = _pointer(source), _pointer(prepared)
     gate_ptr, up_ptr, res_ptr = _pointer(gate), _pointer(up), _pointer(output)
     if planar_layout == "tiled_k_major" and fp16_codes and split_k > 1:
         partials = _buffer(raw, "workspaces", "swiglu_partials")
         part_ptr = _pointer(partials)
         tiles = width // tile
-        groups_per_split = -(-groups // split_k)
-        last_groups = groups - (split_k - 1) * groups_per_split
-        group_tile = 2 if (tile <= 128 and groups_per_split % 2 == 0 and last_groups % 2 == 0) else 1
+        group_tile = split_k_group_tile(groups, tile, split_k)
+        partials_opts = {"num_stages": 2, "enable_ubuf_saving": True}
         return {
             "native_phases": (
                 ("prepare", (prep_grid, 1, 1), warps, None),
-                ("partials", (2 * tiles * split_k, 1, 1), warps, None),
+                ("partials", (2 * tiles * split_k, 1, 1), warps, None, {"phase_launch_options": partials_opts}),
                 ("finalize", (tiles, 1, 1), warps, None),
             ),
             "q4_0_swiglu_args": {
-                "prepare": (src_ptr, prep_ptr, k),
-                "partials": (prep_ptr, gate_ptr, up_ptr, part_ptr, k, width, tile, split_k, group_tile, 1),
+                "prepare": (src_ptr, prep_ptr, k, prep_group_tile, prep_single_wave),
+                "partials": (prep_ptr, gate_ptr, up_ptr, part_ptr, k, width, tile, split_k, group_tile, 0),
                 "finalize": (part_ptr, res_ptr, width, tile, split_k),
             },
         }
@@ -148,7 +153,7 @@ def q4_0_swiglu_call(raw) -> dict[str, object]:
             ("swiglu", (cores, 1, 1), warps, None),
         ),
         "q4_0_swiglu_args": {
-            "prepare": (src_ptr, prep_ptr, k),
+            "prepare": (src_ptr, prep_ptr, k, prep_group_tile, prep_single_wave),
             "swiglu": (
                 prep_ptr, gate_ptr, up_ptr, res_ptr, k, width, tile, tile_k,
                 planar_layout == "tiled_k_major", fp16_codes,
