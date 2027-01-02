@@ -151,7 +151,8 @@ def test_c220_indexed_split_kv_bound_is_split_local(tmp_path):
                                   "signature": "partial_m, partial_l, partial_acc, output"}]},
     ).source
     assert "scan_position = scan_chunk * 256 + scan_lane" in split_kv
-    assert "in_split = (scan_position < 2051) & (((scan_position // 32) % 3) == split)" in split_kv
+    assert "scan_lane_mod = scan_lane_tile - ((scan_lane_tile * 21846) >> 16) * 3" in split_kv
+    assert "in_split = (scan_position < 2051) & (scan_lane_mod == want_mod)" in split_kv
     assert "tl.load(indices + (scan_position), in_split, other=-1)" in split_kv
 
     source = "\n".join([
