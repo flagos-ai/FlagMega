@@ -58,7 +58,7 @@ def _inline_f16_split_k(n: int, k: int, vector_cores: int) -> tuple[int, int] | 
     tiles, rem = divmod(n, 512)
     if not rem and 0 < tiles < vector_cores:
         wave_splits, split_rem = divmod(vector_cores, tiles)
-        splits = wave_splits if (not split_rem and 3 <= wave_splits <= 12) else groups // 8
+        splits = wave_splits if (not split_rem and 3 <= wave_splits <= 12) else min(12, groups // 8)
         if tiles * splits >= vector_cores and (splits - 1) * (-(-groups // splits)) < groups:
             return 512, splits
     tiles, rem = divmod(n, 64)

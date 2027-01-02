@@ -16,6 +16,7 @@ from flagmega.compiler.core.codegen.triton.families.bindings.common import (
     _scalar_last_axis_domain,
     _scalar_local_domain,
 )
+from flagmega.compiler.core.codegen.triton.layout.affine_index import simplify_tiled_affine_offset
 from flagmega.compiler.core.codegen.triton.layout.physical_access import (
     emit_global_scalar_offset,
     emit_local_scalar_offset,
@@ -129,6 +130,21 @@ def test_bounded_rewrites_and_opaque_nodes():
     assert simplify_affine_index(f"({opaque}) * 1", bounded_vars=bounds) == opaque
     non_affine = "(x + 1) % y"
     assert simplify_affine_index(non_affine, bounded_vars=bounds) == non_affine
+
+
+def test_simplify_tiled_affine_offset_hoists_tile_invariant_divmod():
+    for expr, tile, expected in (
+        ("offsets // 256 * 512 + offsets % 256", 128, "start // 256 * 256 + offsets"),
+        ("offsets // 256 * 512 + offsets % 256 + 256", 128, "start // 256 * 256 + offsets + 256"),
+        ("offsets // 256 * 256 + offsets % 256", 128, "offsets"),
+        ("offsets // 256 * 512 + offsets % 256", 96, "offsets // 256 * 512 + offsets % 256"),
+    ):
+        rewritten = simplify_tiled_affine_offset(expr, "offsets", "start", tile)
+        assert rewritten == expected
+        orig_fn, new_fn = _expression(expr), _expression(rewritten)
+        for start in range(0, 1024, tile):
+            for lane in (0, 1, tile - 1):
+                assert new_fn(offsets=start + lane, start=start) == orig_fn(offsets=start + lane)
 
 
 def test_triton_emission_preserves_signed_division_and_remainder():

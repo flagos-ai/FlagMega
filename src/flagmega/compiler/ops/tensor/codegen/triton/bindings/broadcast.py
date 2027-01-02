@@ -23,28 +23,6 @@ from flagmega.ir.ops.tensors.broadcast_to import BroadcastTo
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
-def contiguous_slice_offset(expr: str, tile: int) -> str:
-    parts = expr.strip().split()
-    if (
-        len(parts) not in (9, 11)
-        or parts[:2] != ["offsets", "//"]
-        or parts[3] != "*"
-        or parts[5:8] != ["+", "offsets", "%"]
-        or (len(parts) == 11 and parts[9] != "+")
-    ):
-        return expr
-    nums = (parts[2], parts[4], parts[8], parts[10] if len(parts) == 11 else "0")
-    if not all(item.isdigit() for item in nums):
-        return expr
-    width, stride, mod_width, col = (int(item) for item in nums)
-    if width != mod_width or width <= 0 or tile <= 0 or width % tile != 0:
-        return expr
-    delta = stride - width
-    prefix = f"start // {width} * ({delta}) + " if delta else ""
-    suffix = f" + {col}" if col else ""
-    return f"{prefix}offsets{suffix}"
-
-
 @register_builtin_family_encoder('broadcast_to')
 def broadcast_to_call(raw):
     from flagmega.compiler.core.codegen.triton.families.bindings.common import _buffer, _pointer, _scalar_local_domain

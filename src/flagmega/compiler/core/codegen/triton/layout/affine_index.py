@@ -218,6 +218,51 @@ def simplify_affine_index(
     return ast.unparse(_simplify_index(node, _IndexDomain(bounded_vars or {}, _truncating)))
 
 
+def _is_var_divmod(node: ast.expr, index_var: str, op_type: type[ast.operator], tile: int) -> int | None:
+    if (
+        isinstance(node, ast.BinOp)
+        and isinstance(node.op, op_type)
+        and isinstance(node.left, ast.Name)
+        and node.left.id == index_var
+    ):
+        divisor = _integer(node.right)
+        if divisor is not None and divisor > 0 and divisor % tile == 0:
+            return divisor
+    return None
+
+
+def simplify_tiled_affine_offset(expression: str, index_var: str, base_var: str, tile: int) -> str:
+    """Hoist tile-invariant ``// d`` and ``% d`` off ``index_var = base_var + lane`` when ``tile | d``."""
+    if tile <= 0 or index_var not in expression:
+        return expression
+    changed = False
+
+    def rewrite(node: ast.expr) -> ast.expr:
+        nonlocal changed
+        if (divisor := _is_var_divmod(node, index_var, ast.FloorDiv, tile)) is not None:
+            changed = True
+            return ast.BinOp(ast.Name(base_var, ast.Load()), ast.FloorDiv(), ast.Constant(divisor))
+        if (divisor := _is_var_divmod(node, index_var, ast.Mod, tile)) is not None:
+            changed = True
+            q = ast.BinOp(ast.Name(base_var, ast.Load()), ast.FloorDiv(), ast.Constant(divisor))
+            return ast.BinOp(ast.Name(index_var, ast.Load()), ast.Sub(), ast.BinOp(q, ast.Mult(), ast.Constant(divisor)))
+        if isinstance(node, ast.BinOp):
+            return ast.BinOp(rewrite(node.left), node.op, rewrite(node.right))
+        if isinstance(node, ast.UnaryOp):
+            return ast.UnaryOp(node.op, rewrite(node.operand))
+        return node
+
+    rewritten = rewrite(ast.parse(expression.strip(), mode="eval").body)
+    if not changed:
+        return expression
+    grouped: dict[str, tuple[ast.expr, int]] = {}
+    for atom, coeff in _affine_terms(rewritten):
+        key = ast.dump(atom)
+        prev_atom, prev_coeff = grouped.get(key, (atom, 0))
+        grouped[key] = (prev_atom, prev_coeff + coeff)
+    return ast.unparse(_sum_terms(grouped.values()))
+
+
 def simplify_active_predicate(
     predicate: str, *, bounded_vars: Mapping[str, int] | None = None, _truncating: bool = False,
 ) -> str:

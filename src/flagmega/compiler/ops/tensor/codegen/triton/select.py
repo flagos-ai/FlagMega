@@ -249,7 +249,7 @@ def tensor_transform_call(raw):
         if raw["parameters"].get("corex_tensor_tiles") is True
         else {}
     )
-    from flagmega.compiler.ops.tensor.codegen.triton.bindings.broadcast import contiguous_slice_offset
+    from flagmega.compiler.core.codegen.triton.layout.affine_index import simplify_tiled_affine_offset
     out_tile = fixed_tile or raw["parameters"].get("task_mapping", {}).get("tile_size", tile)
     src_off = emit_local_scalar_offset(
         input_abi, coordinates, lane_coordinate=domain["lane_coordinate"], bounded_vars=domain.get("bounded_vars"))
@@ -261,7 +261,7 @@ def tensor_transform_call(raw):
         **({"active_elements": _active_prefix_size(output_abi, None, scale=output_abi["scalar_lane_count"])}
            if output_abi.get("active_shape_data") else {}),
         "active": domain["active"], "input_active": " & ".join(masks) or "True",
-        "source_offset": contiguous_slice_offset(src_off, out_tile),
+        "source_offset": simplify_tiled_affine_offset(src_off, "offsets", "start", out_tile),
         "result_offset": emit_local_scalar_offset(
             output_abi, domain["local_coordinates"], lane_coordinate=domain["lane_coordinate"],
             bounded_vars=domain.get("bounded_vars")),
