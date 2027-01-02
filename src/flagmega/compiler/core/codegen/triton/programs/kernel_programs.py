@@ -3,7 +3,9 @@
 """Kernel programs."""
 
 import hashlib
+import io
 import re
+import tokenize
 from collections.abc import Mapping
 
 from flagmega.abi.formats.q8_0.schedule import q8_k256_tile as q8_k256_tile
@@ -84,12 +86,19 @@ def _project_inline_f16_arguments(projected):
     return projected
 
 
-_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_UNICODE_IDENT_RE = re.compile(r"[^\W\d]\w*")
 
 
 def _collect_identifiers(value, out: set[str]) -> None:
     if isinstance(value, str):
-        out.update(_IDENTIFIER_RE.findall(value))
+        try:
+            out.update(
+                tok.string
+                for tok in tokenize.generate_tokens(io.StringIO(value).readline)
+                if tok.type == tokenize.NAME
+            )
+        except (tokenize.TokenError, IndentationError):
+            out.update(_UNICODE_IDENT_RE.findall(value))
     elif isinstance(value, Mapping):
         for item in value.values():
             _collect_identifiers(item, out)

@@ -7,6 +7,7 @@ import triton.language as tl
 
 from flagmega.compiler.ops.matmul.codegen.triton.kernels.platforms.ascend.c220.q4_planar_gemv import (
     _load_planar_q4_activation,
+    _slice_planar_2d,
     _tiled_planar_q4_0_tile,
     inline_f16_q4_0_gemv,
     prepare_q4_fp8_strided,
@@ -72,36 +73,58 @@ def q4_0_swiglu_planar(
         k_groups: tl.constexpr = K // 32
         row_bytes: tl.constexpr = k_groups * 18
         lane16 = tl.arange(0, 16)
+        lane2 = tl.arange(0, 2)
+        SUB_N: tl.constexpr = min(TILE_N, 8)
+        GROUPS: tl.constexpr = min(k_groups & -k_groups, 8)
+        groups = tl.arange(0, GROUPS)
+        x_lo, x_hi, _ = _load_planar_q4_activation(prepared, K, False, False)
         for tile in tl.range(pid, triton.cdiv(N, TILE_N), stride):
-            for r in tl.range(0, TILE_N):
-                row = tile * TILE_N + r
-                if row < N:
-                    acc_g = tl.zeros((16,), tl.float32)
-                    acc_u = tl.zeros((16,), tl.float32)
-                    g_row = gate_weight + row * row_bytes
-                    u_row = up_weight + row * row_bytes
-                    for block in tl.range(0, k_groups):
-                        k_off = block * 32 + lane16
-                        lo = tl.load(prepared + k_off).to(tl.float32)
-                        hi = tl.load(prepared + k_off + 16).to(tl.float32)
-                        g_hdr = g_row + block * 18
-                        g_s = (
-                            tl.load(g_hdr).to(tl.int16) | (tl.load(g_hdr + 1).to(tl.int16) << 8)
-                        ).to(tl.float16, bitcast=True).to(tl.float32)
-                        g_ci = tl.load(g_hdr + 2 + lane16).to(tl.int16)
-                        g_prod = tl.fma(
-                            ((g_ci >> 4) - 8).to(tl.float32), hi, ((g_ci & 15) - 8).to(tl.float32) * lo,
-                        )
-                        acc_g = tl.fma(g_prod, g_s, acc_g)
-                        u_hdr = u_row + block * 18
-                        u_s = (
-                            tl.load(u_hdr).to(tl.int16) | (tl.load(u_hdr + 1).to(tl.int16) << 8)
-                        ).to(tl.float16, bitcast=True).to(tl.float32)
-                        u_ci = tl.load(u_hdr + 2 + lane16).to(tl.int16)
-                        u_prod = tl.fma(
-                            ((u_ci >> 4) - 8).to(tl.float32), hi, ((u_ci & 15) - 8).to(tl.float32) * lo,
-                        )
-                        acc_u = tl.fma(u_prod, u_s, acc_u)
-                    g_val = tl.sum(acc_g, axis=0)
-                    u_val = tl.sum(acc_u, axis=0)
-                    tl.store(result + row, (g_val * tl.sigmoid(g_val)) * u_val)
+            for sub in tl.range(0, TILE_N, SUB_N):
+                rows = tile * TILE_N + sub + tl.arange(0, SUB_N)
+                row_mask = rows < N
+                acc_g = tl.zeros((SUB_N, GROUPS), tl.float32)
+                acc_u = tl.zeros((SUB_N, GROUPS), tl.float32)
+                for first_block in tl.range(0, k_groups, GROUPS):
+                    blocks = first_block + groups
+                    active = row_mask[:, None] & (blocks[None, :] < k_groups)
+                    lo = _slice_planar_2d(x_lo, first_block, GROUPS, 16)
+                    hi = _slice_planar_2d(x_hi, first_block, GROUPS, 16)
+                    g_hdr = gate_weight + rows[:, None] * row_bytes + blocks[None, :] * 18
+                    g_sb = tl.load(g_hdr[:, :, None] + lane2[None, None, :], active[:, :, None], 0).to(tl.int16)
+                    g_s = (
+                        tl.sum(g_sb << (lane2[None, None, :] * 8), axis=2)
+                        .to(tl.int16)
+                        .to(tl.float16, bitcast=True)
+                        .to(tl.float32)
+                    )
+                    g_ci = tl.load(g_hdr[:, :, None] + 2 + lane16[None, None, :], active[:, :, None], 0).to(tl.int16)
+                    g_dot = tl.sum(
+                        tl.fma(
+                            ((g_ci >> 4) - 8).to(tl.float32),
+                            hi[None, :, :],
+                            ((g_ci & 15) - 8).to(tl.float32) * lo[None, :, :],
+                        ),
+                        axis=2,
+                    )
+                    acc_g = tl.fma(g_dot, g_s, acc_g)
+                    u_hdr = up_weight + rows[:, None] * row_bytes + blocks[None, :] * 18
+                    u_sb = tl.load(u_hdr[:, :, None] + lane2[None, None, :], active[:, :, None], 0).to(tl.int16)
+                    u_s = (
+                        tl.sum(u_sb << (lane2[None, None, :] * 8), axis=2)
+                        .to(tl.int16)
+                        .to(tl.float16, bitcast=True)
+                        .to(tl.float32)
+                    )
+                    u_ci = tl.load(u_hdr[:, :, None] + 2 + lane16[None, None, :], active[:, :, None], 0).to(tl.int16)
+                    u_dot = tl.sum(
+                        tl.fma(
+                            ((u_ci >> 4) - 8).to(tl.float32),
+                            hi[None, :, :],
+                            ((u_ci & 15) - 8).to(tl.float32) * lo[None, :, :],
+                        ),
+                        axis=2,
+                    )
+                    acc_u = tl.fma(u_dot, u_s, acc_u)
+                g_val = tl.sum(acc_g, axis=1)
+                u_val = tl.sum(acc_u, axis=1)
+                tl.store(result + rows, (g_val * tl.sigmoid(g_val)) * u_val, row_mask)

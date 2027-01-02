@@ -252,3 +252,65 @@ def test_concat_task_dispatch_covers_unequal_input_tails_on_smaller_topology(tmp
                 assert expected not in seen
                 seen.add(expected)
     assert seen == set(range(3 * sum(CONCAT_TAIL_WIDTHS) * 4))
+
+
+def test_tensor_transform_folds_offset_with_final_tile():
+    from flagmega.compiler.core.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+
+    registry = TritonTemplateRegistry()
+    base_call = dict(
+        family="slice", variant="portable", symbol="slice_kernel", signature="src, dst",
+        source="src", result="dst", capacity=4096, active="True", input_active="True",
+        source_offset="(offsets // 256) * 512 + offsets % 256", result_offset="offsets",
+        pad_value="0.0", tile_task=True,
+    )
+    ctx = {"distributed_entry": False, "dynamic_execution": True, "num_warps": 4, "mesh_hierarchy": (1,)}
+    narrow = registry.render_kernel(
+        KernelTemplateSpec("slice", "portable", "generic", None),
+        {**ctx, "render_calls": [{**base_call, "tile": 256}]},
+    ).source
+    widened = registry.render_kernel(
+        KernelTemplateSpec("slice", "portable", "generic", None),
+        {**ctx, "render_calls": [{**base_call, "tile": 1024}]},
+    ).source
+    assert "start // 256 * 256 + offsets" in narrow
+    assert "(offsets // 256) * 512 + offsets % 256" in widened
+
+
+def test_prune_ascend_arguments_preserves_unicode_dimensions():
+    from flagmega.compiler.core.codegen.triton.programs.kernel_programs import _prune_unused_ascend_arguments
+
+    projected = {
+        "programs": [{
+            "symbol": "entry_0",
+            "signature_arguments": ["unused_buf", "src", "dst", "dim_行"],
+            "typed_signature_arguments": ["unused_buf", "src", "dst", "dim_行"],
+            "signature": "unused_buf, src, dst, dim_行",
+            "scalar_arguments": ["dim_行"],
+            "scoped_entry_arguments": [
+                {"name": "unused_buf"}, {"name": "src"}, {"name": "dst"}, {"name": "dim_行"},
+            ],
+            "unspecialized_pointer_arguments": ["unused_buf", "src", "dst"],
+            "entry_events": [{"kind": "call", "arguments": ["src", "dst", "dim_行"]}],
+            "render_calls": [],
+        }],
+        "kernels": [{
+            "entry_symbol": "entry_0",
+            "argument_bindings": [
+                {"kind": "pointer", "source": "unused_buf"},
+                {"kind": "pointer", "source": "src"},
+                {"kind": "pointer", "source": "dst"},
+                {"kind": "dimension", "symbol": "dim_行"},
+            ],
+            "dynamic_argument_indices": [3],
+        }],
+    }
+    _prune_unused_ascend_arguments(projected)
+    prog = projected["programs"][0]
+    kern = projected["kernels"][0]
+    assert prog["signature_arguments"] == ["src", "dst", "dim_行"]
+    assert prog["scalar_arguments"] == ["dim_行"]
+    assert [a["name"] for a in prog["scoped_entry_arguments"]] == ["src", "dst", "dim_行"]
+    assert prog["unspecialized_pointer_arguments"] == ["src", "dst"]
+    assert [b.get("source") or b.get("symbol") for b in kern["argument_bindings"]] == ["src", "dst", "dim_行"]
+    assert kern["dynamic_argument_indices"] == [2]

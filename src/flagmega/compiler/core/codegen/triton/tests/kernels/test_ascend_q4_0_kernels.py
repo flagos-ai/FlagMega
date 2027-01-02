@@ -41,7 +41,8 @@ def _pack_kmajor_bank(torch, q_lo, q_hi, scales, tile_n):
     ).contiguous()
 
 
-def test_ascend_q4_0_swiglu_planar_raw_fallback():
+@pytest.mark.parametrize(("n", "k"), [(53, 512), (64, 96)])
+def test_ascend_q4_0_swiglu_planar_raw_fallback(n, k):
     import torch
     import torch_npu  # noqa: F401
 
@@ -51,7 +52,6 @@ def test_ascend_q4_0_swiglu_planar_raw_fallback():
 
     device = "npu:0"
     gen = torch.Generator().manual_seed(17)
-    n, k = 53, 512
     groups = k // 32
     x = torch.randn((k,), generator=gen, dtype=torch.float32)
     x_dev = x.to(device)

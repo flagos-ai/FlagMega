@@ -18,10 +18,12 @@
 {% else %}
         scan_position = scan_chunk * {{ call.index_scan_tile }} + scan_lane
 {% endif %}
-        index = tl.load({{ call.indices }} + ({{ call.index_scan_offset }}), scan_position < {{ call.index_width }}, other=-1)
-        visible = (index >= 0) & (index < prefix)
 {% if split_filter %}
-        visible = visible & (((scan_position // {{ call.tile_kv }}) % {{ call.num_splits }}) == split)
+        in_split = (scan_position < {{ call.index_width }}) & (((scan_position // {{ call.tile_kv }}) % {{ call.num_splits }}) == split)
+        index = tl.load({{ call.indices }} + ({{ call.index_scan_offset }}), in_split, other=-1)
+{% else %}
+        index = tl.load({{ call.indices }} + ({{ call.index_scan_offset }}), scan_position < {{ call.index_width }}, other=-1)
 {% endif %}
+        visible = (index >= 0) & (index < prefix)
         kv_limit = tl.max(tl.where(visible, scan_position + 1, 0), 0)
 {% endmacro %}

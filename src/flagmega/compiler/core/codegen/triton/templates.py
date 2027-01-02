@@ -276,6 +276,7 @@ class TritonTemplateRegistry:
             keep_trailing_newline=True,
             autoescape=False,
         )
+        from .layout.affine_index import simplify_tiled_affine_offset
         from .layout.operand_bindings import _next_power_of_two
         from .programs.pipeline_geometry import PREFETCH_PROGRESS_SLOTS, phase_alignment
 
@@ -284,6 +285,7 @@ class TritonTemplateRegistry:
                                         next_power_of_two=_next_power_of_two,
                                         ctx_value=_ctx_value)
         self.environment.filters["py_literal"] = repr
+        self.environment.filters["tiled_affine_offset"] = simplify_tiled_affine_offset
 
     def counter_slots(self, platform: str, architecture: str) -> int:
         """int64 device counters each call of ``counter_families`` may use.
