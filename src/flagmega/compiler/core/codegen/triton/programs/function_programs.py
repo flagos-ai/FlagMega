@@ -238,8 +238,10 @@ def project_function_programs(module, descriptor, programs, launches):
         canonical = entries.setdefault(key, program["symbol"])
         launch["entry_symbol"] = canonical
         launch["argument_bindings"] = bindings
-        launch["dynamic_argument_indices"] = [i for i, v in enumerate(bindings)
-                                               if v["kind"] != "immediate" and v["source"] in dynamic]
+        launch["dynamic_argument_indices"] = [
+            i for i, v in enumerate(bindings)
+            if v["kind"] != "immediate" and (v["source"] in dynamic or v.get("linear_source") in dynamic)
+        ]
         if canonical != program["symbol"]:
             program["entry_alias"] = canonical
             continue

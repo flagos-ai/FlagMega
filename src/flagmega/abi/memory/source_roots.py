@@ -103,9 +103,69 @@ def source_root_call_expression(
     return f"({root} + {' + '.join(terms)})" if terms else root
 
 
+def resolve_edge_source_root(
+    abi: Mapping[str, object],
+    source_roots: Mapping[tuple[str, str], str],
+    typed_storages: set[str],
+) -> str | None:
+    """Resolve and validate a typed source-root pointer for a pooled call edge."""
+    storage = str(abi.get("storage", ""))
+    dtype = str(abi.get("scalar_dtype", ""))
+    typed_root = abi.get("source_root_argument")
+    is_typed_pooled = abi.get("pooled") is True and storage in typed_storages
+    if typed_root is not None:
+        if not isinstance(typed_root, str) or not typed_root.isidentifier():
+            raise CodegenError("Derived source-root pointer is invalid.")
+        if is_typed_pooled and source_roots.get((storage, dtype)) != typed_root:
+            raise CodegenError(f"Caller source root mismatch for {storage}/{dtype}.")
+        return typed_root
+    if is_typed_pooled:
+        expected = source_roots.get((storage, dtype))
+        if expected is None:
+            raise CodegenError(f"Caller has no source root for {storage}/{dtype}.")
+        return expected
+    return None
+
+
+def validate_source_root_edge_alignment(
+    abi: Mapping[str, object], byte_offset: int, scope_stride: int, linear_stride: int,
+) -> None:
+    """Ensure typed source-root offsets and strides are non-negative and element aligned."""
+    itemsize = int(abi.get("scalar_itemsize", 0))
+    if itemsize <= 0 or any(v < 0 or v % itemsize for v in (byte_offset, scope_stride, linear_stride)):
+        raise CodegenError("Source-root call frame is not element aligned.")
+
+
+def source_root_edge_pointer_binding(
+    edge: Mapping[str, object],
+    abi: Mapping[str, object],
+    source_roots: Mapping[tuple[str, str], str],
+    typed_storages: set[str],
+    pointer_binding,
+):
+    """Build a pointer binding for a call edge, substituting validated typed roots."""
+    typed_root = resolve_edge_source_root(abi, source_roots, typed_storages)
+    linear = abi.get("pool_byte_offset_linear")
+    byte_offset = int(abi.get("pool_byte_offset", 0))
+    scope_stride = int(abi.get("pool_scope_stride_bytes", 0))
+    linear_stride = 0 if linear is None else int(linear["stride_bytes"])
+    if typed_root is not None:
+        validate_source_root_edge_alignment(abi, byte_offset, scope_stride, linear_stride)
+    return pointer_binding(
+        typed_root if typed_root is not None else str(edge["actual_runtime_argument"]),
+        abi["scalar_dtype"],
+        byte_offset, scope_stride,
+        linear_source=(None if linear is None else f"dim_{linear['symbol']}"),
+        linear_stride=linear_stride,
+    )
+
+
 __all__ = [
     "annotate_source_binding",
+    "resolve_edge_source_root",
     "source_root_call_binding",
     "source_root_call_expression",
+    "source_root_edge_pointer_binding",
     "source_signature",
+    "validate_source_root_edge_alignment",
 ]

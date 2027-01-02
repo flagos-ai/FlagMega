@@ -4,6 +4,7 @@
 
 from flagmega.abi.memory.function_pool_abi import bank_row_strides, plan_function_pool_abis, typed_call_bindings
 from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.platforms import pool_function_arguments_for_module
 from flagmega.errors import ArtifactError
 from flagmega.ir import verify_buffer_plan
 
@@ -26,8 +27,11 @@ class SharedProgramBindings:
         }
         self.calls = {event["call"]: event for event in self.root["call_abi"]["events"]
                       if event["kind"] == "function_call"}
-        rows = bank_row_strides(module, verify_buffer_plan(module))
-        self.plans, tables = plan_function_pool_abis(self.bindings, rows, entry=module.entry)
+        if pool_function_arguments_for_module(module):
+            rows = bank_row_strides(module, verify_buffer_plan(module))
+            self.plans, tables = plan_function_pool_abis(self.bindings, rows, entry=module.entry)
+        else:
+            self.plans, tables = {}, []
         if plain_package_value(codegen.get("function_offset_tables", [])) != tables:
             raise ArtifactError("Function offset tables differ from the typed physical call ABI.")
         self.indices = {name: index for index, name in enumerate(codegen["signature_arguments"])}
